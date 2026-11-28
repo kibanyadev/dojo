@@ -279,6 +279,43 @@ func (q *Queries) InsertTicketProgress(ctx context.Context, arg InsertTicketProg
 	return i, err
 }
 
+const listLearnerCheckRuns = `-- name: ListLearnerCheckRuns :many
+SELECT e.payload, c.title, e.at
+FROM events e
+LEFT JOIN catalog_items c ON c.id = e.payload->>'item_id' AND c.org_id = e.org_id
+WHERE e.learner_id = $1 AND e.type = 'check.run'
+ORDER BY e.at DESC, e.id DESC
+LIMIT 10
+`
+
+type ListLearnerCheckRunsRow struct {
+	Payload []byte
+	Title   pgtype.Text
+	At      pgtype.Timestamptz
+}
+
+// GET /v1/checks (design 3.10): the learner's newest check.run events with the item's title, null for
+// an item no longer in the catalog. The payload carries result, duration_ms and, when sent, passed and total.
+func (q *Queries) ListLearnerCheckRuns(ctx context.Context, learnerID pgtype.UUID) ([]ListLearnerCheckRunsRow, error) {
+	rows, err := q.db.Query(ctx, listLearnerCheckRuns, learnerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLearnerCheckRunsRow
+	for rows.Next() {
+		var i ListLearnerCheckRunsRow
+		if err := rows.Scan(&i.Payload, &i.Title, &i.At); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStaleLabs = `-- name: ListStaleLabs :many
 SELECT learner_id, item_id FROM ticket_progress
 WHERE lab_state IN ('starting', 'running') AND last_seen_at < now() - interval '7 days'
