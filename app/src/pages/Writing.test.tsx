@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '../routes';
-import { itemKey, readBlockedUntil, resetReadBlock, type WritingItem, type WritingWork } from '../lib/read';
+import { BELT_KEY, itemKey, readBlockedUntil, resetReadBlock, type WritingItem, type WritingWork } from '../lib/read';
 import { AUTOSAVE_IDLE_MS, AUTOSAVE_MIN_GAP_MS } from './Writing';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -367,7 +367,7 @@ describe('submit and resubmit', () => {
     expect(posts[0]?.body).toBe(JSON.stringify({ body: 'v2' }));
   });
 
-  it('shows awarded marks with links to the celebration page', async () => {
+  it('opens the celebration once after a submit, for the belt when both were awarded', async () => {
     submitReply = () =>
       Response.json({
         item: writing({ done: true, work: work({ body: 'x', submit_count: 1, review_state: 'pending' }) }),
@@ -379,11 +379,33 @@ describe('submit and resubmit', () => {
     await mount(writing());
     await type('Hi');
     await click(button('Ask for review'));
-    const links = [...container.querySelectorAll('a')].filter((a) => a.getAttribute('href')?.startsWith('/celebrate/'));
-    expect(links.map((a) => a.getAttribute('href'))).toEqual(['/celebrate/inbox-1', '/celebrate/inbox-2']);
-    expect(text()).toContain('You earned a belt mark: Written English for tickets.');
-    expect(text()).toContain('You tied on a belt.');
-    expect(container.querySelector('main [role="status"][aria-live="polite"] a')).not.toBeNull();
+    expect(router.state.location.pathname).toBe('/celebrate/inbox-2');
+    expect(posts).toHaveLength(1);
+  });
+
+  it('opens the celebration for the mark when no belt was awarded', async () => {
+    submitReply = () =>
+      Response.json({
+        item: writing({ done: true, work: work({ body: 'x', submit_count: 1, review_state: 'pending' }) }),
+        awarded: [{ kind: 'mark', inbox_id: 'inbox-1', slug: 'written-english' }],
+      });
+    await mount(writing());
+    await type('Hi');
+    await click(button('Ask for review'));
+    expect(router.state.location.pathname).toBe('/celebrate/inbox-1');
+  });
+
+  it('drops the cached belt when a mark was awarded, so the celebration reads the new count', async () => {
+    submitReply = () =>
+      Response.json({
+        item: writing({ done: true, work: work({ body: 'x', submit_count: 1, review_state: 'pending' }) }),
+        awarded: [{ kind: 'mark', inbox_id: 'inbox-1', slug: 'written-english' }],
+      });
+    await mount(writing());
+    client.setQueryData(BELT_KEY, { belt: 'white', held: 1 });
+    await type('Hi');
+    await click(button('Ask for review'));
+    expect(client.getQueryData(BELT_KEY)).toBeUndefined();
   });
 
   it('shows nothing about marks when none were awarded', async () => {

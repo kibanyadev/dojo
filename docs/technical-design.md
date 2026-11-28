@@ -2335,7 +2335,7 @@ named in the last column.
   the payload encrypted per RFC 8291 (`aes128gcm`, one record) and the VAPID header of RFC 8292
   (`Authorization: vapid t=<ES256 JWT>, k=<public key>`, `aud` the endpoint's origin, `exp` 12 hours,
   `sub` `mailto:hello@<DOJO_EMAIL_DOMAIN>`). The payload is `{"title", "body", "url"}` from the inbox
-  row, at most 3,000 bytes; the service worker shows it with `tag` `kind:ref` and opens `/app<url>` on
+  row, at most 3,000 bytes; the service worker shows it with the target URL as `tag` (the payload carries no `kind`, and the url names the ticket or item, so a newer notification about it replaces the older one) and opens `/app<url>` on
   a click (W3: "every notification opens the screen it talks about").
 - **Keys and code:** `DOJO_VAPID_PRIVATE_KEY` is a base64url P-256 private scalar, required in pre
   and pro, a fixed test value in `.env.example`; the public key is derived from it. In pre and pro the
@@ -2407,7 +2407,8 @@ and no Vite plugin.
   message and no run numbers. `GET /v1/checks` (read budget, `no-store`) answers the learner's last 10
   `check.run` events, newest first, from `events` (no output, which `events` never keeps); `passed`
   and `total` are null when the CLI sent neither (3.8), and `title` is null for an item no longer in
-  the catalog. `at` is the server time. Migration 00031 adds the partial index it reads.
+  the catalog. `at` is the server time, and equal times order by event id, newest first. An empty list answers
+  `{"checks": []}`. Migration 00031 adds the partial index it reads.
 
 ```json
 {"checks": [{"item_id": "support-l1/perms-03", "title": "Fix the shared folder", "result": "fail",
