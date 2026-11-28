@@ -2305,7 +2305,7 @@ named in the last column.
   the payload encrypted per RFC 8291 (`aes128gcm`, one record) and the VAPID header of RFC 8292
   (`Authorization: vapid t=<ES256 JWT>, k=<public key>`, `aud` the endpoint's origin, `exp` 12 hours,
   `sub` `mailto:hello@<DOJO_EMAIL_DOMAIN>`). The payload is `{"title", "body", "url"}` from the inbox
-  row, at most 3,000 bytes; the service worker shows it with `tag` `kind:ref` and opens `/app<url>` on
+  row, at most 3,000 bytes; the service worker shows it with the target URL as `tag` (the payload carries no `kind`, and the url names the ticket or item, so a newer notification about it replaces the older one) and opens `/app<url>` on
   a click (W3: "every notification opens the screen it talks about").
 - **Keys and code:** `DOJO_VAPID_PRIVATE_KEY` is a base64url P-256 private scalar, required in pre
   and pro, a fixed test value in `.env.example`; the public key is derived from it. In pre and pro the

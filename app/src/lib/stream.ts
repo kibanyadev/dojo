@@ -183,6 +183,14 @@ export function useLiveData(): void {
 
 type Key = readonly string[];
 
+const progressListeners = new Set<(e: ProgressEvent) => void>();
+
+/** Hears every `progress` event of the shared stream (W2). Runs before the ticket queries are patched. */
+export function onProgressEvent(fn: (e: ProgressEvent) => void): () => void {
+  progressListeners.add(fn);
+  return () => void progressListeners.delete(fn);
+}
+
 interface Live {
   refs: number;
   pending: Map<string, Key>;
@@ -242,7 +250,16 @@ function subscribe(client: QueryClient): () => void {
   closeShared ??= openStream({
     onSync: () => lives.forEach((l) => l.handlers.onSync()),
     onPoll: () => lives.forEach((l) => l.handlers.onPoll()),
-    onProgress: (e) => lives.forEach((l) => l.handlers.onProgress(e)),
+    onProgress: (e) => {
+      progressListeners.forEach((fn) => {
+        try {
+          fn(e);
+        } catch {
+          // A broken listener must not skip the ticket handlers below.
+        }
+      });
+      lives.forEach((l) => l.handlers.onProgress(e));
+    },
     onItem: (e) => lives.forEach((l) => l.handlers.onItem?.(e)),
     onReview: (e) => lives.forEach((l) => l.handlers.onReview?.(e)),
     onInbox: () => lives.forEach((l) => l.handlers.onInbox?.()),
