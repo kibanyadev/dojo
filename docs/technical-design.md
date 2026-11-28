@@ -1951,7 +1951,12 @@ slug) before the items that point at it, and refuses to drop a mark that a learn
 - **`GET /v1/belt`,** cookie or bearer, the read budget, `no-store`. The current belt is the first in
   the fixed order that has marks and is not held, and `next_belt` the one after it in the fixed order;
   when every belt with marks is held, it is the last of them with `"complete": true` and
-  `"next_belt": null`:
+  `"next_belt": null`. `title` is the belt's name with " belt" after it ("White belt"), `held` and
+  `total` count that belt's marks, and `marks` follow their position in the belt, each with the
+  `awarded_at` of this learner's award in RFC 3339 UTC or null. A catalog with no marks at all reads
+  as the first belt with `"total": 0`, `"held": 0`, `"marks": []` and `"next_belt": "yellow"`; a belt
+  with no marks in between is skipped, and `next_belt` is always the next one in the fixed order even
+  when it has no marks:
 
 ```json
 {"belt": "white", "title": "White belt", "complete": false, "held": 2, "total": 4,
@@ -2263,6 +2268,16 @@ named in the last column.
   still cannot reach our network. It follows no redirect and times out at 5 s. Locally
   `DOJO_PUSH_ALLOWED_ORIGINS` adds `http://fake-push:8080` and turns the dial guard off for that origin
   only; the API refuses to start in pre or pro with it set.
+  Details decided in PR 28: the API stores the endpoint with its host normalized (lower case, no trailing dot,
+  no `:443`), so two spellings of one endpoint are one row; a missing `endpoint` is `400 bad_request`, a
+  present one the policy refuses is `400 endpoint_not_allowed`. `time_zone` and `device_label` are required
+  on `POST`, `p256dh` must also be a valid P-256 point, base64url is strict and unpadded, and the browser's
+  `expirationTime` field is accepted and ignored. Postgres has the last word on the zone name (a name Go
+  accepts and it rejects is `400 bad_request`). One subscribe runs in one transaction under the learner's
+  class-1 lock, which keeps the cap of 10 exact; two learners racing on one endpoint can collide on the unique
+  index, so that transaction is rerun up to 3 times. `DOJO_PUSH_ALLOWED_HOSTS` is a comma list that replaces
+  the default hosts. A request value (endpoint, label, zone, id) never reaches an error string or a log line:
+  a failed request logs its route and, for a database error, the SQLSTATE.
 - **Sending:** an inbox item of kind `check` or `story` is written with `push_state` pending; the
   others with `none`. A worker claims pending rows with the same lease statement as the review worker
   (on `inbox_items.push_next_at`, batch 20, every `DOJO_PUSH_INTERVAL_SECONDS`, default 5), then
@@ -2379,6 +2394,7 @@ every 10 s and one answer per click stay far under it.
 | Route | Credential | Budget | Answer | New errors |
 |---|---|---|---|---|
 | `GET /v1/practice` | cookie or bearer | reads (120) | `200` | |
+| `GET /v1/belt` | cookie or bearer | reads | `200` | |
 | `GET /v1/items/{id}` | cookie or bearer | reads | `200` | `404 not_found` |
 | `PUT /v1/items/{id}/draft` | cookie or bearer | between (60) | `200 {"draft_saved_at"}` | `404 not_found`, `400 bad_request` |
 | `POST /v1/items/{id}/submit` | cookie or bearer | between | `200 {"item", "awarded"}` | `404 not_found`, `400 bad_request` |
