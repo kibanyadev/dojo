@@ -25,6 +25,7 @@ type fakeCatalog struct {
 	practice []repo.ListPracticeItemsRow
 	beltRows []repo.ListLearnerBeltMarksRow
 	progress []repo.ListLearnerTicketStatesRow
+	checks   []repo.ListLearnerCheckRunsRow
 	done     []string
 	days     []repo.ListLearnerActivityDaysRow
 	total    int32
@@ -67,6 +68,10 @@ func (f *fakeCatalog) ListCatalogItems(context.Context) ([]repo.ListCatalogItems
 
 func (f *fakeCatalog) ListPracticeItems(context.Context) ([]repo.ListPracticeItemsRow, error) {
 	return f.practice, f.err
+}
+
+func (f *fakeCatalog) ListLearnerCheckRuns(context.Context, pgtype.UUID) ([]repo.ListLearnerCheckRunsRow, error) {
+	return f.checks, f.err
 }
 
 func (f *fakeCatalog) ListLearnerBeltMarks(context.Context, pgtype.UUID) ([]repo.ListLearnerBeltMarksRow, error) {
@@ -285,7 +290,7 @@ func TestPathReportsTheChosenPath(t *testing.T) {
 }
 
 func TestCatalogRoutesRefuse(t *testing.T) {
-	for _, route := range []string{"/v1/catalog", "/v1/path", "/v1/today", "/v1/activity", "/v1/belt"} {
+	for _, route := range []string{"/v1/catalog", "/v1/path", "/v1/today", "/v1/activity", "/v1/checks", "/v1/belt"} {
 		if rec := getCatalogRoute(t, populatedCatalog(), route, false, true); rec.Code != 401 || rec.Body.String() != "{\"error\":\"unauthenticated\"}\n" {
 			t.Fatalf("%s anonymous: %d %s", route, rec.Code, rec.Body)
 		}

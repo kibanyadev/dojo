@@ -38,6 +38,7 @@ func New(ready Readiness, auth Auth, limits *RateLimits, signin *SignIn, cli *CL
 		mux.HandleFunc("GET /v1/today", requireSession(auth.today))
 		mux.HandleFunc("GET /v1/activity", requireSession(auth.activity))
 		mux.HandleFunc("GET /v1/practice", requireSession(auth.practice))
+		mux.HandleFunc("GET /v1/checks", requireSession(auth.checks))
 		mux.HandleFunc("GET /v1/belt", requireSession(auth.belt))
 		if auth.Onboarding != nil {
 			mux.HandleFunc("GET "+onboardingPath, requireSession(auth.onboarding))
@@ -67,6 +68,12 @@ func New(ready Readiness, auth Auth, limits *RateLimits, signin *SignIn, cli *CL
 		mux.HandleFunc("GET /v1/inbox/{id}", requireSession(auth.Inbox.get))
 		mux.HandleFunc("POST /v1/inbox/{id}/read", requireSession(auth.Inbox.read))
 		mux.HandleFunc("POST /v1/inbox/read-all", requireSession(auth.Inbox.readAll))
+	}
+	if auth.Push != nil {
+		mux.HandleFunc("GET "+pushKeyPath, requireCookie(auth.Push.key))
+		mux.HandleFunc("GET "+pushSubsPath, requireCookie(auth.Push.list))
+		mux.HandleFunc("POST "+pushSubsPath, requireCookie(auth.Push.subscribe))
+		mux.HandleFunc("DELETE "+pushSubsPath+"/{id}", requireCookie(auth.Push.remove))
 	}
 	if auth.Reports != nil {
 		mux.HandleFunc("POST "+reportsPath, requireSession(auth.postReport))
