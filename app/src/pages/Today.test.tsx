@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '../routes';
-import { resetReadBlock, type Activity, type Ticket, type Today } from '../lib/read';
+import { resetReadBlock, type Activity, type CheckRun, type LearnerPath, type Ticket, type Today } from '../lib/read';
 import { ticketHref } from './Today';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -43,7 +43,7 @@ function ticket(id: string, extra: Partial<Ticket> = {}): Ticket {
 }
 
 /** `today` is the GET /v1/today answer: a body, or a status code. `extra` answers /v1/activity (a body or a status) and /v1/tickets/*. */
-function stubApi(today: Today | number, extra: { activity?: Activity | number; tickets?: Record<string, Ticket> } = {}) {
+function stubApi(today: Today | number, extra: { activity?: Activity | number; tickets?: Record<string, Ticket>; checks?: { checks: CheckRun[] } | number; path?: LearnerPath } = {}) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
@@ -51,6 +51,9 @@ function stubApi(today: Today | number, extra: { activity?: Activity | number; t
       if (url === '/v1/today') return typeof today === 'number' ? new Response(null, { status: today }) : Response.json(today);
       if (url.startsWith('/v1/activity') && extra.activity !== undefined)
         return typeof extra.activity === 'number' ? new Response(null, { status: extra.activity }) : Response.json(extra.activity);
+      if (url === '/v1/checks' && extra.checks !== undefined)
+        return typeof extra.checks === 'number' ? new Response(null, { status: extra.checks }) : Response.json(extra.checks);
+      if (url === '/v1/path' && extra.path) return Response.json(extra.path);
       const id = url.startsWith('/v1/tickets/') ? decodeURIComponent(url.slice('/v1/tickets/'.length)) : '';
       if (extra.tickets?.[id]) return Response.json(extra.tickets[id]);
       return new Response(null, { status: 404 });
@@ -77,7 +80,13 @@ async function mount(path = '/today') {
 const text = () => container.textContent ?? '';
 const link = (name: string) => [...container.querySelectorAll('a')].find((a) => a.textContent === name);
 
+/** A desktop-width screen by default: the W5 phone layout mounts only when a test says phone. */
+function stubScreen(phone: boolean) {
+  vi.stubGlobal('matchMedia', (q: string) => ({ matches: phone, media: q, addEventListener: () => {}, removeEventListener: () => {} }));
+}
+
 beforeEach(() => {
+  stubScreen(false);
   resetReadBlock();
   container = document.createElement('div');
   document.body.append(container);
@@ -235,15 +244,6 @@ describe('Today with history', () => {
     expect(calls().some((u) => u.startsWith('/v1/path'))).toBe(false);
   });
 
-  it('shows the phone last-check card with its count', () => {
-    const last = container.querySelector('section[aria-label="Last check"]')!;
-    expect(last.textContent).toContain('1/3');
-    expect(last.textContent).toContain('nobody else can');
-  });
-
-  it('offers a hint link when the ticket has hints', () => {
-    expect(link('Open the ticket for hints')?.getAttribute('href')).toBe('/t/support-l1/perms-03');
-  });
 });
 
 describe('Today activity edge states', () => {
@@ -504,5 +504,126 @@ describe('Today failures', () => {
     await mount();
     expect(container.querySelector('[role=alert]')?.textContent).toContain('suspended');
     expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Retry')).toBe(false);
+  });
+});
+
+describe('Today on the phone (W5)', () => {
+  const run = (extra: Partial<CheckRun> = {}): CheckRun => ({
+    item_id: 'support-l1/perms-03',
+    title: 'Fix the shared folder',
+    result: 'fail',
+    passed: 2,
+    total: 3,
+    duration_ms: 72_000,
+    at: '2026-12-02T10:41:00Z',
+    ...extra,
+  });
+  const pathRole = (over: Record<string, unknown> = {}) =>
+    ({
+      slug: 'support-l1', title: 'Support L1', summary: '', locked: false, passed: false, tickets_passed: 7, tickets_total: 12,
+      items: [
+        { id: 'support-l1/sudo-01', title: 'Sudo', order: 1, state: 'passed', lab_state: null },
+        { id: 'support-l1/perms-03', title: 'Perms', order: 3, state: 'started', lab_state: 'running' },
+      ],
+      between_items: [],
+      ...over,
+    }) as LearnerPath['roles'][number];
+  const pathOf = (r = pathRole()): LearnerPath => ({ path: 'support', chosen: true, roles: [r] });
+  const todayBody: Today = { current: perms, next: ssh, role, all_passed: false };
+  const phone = () => [...container.querySelectorAll('h1')].find((h) => h.textContent === 'Away from your laptop')!.parentElement as HTMLElement;
+  const rows = () => [...container.querySelectorAll('ul[aria-label="Check runs"] > li')];
+  const twoMin = () => container.querySelector('section[aria-label="Got two minutes?"]');
+
+  beforeEach(() => stubScreen(true));
+
+  it('shows the lab state, the role line and the W5 headline, with no peer message or run numbers', async () => {
+    stubApi(todayBody, { checks: { checks: [run()] }, path: pathOf(), tickets: { [perms.id]: ticket(perms.id) } });
+    await mount();
+    expect([...container.querySelectorAll('h1')].map((h) => h.textContent)).toContain('Away from your laptop');
+    expect(text()).toContain('On your phone');
+    expect(text()).toContain('support-l1 · 7 of 12 tickets');
+    expect(container.querySelector('section[aria-label="Lab and checks"] h2')?.textContent).toBe('Lab running');
+    expect(text()).not.toMatch(/#\d+/);
+    expect(phone().querySelector('section[aria-label^="Message from"]')).toBeNull();
+  });
+
+  it('lists check runs with title, result words, counts, duration and a time element', async () => {
+    stubApi(todayBody, { checks: { checks: [run(), run({ item_id: 'support-l1/sudo-01', title: 'Give Ada sudo', result: 'pass', passed: 3, total: 3, duration_ms: 65_000, at: '2026-12-01T19:02:00Z' })] }, path: pathOf() });
+    await mount();
+    const [first, second] = rows();
+    expect(first?.textContent).toContain('perms-03 · Fix the shared folder');
+    expect(first?.textContent).toContain('Failed · 2 of 3');
+    expect(first?.textContent).toContain('1m 12s');
+    expect(first?.querySelector('time')?.getAttribute('datetime')).toBe('2026-12-02T10:41:00Z');
+    expect(first?.querySelector('a')?.getAttribute('href')).toBe('/t/support-l1/perms-03');
+    expect(second?.textContent).toContain('Passed · 3 of 3');
+    expect(second?.textContent).toContain('1m 05s');
+  });
+
+  it('falls back to the item id for a null title and omits the counts when they are null', async () => {
+    stubApi(todayBody, { checks: { checks: [run({ title: null, passed: null, total: null, result: 'pass' })] }, path: pathOf() });
+    await mount();
+    const row = rows()[0]!;
+    expect(row.textContent).toContain('perms-03');
+    expect(row.textContent).not.toContain(' · Fix');
+    expect(row.textContent).toContain('Passed');
+    expect(row.textContent).not.toContain(' of ');
+  });
+
+  it('says so when there are no checks yet, and when the read fails', async () => {
+    stubApi(todayBody, { checks: { checks: [] }, path: pathOf() });
+    await mount();
+    expect(text()).toContain('No checks yet.');
+    expect(rows()).toHaveLength(0);
+    act(() => root.unmount());
+    root = createRoot(container);
+    stubApi(todayBody, { checks: 404, path: pathOf() });
+    await mount();
+    expect(text()).toContain('Checks are not available right now.');
+    expect(container.querySelector('[role=alert]')).toBeNull();
+  });
+
+  it('offers up to three unlocked, not-done items, then the next ticket to read ahead', async () => {
+    const between = [
+      { id: 'support-l1/quiz-01', kind: 'quiz', title: 'Permissions and groups', order: 2, done: false },
+      { id: 'support-l1/story-01', kind: 'story', title: 'Elena asked twice', order: 2.5, done: false },
+      { id: 'support-l1/write-01', kind: 'writing', title: 'Your standup update', order: 2.6, done: false },
+      { id: 'support-l1/quiz-02', kind: 'quiz', title: 'A fourth one', order: 2.7, done: false },
+      { id: 'support-l1/quiz-done', kind: 'quiz', title: 'Already done', order: 2.8, done: true },
+      { id: 'support-l1/story-locked', kind: 'story', title: 'Locked behind perms-03', order: 4, done: false },
+    ];
+    stubApi(todayBody, { checks: { checks: [] }, path: pathOf(pathRole({ between_items: between })) });
+    await mount();
+    const cards = [...twoMin()!.querySelectorAll('li')];
+    expect(cards.map((c) => c.textContent)).toEqual([
+      'QuizPermissions and groupsnever blocks your path›',
+      'StoryElena asked twiceneverblocks'.replace('neverblocks', 'never blocks your path') + '›',
+      'WritingYour standup updatecan earn a belt mark›',
+      "Read aheadssh-01 · The new server won't let anyone inread it now, fix it at your desk›",
+    ]);
+    expect(cards[0]?.querySelector('a')?.getAttribute('href')).toBe('/quiz/support-l1/quiz-01');
+    expect(cards[3]?.querySelector('a')?.getAttribute('href')).toBe('/t/support-l1/ssh-01');
+    expect(text()).not.toContain('Locked behind');
+  });
+
+  it('shows only the read-ahead card with no between items, and no section with nothing to offer', async () => {
+    stubApi(todayBody, { checks: { checks: [] }, path: pathOf() });
+    await mount();
+    expect(twoMin()?.querySelectorAll('li')).toHaveLength(1);
+    act(() => root.unmount());
+    root = createRoot(container);
+    stubApi({ ...todayBody, next: null }, { checks: { checks: [] }, path: pathOf() });
+    await mount();
+    expect(twoMin()).toBeNull();
+  });
+
+  it('is not mounted on a desktop screen, which makes no checks or path read', async () => {
+    stubScreen(false);
+    stubApi(todayBody, { checks: { checks: [run()] }, path: pathOf() });
+    await mount();
+    expect(text()).not.toContain('Away from your laptop');
+    const urls = (fetch as unknown as { mock: { calls: string[][] } }).mock.calls.map((c) => c[0]);
+    expect(urls).not.toContain('/v1/checks');
+    expect(urls).not.toContain('/v1/path');
   });
 });

@@ -2383,7 +2383,8 @@ and no Vite plugin.
   message and no run numbers. `GET /v1/checks` (read budget, `no-store`) answers the learner's last 10
   `check.run` events, newest first, from `events` (no output, which `events` never keeps); `passed`
   and `total` are null when the CLI sent neither (3.8), and `title` is null for an item no longer in
-  the catalog. `at` is the server time. Migration 00031 adds the partial index it reads.
+  the catalog. `at` is the server time, and equal times order by event id, newest first. An empty list answers
+  `{"checks": []}`. Migration 00031 adds the partial index it reads.
 
 ```json
 {"checks": [{"item_id": "support-l1/perms-03", "title": "Fix the shared folder", "result": "fail",

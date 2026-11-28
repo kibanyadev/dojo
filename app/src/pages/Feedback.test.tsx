@@ -81,6 +81,7 @@ let posts: string[];
 let putReply: () => Response;
 let submitReply: () => Response;
 let itemGets: number;
+let router: ReturnType<typeof createMemoryRouter>;
 
 function stubApi() {
   puts = [];
@@ -115,7 +116,7 @@ const settle = async () => {
 async function mount(item: StoryItem) {
   current = item;
   stubApi();
-  const router = createMemoryRouter(routes, { initialEntries: [`/story/${ID}`] });
+  router = createMemoryRouter(routes, { initialEntries: [`/story/${ID}`] });
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
@@ -209,7 +210,7 @@ describe('autosave', () => {
 });
 
 describe('submit', () => {
-  it('sends the reply, shows the pending state and names the new belt mark', async () => {
+  it('sends the reply and opens the celebration for the new belt mark', async () => {
     submitReply = () =>
       Response.json({
         item: feedback({ done: true, work: work({ body: 'Thanks', submit_count: 1, review_state: 'pending' }) }),
@@ -220,9 +221,7 @@ describe('submit', () => {
     await type('Thanks');
     await click(button('Ask for review'));
     expect(posts).toEqual([JSON.stringify({ body: 'Thanks' })]);
-    expect(text()).toContain('Carmen is reading it');
-    expect(text()).toContain('You earned a belt mark: Feedback round with Carmen.');
-    expect(container.querySelector('a[href="/celebrate/inbox-1"]')?.textContent).toBe('See your mark');
+    expect(router.state.location.pathname).toBe('/celebrate/inbox-1');
     expect(client.getQueryData<StoryItem>(itemKey(ID))?.work?.review_state).toBe('pending');
   });
 
