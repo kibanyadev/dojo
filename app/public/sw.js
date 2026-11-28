@@ -1,5 +1,5 @@
 // Dojo app-shell worker. Bump VERSION when this file's own logic changes.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const PREFIX = 'dojo-shell-';
 const CACHE = PREFIX + VERSION;
 const DATA_PREFIX = 'dojo-data-';
@@ -120,4 +120,55 @@ self.addEventListener('fetch', (event) => {
   } else if (url.pathname.startsWith(ASSETS)) {
     event.respondWith(asset(request));
   }
+});
+
+// Web Push (W3): the payload is {"title","body","url"} from an inbox row; url is a path under /app.
+const ICON = '/app/icons/icon-192.png';
+// eslint-disable-next-line no-control-regex
+const SAFE_PATH = /^\/(?![/\\])[^\\\u0000-\u001f\u007f]*$/;
+
+function appUrl(path) {
+  if (typeof path !== 'string' || !SAFE_PATH.test(path)) return null;
+  const url = new URL('/app' + path, self.location.origin);
+  return url.origin === self.location.origin && url.pathname.startsWith('/app/') ? url.href : null;
+}
+
+self.addEventListener('push', (event) => {
+  let payload;
+  try {
+    payload = event.data ? event.data.json() : null;
+  } catch {
+    payload = null;
+  }
+  // userVisibleOnly: every push must show something, so a bad payload gets a neutral notification.
+  const valid = payload && typeof payload.title === 'string' && payload.title !== '';
+  const target = (valid && appUrl(payload.url)) || new URL('/app/today', self.location.origin).href;
+  const title = valid ? payload.title : 'Dojo';
+  const body = valid && typeof payload.body === 'string' ? payload.body : '';
+  // The url names the ticket or item, so a newer notification about it replaces the older one.
+  event.waitUntil(self.registration.showNotification(title, { body, icon: ICON, tag: target, data: { url: target } }));
+});
+
+async function openTarget(target) {
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const mine = windows.find((c) => new URL(c.url).pathname.startsWith('/app/'));
+  if (mine) {
+    try {
+      await mine.focus();
+      if ('navigate' in mine) await mine.navigate(target);
+      return;
+    } catch {
+      // A window that cannot be focused or navigated: open the target instead.
+    }
+  }
+  await self.clients.openWindow(target);
+}
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  // Re-validated here: the stored data is ours, but a click never opens anything off /app/.
+  const stored = event.notification.data && event.notification.data.url;
+  const url = typeof stored === 'string' ? new URL(stored, self.location.origin) : null;
+  const target = url && url.origin === self.location.origin && url.pathname.startsWith('/app/') ? url.href : new URL('/app/today', self.location.origin).href;
+  event.waitUntil(openTarget(target));
 });
