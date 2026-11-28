@@ -15,9 +15,11 @@ import (
 // so compose does not recreate a running service.
 func runBootstrap(t *testing.T, login string) (string, error) {
 	t.Helper()
+	// Quiet progress keeps image build lines (which can say "pull token" or "metadata") out of the output
+	// the test inspects.
 	cmd := exec.Command("docker", "compose", "-p", os.Getenv("DOJO_COMPOSE_PROJECT"),
 		"-f", "compose.yaml", "-f", "compose.it.yaml", "--env-file", ".env.example",
-		"--profile", "jobs", "run", "--rm", "-T", "admin-bootstrap", "bootstrap", login)
+		"--profile", "jobs", "--progress", "quiet", "run", "--rm", "-T", "admin-bootstrap", "bootstrap", login)
 	cmd.Dir = "../.."
 	cmd.Env = append(os.Environ(), "EDGE_PORT=", "FAKE_GITHUB_PORT=", "ADMIN_PORT=")
 	out, err := cmd.CombinedOutput()
