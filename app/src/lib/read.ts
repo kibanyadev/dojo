@@ -254,6 +254,28 @@ export async function getJSON<T>(path: string): Promise<T> {
   throw new ReadError('failed');
 }
 
+/** One mark of GET /v1/belt (technical-design 3.10). */
+export interface BeltMark {
+  slug: string;
+  title: string;
+  summary: string;
+  held: boolean;
+  awarded_at: string | null;
+}
+
+/** GET /v1/belt: the current belt with this learner's marks; `next_belt` is a slug or null on the last. */
+export interface Belt {
+  belt: string;
+  title: string;
+  complete: boolean;
+  held: number;
+  total: number;
+  next_belt: string | null;
+  marks: BeltMark[];
+}
+
+export const fetchBelt = () => getJSON<Belt>('/v1/belt');
+
 export const fetchCatalog = () => getJSON<Catalog>('/v1/catalog');
 export const fetchPath = () => getJSON<LearnerPath>('/v1/path');
 export const fetchToday = () => getJSON<Today>('/v1/today');
@@ -587,4 +609,6 @@ export const usePractice = () => useQuery({ queryKey: PRACTICE_KEY, queryFn: fet
 export const useTicket = (id: string) =>
   useQuery({ queryKey: ticketKey(id), queryFn: () => fetchTicket(id), retry, staleTime: Infinity });
 export const useItem = (id: string) => useQuery({ queryKey: itemKey(id), queryFn: () => fetchItem(id), retry, staleTime: Infinity });
+export const BELT_KEY = ['belt'] as const;
+export const useBelt = () => useQuery({ queryKey: BELT_KEY, queryFn: fetchBelt, retry, staleTime: Infinity });
 export const useActivity = () => useQuery({ queryKey: ACTIVITY_KEY, queryFn: fetchActivity, retry, staleTime: Infinity });

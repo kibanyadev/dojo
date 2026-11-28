@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router';
+import { useNavigate } from 'react-router';
 import { Mentor } from './Mentor';
 import { ME_KEY } from '../lib/me';
 import {
+  BELT_KEY,
   itemKey,
   PATH_KEY,
   READ_MESSAGES,
@@ -117,19 +118,10 @@ function ReviewCard({
   );
 }
 
-function Awards({ awarded, item }: { awarded: Awarded[]; item: WorkItem }) {
-  return (
-    <>
-      {awarded.map((a) => (
-        <p key={a.inbox_id} className="m-0 text-sm font-bold">
-          {a.kind === 'belt' ? 'You tied on a belt. ' : `You earned a belt mark${item.awards_mark ? `: ${item.awards_mark.title}` : ''}. `}
-          <Link to={`/celebrate/${encodeURIComponent(a.inbox_id)}`} className="text-accentink">
-            {a.kind === 'belt' ? 'See your belt' : 'See your mark'}
-          </Link>
-        </p>
-      ))}
-    </>
-  );
+/** The inbox item the celebration opens on after a submit: the belt when one was tied on, else the mark. */
+export function celebrateTarget(awarded: Awarded[]): string | null {
+  const pick = awarded.find((a) => a.kind === 'belt') ?? awarded.find((a) => a.kind === 'mark');
+  return pick ? `/celebrate/${encodeURIComponent(pick.inbox_id)}` : null;
 }
 
 const submitMessage = (reason: WriteFailure): string =>
@@ -167,6 +159,7 @@ function patchDraft(client: QueryClient, id: string, body: string, savedAt: stri
 /** The autosaved reply box and its review, shared by the writing task (L9) and the feedback round (L4). `lead` is the task or the message. */
 export function ReplyEditor({ item, lead }: { item: WorkItem; lead: ReactNode }) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const reviewer = ('from' in item && item.from?.name) || 'Carmen';
   const work = item.work;
   const initial = work?.draft ?? work?.body ?? '';
@@ -176,7 +169,6 @@ export function ReplyEditor({ item, lead }: { item: WorkItem; lead: ReactNode })
   const [submitting, setSubmitting] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [notice, setNotice] = useState('');
-  const [awarded, setAwarded] = useState<Awarded[]>([]);
 
   const textRef = useRef(initial);
   const savedRef = useRef(initial);
@@ -274,7 +266,6 @@ export function ReplyEditor({ item, lead }: { item: WorkItem; lead: ReactNode })
     busy.current = true;
     setSubmitting(true);
     setNotice('');
-    setAwarded([]);
     const res = await submitWriting(item.id, body);
     busy.current = false;
     if (res.ok) {
@@ -282,13 +273,18 @@ export function ReplyEditor({ item, lead }: { item: WorkItem; lead: ReactNode })
       queryClient.setQueryData(itemKey(item.id), res.item);
       void queryClient.invalidateQueries({ queryKey: TODAY_KEY });
       void queryClient.invalidateQueries({ queryKey: PATH_KEY });
+      if (res.awarded.length > 0) queryClient.removeQueries({ queryKey: BELT_KEY });
     }
     if (!mounted.current) return;
     setSubmitting(false);
     if (res.ok) {
       setSaveFailed(false);
       setSaveStatus(savedLabel(res.item.work?.draft_saved_at ?? res.item.work?.submitted_at));
-      setAwarded(res.awarded);
+      const target = celebrateTarget(res.awarded);
+      if (target) {
+        void navigate(target);
+        return;
+      }
       if (textRef.current !== body) schedule();
       return;
     }
@@ -354,7 +350,6 @@ export function ReplyEditor({ item, lead }: { item: WorkItem; lead: ReactNode })
       <div className="flex min-w-0 flex-col gap-[18px]">
         <div role="status" aria-live="polite" className="flex flex-col gap-2 empty:hidden">
           {state && state !== 'done' && <p className="m-0 text-sm font-bold">{STATE_COPY[state](reviewer)}</p>}
-          <Awards awarded={awarded} item={item} />
         </div>
         <ReviewCard reviewer={reviewer} review={review} rubric={item.rubric ?? []} stale={state !== null && state !== 'done' && review !== null} />
         <Mentor>Write for the person reading, not for the grader.</Mentor>

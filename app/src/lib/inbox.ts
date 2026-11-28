@@ -22,6 +22,31 @@ export interface InboxPage {
   items: InboxItem[];
 }
 
+/** What L7 and L8 draw, from GET /v1/inbox/{id} `detail` (technical-design 3.10). */
+export type InboxDetail =
+  | { kind: 'mark'; slug: string; title: string; summary: string; belt: string; held: boolean; total: number }
+  | { kind: 'belt'; belt: string; title: string; next_belt: string | null };
+
+export interface InboxItemView extends InboxItem {
+  detail?: unknown;
+}
+
+const str = (v: unknown): v is string => typeof v === 'string';
+
+/** The detail of a `mark` or `belt` item, checked field by field; anything else is null. */
+export function readDetail(item: InboxItemView): InboxDetail | null {
+  const d = item.detail;
+  if (typeof d !== 'object' || d === null) return null;
+  const o = d as Record<string, unknown>;
+  if (item.kind === 'mark' && str(o.slug) && str(o.title) && str(o.summary) && str(o.belt) && typeof o.held === 'boolean' && typeof o.total === 'number') {
+    return { kind: 'mark', slug: o.slug, title: o.title, summary: o.summary, belt: o.belt, held: o.held, total: o.total };
+  }
+  if (item.kind === 'belt' && str(o.belt) && str(o.title) && (o.next_belt === null || str(o.next_belt))) {
+    return { kind: 'belt', belt: o.belt, title: o.title, next_belt: o.next_belt };
+  }
+  return null;
+}
+
 export const INBOX_KEY = ['inbox'] as const;
 export const INBOX_UNREAD_KEY = ['inbox', 'unread'] as const;
 export const INBOX_LIST_KEY = ['inbox', 'list'] as const;
@@ -33,6 +58,14 @@ export function fetchInbox(opts: { limit: number; before?: string | null }): Pro
   if (opts.before) q.set('before', opts.before);
   return getJSON<InboxPage>(`/v1/inbox?${q.toString()}`);
 }
+
+export const inboxItemKey = (id: string) => ['inbox-item', id] as const;
+
+export const fetchInboxItem = (id: string) => getJSON<InboxItemView>(`/v1/inbox/${encodeURIComponent(id)}`);
+
+/** One inbox item with its detail. Its own key, so marking it read never refetches it. */
+export const useInboxItem = (id: string) =>
+  useQuery({ queryKey: inboxItemKey(id), queryFn: () => fetchInboxItem(id), retry, staleTime: Infinity });
 
 /** The unread count: a one-row read, so the bell and the tab badge stay cheap. */
 export const useUnread = () =>
@@ -69,7 +102,9 @@ export function useInboxActions() {
   const refresh = () => client.invalidateQueries({ queryKey: INBOX_KEY });
   return {
     markRead: async (id: string) => {
-      if (await post(`/v1/inbox/${encodeURIComponent(id)}/read`)) await refresh();
+      if (!(await post(`/v1/inbox/${encodeURIComponent(id)}/read`))) return;
+      client.setQueryData<InboxItemView>(inboxItemKey(id), (old) => (old ? { ...old, read: true } : old));
+      await refresh();
     },
     markAllRead: async () => {
       if (await post('/v1/inbox/read-all')) await refresh();
