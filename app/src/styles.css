@@ -33,3 +33,14 @@
     margin: 0;
   }
 }
+
+/* Celebration entrance: the global reduced-motion rule in tokens.css switches it off. */
+@keyframes celebrate-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+.celebrate-in {
+  animation: celebrate-in 500ms ease-out both;
+}

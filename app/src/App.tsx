@@ -19,6 +19,7 @@ import { StoryPage } from './pages/Story';
 import { QuizPage } from './pages/Quiz';
 import { WritingPage } from './pages/Writing';
 import { InboxPage } from './pages/Inbox';
+import { CelebratePage } from './pages/Celebrate';
 
 function Loading() {
   return (
@@ -154,6 +155,15 @@ export function InboxRoute() {
   if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
   if (me.data === null) return <Navigate to="/signin" replace />;
   return <InboxPage me={me.data} />;
+}
+
+// /app/celebrate/<inbox id> (L7, L8): same guard as /app.
+export function CelebrateRoute() {
+  const me = useMe();
+  if (me.isPending) return <Loading />;
+  if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
+  if (me.data === null) return <Navigate to="/signin" replace />;
+  return <CelebratePage me={me.data} />;
 }
 
 // /app/t/<role>/<ticket>: same guard as /app.

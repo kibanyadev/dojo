@@ -119,6 +119,19 @@ export interface Today {
   between?: TodayBetween | null;
 }
 
+/** One row of GET /v1/checks: a recent `dojo check` run, newest first. No output, no run number. */
+export interface CheckRun {
+  item_id: string;
+  /** Null for an item no longer in the catalog. */
+  title: string | null;
+  result: 'pass' | 'fail';
+  /** Null when the CLI sent neither count. */
+  passed: number | null;
+  total: number | null;
+  duration_ms: number;
+  at: string;
+}
+
 export interface TicketProgress {
   state: TicketState;
   lab: string | null;
@@ -254,9 +267,32 @@ export async function getJSON<T>(path: string): Promise<T> {
   throw new ReadError('failed');
 }
 
+/** One mark of GET /v1/belt (technical-design 3.10). */
+export interface BeltMark {
+  slug: string;
+  title: string;
+  summary: string;
+  held: boolean;
+  awarded_at: string | null;
+}
+
+/** GET /v1/belt: the current belt with this learner's marks; `next_belt` is a slug or null on the last. */
+export interface Belt {
+  belt: string;
+  title: string;
+  complete: boolean;
+  held: number;
+  total: number;
+  next_belt: string | null;
+  marks: BeltMark[];
+}
+
+export const fetchBelt = () => getJSON<Belt>('/v1/belt');
+
 export const fetchCatalog = () => getJSON<Catalog>('/v1/catalog');
 export const fetchPath = () => getJSON<LearnerPath>('/v1/path');
 export const fetchToday = () => getJSON<Today>('/v1/today');
+export const fetchChecks = () => getJSON<{ checks: CheckRun[] }>('/v1/checks');
 export const fetchPractice = () => getJSON<{ items: PracticeItem[] }>('/v1/practice');
 
 /** The browser's IANA zone, or null when it cannot say (the read then omits tz and the server uses UTC). */
@@ -572,6 +608,7 @@ export const PATH_KEY = ['path'] as const;
 export const TODAY_KEY = ['today'] as const;
 export const ACTIVITY_KEY = ['activity'] as const;
 export const PRACTICE_KEY = ['practice'] as const;
+export const CHECKS_KEY = ['checks'] as const;
 export const ticketKey = (id: string) => ['ticket', id] as const;
 export const TICKET_KEY_PREFIX = ['ticket'] as const;
 export const itemKey = (id: string) => ['item', id] as const;
@@ -583,8 +620,11 @@ export const retry = (count: number, err: Error) => !(err instanceof ReadError &
 export const useCatalog = () => useQuery({ queryKey: CATALOG_KEY, queryFn: fetchCatalog, retry, staleTime: 5 * 60_000 });
 export const usePath = () => useQuery({ queryKey: PATH_KEY, queryFn: fetchPath, retry, staleTime: Infinity });
 export const useToday = () => useQuery({ queryKey: TODAY_KEY, queryFn: fetchToday, retry, staleTime: Infinity });
+export const useChecks = () => useQuery({ queryKey: CHECKS_KEY, queryFn: fetchChecks, retry, staleTime: Infinity });
 export const usePractice = () => useQuery({ queryKey: PRACTICE_KEY, queryFn: fetchPractice, retry, staleTime: Infinity });
 export const useTicket = (id: string) =>
   useQuery({ queryKey: ticketKey(id), queryFn: () => fetchTicket(id), retry, staleTime: Infinity });
 export const useItem = (id: string) => useQuery({ queryKey: itemKey(id), queryFn: () => fetchItem(id), retry, staleTime: Infinity });
+export const BELT_KEY = ['belt'] as const;
+export const useBelt = () => useQuery({ queryKey: BELT_KEY, queryFn: fetchBelt, retry, staleTime: Infinity });
 export const useActivity = () => useQuery({ queryKey: ACTIVITY_KEY, queryFn: fetchActivity, retry, staleTime: Infinity });
