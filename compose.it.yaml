@@ -14,6 +14,8 @@ services:
       # The review worker never ticks in the API: older tests expect a submit to stay pending, and the
       # review tests run the worker in process against the same database.
       DOJO_REVIEW_INTERVAL_SECONDS: "3600"
+      # Same for the push worker: the push tests run it in process with a clock they control.
+      DOJO_PUSH_INTERVAL_SECONDS: "3600"
   fake-github:
     environment:
       # A short poll interval keeps the device-flow smoke test fast.

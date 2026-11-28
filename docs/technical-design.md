@@ -2298,6 +2298,18 @@ named in the last column.
   the first, 5 min after the second, 30 min after the third; a failed fourth sets `failed`. The result
   write is guarded by the row's `updated_at`, so a newer `check` upsert that reset the row is never
   marked sent.
+  Details decided in PR 30 (`check` rows only; `story` joins in PR 31 on the same `handle` and `deliver`
+  steps, inside its lock transaction): `DOJO_PUSH_INTERVAL_SECONDS` is 1 to 3600 (default 5, the integration
+  stack sets 3600 and the tests run the worker in process); the batch of 20 is a constant. The lease also
+  filters on the kinds the worker handles. The TTL age is measured by the database (`now() - updated_at`),
+  so one clock decides it; the quiet-hours clock is injectable. A learner whose plan cannot be read leaves
+  the row to its lease. A row whose subscriptions all answered 404 or 410 is `skipped` (nothing is left to
+  deliver to, as with no subscription); one whose attempts were refused with another `4xx` and none
+  delivered or failed transiently is `failed` at once with `push_tries` raised by 1; a transient failure on
+  any subscription with none delivered counts as a failed attempt. The result write never touches
+  `updated_at`, so the inbox order does not move. The message `TTL` is the kind's fixed TTL (3600 for
+  `check`); a payload over 3,000 bytes has its body halved until it fits. Logs carry constant messages, the
+  kind, the state, an HTTP status or an SQLSTATE, never an endpoint, id or learner text.
 - **One story a day, under a lock:** two tasks could otherwise each claim one of a learner's story
   rows and both send. So a `story` row is handled in one transaction that first takes
   `pg_try_advisory_xact_lock(6, hashtext(learner_id::text))` (class 6, the learner's story push, added
