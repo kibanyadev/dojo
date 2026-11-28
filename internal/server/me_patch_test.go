@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -380,5 +381,73 @@ func TestMeResponseCarriesGithubID(t *testing.T) {
 	b, err := json.Marshal(newMeResponse(repo.Learner{GithubID: 4242, GithubLogin: "ada"}))
 	if err != nil || !strings.Contains(string(b), `"github_id":4242`) {
 		t.Fatalf("%s %v", b, err)
+	}
+}
+
+func (f *fakeSessions) CheckTimeZone(_ context.Context, _ string) error {
+	if errors.Is(f.zoneErr, repo.ErrBadTimeZone) {
+		return f.zoneErr
+	}
+	return nil
+}
+
+func (f *fakeSessions) UpdateLearnerTimeZone(_ context.Context, _ pgtype.UUID, zone string) (repo.Learner, error) {
+	f.zones = append(f.zones, zone)
+	if f.zoneErr != nil {
+		return repo.Learner{}, f.zoneErr
+	}
+	f.learner.TimeZone = pgtype.Text{String: zone, Valid: true}
+	return f.learner, nil
+}
+
+func TestPatchMeTimeZone(t *testing.T) {
+	for _, cookie := range []bool{true, false} {
+		f := newPatchFake()
+		rec := doPatch(t, f, patchCall{cookie: cookie, csrf: true, body: `{"time_zone":"Europe/Madrid"}`})
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"ada"`) || len(f.zones) != 1 || f.zones[0] != "Europe/Madrid" || len(f.updates) != 0 {
+			t.Fatalf("cookie=%v: %d %q zones=%v updates=%v", cookie, rec.Code, rec.Body, f.zones, f.updates)
+		}
+	}
+	f := newPatchFake()
+	rec := doPatch(t, f, patchCall{cookie: true, csrf: true, body: `{"language":"es","time_zone":"Asia/Tokyo"}`})
+	if rec.Code != http.StatusOK || len(f.zones) != 1 || len(f.updates) != 1 || !strings.Contains(rec.Body.String(), `"language":"es"`) {
+		t.Fatalf("with a profile field: %d %q %v %v", rec.Code, rec.Body, f.zones, f.updates)
+	}
+	f = newPatchFake()
+	if rec := doPatch(t, f, patchCall{cookie: true, csrf: true, body: `{"time_zone":null,"language":"es"}`}); rec.Code != http.StatusOK || len(f.zones) != 0 {
+		t.Fatalf("null is absent: %d %v", rec.Code, f.zones)
+	}
+}
+
+func TestPatchMeTimeZoneRefusals(t *testing.T) {
+	for name, body := range map[string]string{
+		"only null":        `{"time_zone":null}`,
+		"empty":            `{"time_zone":""}`,
+		"Local":            `{"time_zone":"Local"}`,
+		"unknown":          `{"time_zone":"Mars/Olympus"}`,
+		"too long":         `{"time_zone":"` + strings.Repeat("a", 65) + `"}`,
+		"number":           `{"time_zone":5}`,
+		"bad beside valid": `{"language":"es","time_zone":"Nope/Nope"}`,
+	} {
+		f := newPatchFake()
+		rec := doPatch(t, f, patchCall{cookie: true, csrf: true, body: body})
+		if rec.Code != http.StatusBadRequest || rec.Body.String() != `{"error":"bad_request"}`+"\n" || len(f.zones) != 0 || len(f.updates) != 0 {
+			t.Errorf("%s: %d %q zones=%v updates=%v", name, rec.Code, rec.Body, f.zones, f.updates)
+		}
+	}
+	f := newPatchFake()
+	f.zoneErr = repo.ErrBadTimeZone
+	if rec := doPatch(t, f, patchCall{cookie: true, csrf: true, body: `{"time_zone":"Europe/Madrid"}`}); rec.Code != http.StatusBadRequest {
+		t.Errorf("Postgres refuses: %d %q", rec.Code, rec.Body)
+	}
+	f = newPatchFake()
+	f.zoneErr = repo.ErrBadTimeZone
+	if rec := doPatch(t, f, patchCall{cookie: true, csrf: true, body: `{"language":"es","time_zone":"Europe/Madrid"}`}); rec.Code != http.StatusBadRequest || len(f.updates) != 0 || len(f.zones) != 0 {
+		t.Errorf("Postgres refuses beside a profile field: %d %q updates=%v zones=%v", rec.Code, rec.Body, f.updates, f.zones)
+	}
+	f = newPatchFake()
+	f.zoneErr = repo.ErrLearnerGone
+	if rec := doPatch(t, f, patchCall{cookie: true, csrf: true, body: `{"time_zone":"Europe/Madrid"}`}); rec.Code != http.StatusUnauthorized {
+		t.Errorf("learner gone: %d %q", rec.Code, rec.Body)
 	}
 }

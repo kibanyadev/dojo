@@ -98,11 +98,16 @@ func (s *Store) subscribePushOnce(ctx context.Context, in SubscribePushIn) (pgty
 	return id, nil
 }
 
+// rowQuerier is what checkTimeZone needs of a pool, a connection or a transaction.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // checkTimeZone asks Postgres whether it accepts the name: Go and Postgres do not share one zone list
 // (design 3.10). A rejection poisons the transaction, which the caller abandons.
-func checkTimeZone(ctx context.Context, tx pgx.Tx, name string) error {
+func checkTimeZone(ctx context.Context, db rowQuerier, name string) error {
 	var ok bool
-	err := tx.QueryRow(ctx, "SELECT (now() AT TIME ZONE $1::text) IS NOT NULL", name).Scan(&ok)
+	err := db.QueryRow(ctx, "SELECT (now() AT TIME ZONE $1::text) IS NOT NULL", name).Scan(&ok)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "22023" {
 		return ErrBadTimeZone

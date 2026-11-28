@@ -701,7 +701,7 @@ Maintenance (X3): the site shows it, local labs keep working, `dojo check` saves
   S1. Only shown to the learner and used in the app; it carries no
   public URL, so a change needs no redirect.
 - **Profile update (S1):** `PATCH /v1/me`, for an active learner by cookie (with the CSRF header and a
-  JSON content type) or bearer. Body `{"username"?, "language"?, "usage_stats"?, "analytics_consent"?}` (M3 adds `hosted_default`, `email` and `first_run_seen`, section 3.9) (`usage_stats` a JSON boolean, the usage-stats switch the CLI mirrors; `analytics_consent` a JSON boolean, the web analytics choice), at least one, and any other field is
+  JSON content type) or bearer. Body `{"username"?, "language"?, "usage_stats"?, "analytics_consent"?}` (M3 adds `hosted_default`, `email` and `first_run_seen`, section 3.9; M4 adds `time_zone`, section 3.10) (`usage_stats` a JSON boolean, the usage-stats switch the CLI mirrors; `analytics_consent` a JSON boolean, the web analytics choice), at least one, and any other field is
   refused (`400 bad_request`, as is a non-JSON, empty, oversized or trailing body; a `null` counts as
   absent). `username` is lowercased, then held to the sign-in rules (`^[a-z0-9-]{3,30}$`, not reserved),
   so `Ada-New` saves as `ada-new`; `language` is `en` or `es`, exactly; a non-boolean `usage_stats` or `analytics_consent` is `400 bad_request`. Answers `200` with the body of
@@ -2236,13 +2236,19 @@ named in the last column.
   "quiet_hours": {"from": "22:00", "to": "08:00"}, "prefs": [{"kind": "check", "push": true, "email":
   null}, ...]}` with every kind, `null` for a channel the kind does not have. `PUT
   /v1/me/notifications` takes `{"prefs": [{"kind", "push"?, "email"?}]}` (1 to 6 entries, booleans),
-  upserts and answers like the `GET`; a channel the kind lacks, an unknown kind or a repeated kind is
-  `400 bad_request`; shared write budget. E1 and E8 are account mail and have no toggle. Quiet hours
+  upserts and answers like the `GET`; a channel the kind lacks, an unknown kind, a repeated kind, an
+  entry that names neither channel, a non-boolean or an unknown field is `400 bad_request` and writes
+  nothing; shared write budget. The entries are upserted in one transaction, only the kinds and channels
+  sent: a missing channel (or a `null`) keeps what the row holds, so `{"kind": "role_passed", "email":
+  false}` never resets `push`. `time_zone` in the answer is `"UTC"` while none is set. Cookie or bearer;
+  a cookie write needs the CSRF header like the other writes (3.1). E1 and E8 are account mail and have no toggle. Quiet hours
   are fixed at 22:00 to 08:00 in the learner's zone, as the canvas says; there is no setting.
 - **Zone:** `learners.time_zone`, an IANA name validated like the `tz` of 3.8 (at most 64 characters,
   not `Local`, accepted by Go and by Postgres), set by the push subscription below and by `PATCH
-  /v1/me {"time_zone": "<name>"}` (`400 bad_request` otherwise); the app sends the browser's zone when
-  it differs. Null means UTC.
+  /v1/me {"time_zone": "<name>"}` (`400 bad_request` otherwise; a `null` counts as absent, so a zone
+  cannot be cleared; the body of `GET /v1/me` comes back); the app sends the browser's zone when it
+  differs. Null means UTC. Go checks the shape and Postgres has the last word (`22023` is the same
+  `400`), one check shared by the subscription and the `PATCH`.
 - **Subscriptions,** cookie only (a bearer is `403 forbidden`, as on the stream). `GET /v1/push/key`
   (read budget, `no-store` like every GET of this section) answers `{"public_key": "<base64url, 65 bytes>"}`. `POST /v1/push/subscriptions` takes
   the browser's `PushSubscription` plus two fields: `{"endpoint", "keys": {"p256dh", "auth"},

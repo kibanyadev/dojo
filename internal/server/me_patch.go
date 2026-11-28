@@ -34,6 +34,8 @@ type patchMeRequest struct {
 	Email *string `json:"email"`
 	// FirstRunSeen only accepts true: the learner left the first-run Today (design 3.9).
 	FirstRunSeen *bool `json:"first_run_seen"`
+	// TimeZone is an IANA zone name (design 3.10); a JSON null is absent.
+	TimeZone *string `json:"time_zone"`
 }
 
 func validLanguage(l string) bool { return l == "en" || l == "es" }
@@ -92,13 +94,29 @@ func (a Auth) patchMe(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPatchBody))
 	dec.DisallowUnknownFields()
 	var req patchMeRequest
-	if err := dec.Decode(&req); err != nil || dec.Decode(&struct{}{}) != io.EOF || (req.Username == nil && req.Language == nil && req.UsageStats == nil && req.AnalyticsConsent == nil && req.HostedDefault == nil && req.Email == nil && req.FirstRunSeen == nil) {
+	if err := dec.Decode(&req); err != nil || dec.Decode(&struct{}{}) != io.EOF || (req.Username == nil && req.Language == nil && req.UsageStats == nil && req.AnalyticsConsent == nil && req.HostedDefault == nil && req.Email == nil && req.FirstRunSeen == nil && req.TimeZone == nil) {
 		writeError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
 	if req.FirstRunSeen != nil && !*req.FirstRunSeen {
 		writeError(w, http.StatusBadRequest, "bad_request")
 		return
+	}
+	if req.TimeZone != nil && !validZone(*req.TimeZone) {
+		writeError(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	// Postgres has the last word on the zone; asking before any write keeps a refused zone from leaving
+	// the rest of the request half-applied.
+	if req.TimeZone != nil {
+		if err := a.Store.CheckTimeZone(r.Context(), *req.TimeZone); errors.Is(err, repo.ErrBadTimeZone) {
+			writeError(w, http.StatusBadRequest, "bad_request")
+			return
+		} else if err != nil {
+			slog.Error("check time zone failed", "route", r.Pattern)
+			writeError(w, http.StatusInternalServerError, "server_error")
+			return
+		}
 	}
 	email := ""
 	if req.Email != nil {
@@ -174,6 +192,22 @@ func (a Auth) patchMe(w http.ResponseWriter, r *http.Request) {
 			return
 		case !ok:
 			writeError(w, http.StatusConflict, "email_set")
+			return
+		}
+		l = set
+	}
+	if req.TimeZone != nil {
+		set, err := a.Store.UpdateLearnerTimeZone(ctx, arg.ID, *req.TimeZone)
+		switch {
+		case errors.Is(err, repo.ErrBadTimeZone):
+			writeError(w, http.StatusBadRequest, "bad_request")
+			return
+		case errors.Is(err, repo.ErrLearnerGone):
+			writeError(w, http.StatusUnauthorized, "unauthenticated")
+			return
+		case err != nil:
+			slog.Error("set time zone failed", "route", r.Pattern)
+			writeError(w, http.StatusInternalServerError, "server_error")
 			return
 		}
 		l = set

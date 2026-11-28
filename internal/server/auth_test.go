@@ -38,6 +38,8 @@ type fakeSessions struct {
 	devs   []*fakeDevice
 	devErr error
 
+	zones     []string
+	zoneErr   error
 	updates   []repo.UpdateLearnerProfileParams
 	updateErr error
 
