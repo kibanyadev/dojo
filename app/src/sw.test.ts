@@ -39,13 +39,21 @@ function fakeCaches() {
 let fetchStub: (req: string | Request, init?: RequestInit) => Promise<Response>;
 let listeners: Record<string, Listener>;
 let store: ReturnType<typeof fakeCaches>;
+let shown: { title: string; options: NotificationOptions }[];
+let opened: string[];
+let windows: { url: string; focus: ReturnType<typeof vi.fn>; navigate?: ReturnType<typeof vi.fn> }[];
 
 function load() {
   listeners = {};
+  shown = [];
+  opened = [];
+  windows = [];
   store = fakeCaches();
   const self = {
     location: new URL(ORIGIN),
     addEventListener: (type: string, fn: Listener) => void (listeners[type] = fn),
+    registration: { showNotification: async (title: string, options: NotificationOptions) => void shown.push({ title, options }) },
+    clients: { matchAll: async () => windows, openWindow: async (url: string) => void opened.push(url) },
   };
   new Function('self', 'caches', 'fetch', source)(self, store.api, (r: string | Request, i?: RequestInit) => fetchStub(r, i));
 }
@@ -76,8 +84,8 @@ beforeEach(() => {
 describe('install', () => {
   it('caches the shell, its assets and the offline page under a versioned name', async () => {
     await lifecycle('install');
-    expect([...store.stores.keys()]).toEqual(['dojo-shell-v2']);
-    const urls = [...(store.stores.get('dojo-shell-v2')?.keys() ?? [])].map((u) => new URL(u).pathname).sort();
+    expect([...store.stores.keys()]).toEqual(['dojo-shell-v3']);
+    const urls = [...(store.stores.get('dojo-shell-v3')?.keys() ?? [])].map((u) => new URL(u).pathname).sort();
     expect(urls).toEqual(['/app/assets/index-a1.css', '/app/assets/index-a1.js', '/app/index.html', '/app/offline.html']);
   });
 
@@ -90,10 +98,10 @@ describe('install', () => {
 describe('activate', () => {
   it('deletes older shell caches and leaves other caches alone', async () => {
     store.stores.set('dojo-shell-v0', new Map());
-    store.stores.set('dojo-shell-v2', new Map());
+    store.stores.set('dojo-shell-v3', new Map());
     store.stores.set('other', new Map());
     await lifecycle('activate');
-    expect([...store.stores.keys()].sort()).toEqual(['dojo-shell-v2', 'other']);
+    expect([...store.stores.keys()].sort()).toEqual(['dojo-shell-v3', 'other']);
   });
 });
 
@@ -117,7 +125,7 @@ describe('fetch', () => {
     fetchStub = async () => html('<p>new</p>');
     const res = await dispatch('/app/today', { mode: 'navigate' });
     expect(await res?.text()).toBe('<p>new</p>');
-    const cached = store.stores.get('dojo-shell-v2')?.get(`${ORIGIN}/app/index.html`);
+    const cached = store.stores.get('dojo-shell-v3')?.get(`${ORIGIN}/app/index.html`);
     expect(await cached?.text()).toBe('<p>new</p>');
   });
 
@@ -125,9 +133,9 @@ describe('fetch', () => {
     fetchStub = async () => {
       throw new TypeError('offline');
     };
-    store.stores.set('dojo-shell-v2', new Map([[`${ORIGIN}/app/offline.html`, new Response('offline page')]]));
+    store.stores.set('dojo-shell-v3', new Map([[`${ORIGIN}/app/offline.html`, new Response('offline page')]]));
     expect(await (await dispatch('/app/today', { mode: 'navigate' }))?.text()).toBe('offline page');
-    store.stores.get('dojo-shell-v2')?.set(`${ORIGIN}/app/index.html`, new Response('shell'));
+    store.stores.get('dojo-shell-v3')?.set(`${ORIGIN}/app/index.html`, new Response('shell'));
     expect(await (await dispatch('/app/today', { mode: 'navigate' }))?.text()).toBe('shell');
   });
 
@@ -135,7 +143,7 @@ describe('fetch', () => {
     await lifecycle('install');
     fetchStub = async () => new Response('boom', { status: 500, headers: { 'content-type': 'text/html' } });
     await dispatch('/app/today', { mode: 'navigate' });
-    const cached = store.stores.get('dojo-shell-v2')?.get(`${ORIGIN}/app/index.html`);
+    const cached = store.stores.get('dojo-shell-v3')?.get(`${ORIGIN}/app/index.html`);
     expect(await cached?.text()).toBe(HTML);
   });
 
@@ -144,7 +152,7 @@ describe('fetch', () => {
     fetchStub = async () => new Response('network');
     expect(await (await dispatch('/app/assets/index-a1.js'))?.text()).toBe('asset');
     expect(await (await dispatch('/app/assets/lazy-b2.js'))?.text()).toBe('network');
-    expect(store.stores.get('dojo-shell-v2')?.has(`${ORIGIN}/app/assets/lazy-b2.js`)).toBe(true);
+    expect(store.stores.get('dojo-shell-v3')?.has(`${ORIGIN}/app/assets/lazy-b2.js`)).toBe(true);
   });
 
   it('does not store or replay failed asset responses', async () => {
@@ -153,7 +161,7 @@ describe('fetch', () => {
       fetchStub = async () => new Response('bad', { status });
       const res = await dispatch('/app/assets/gone-c3.js');
       expect(res?.status).toBe(status);
-      expect(store.stores.get('dojo-shell-v2')?.has(`${ORIGIN}/app/assets/gone-c3.js`)).toBe(false);
+      expect(store.stores.get('dojo-shell-v3')?.has(`${ORIGIN}/app/assets/gone-c3.js`)).toBe(false);
     }
     fetchStub = async () => new Response('fresh');
     expect(await (await dispatch('/app/assets/gone-c3.js'))?.text()).toBe('fresh');
@@ -163,7 +171,7 @@ describe('fetch', () => {
     await lifecycle('install');
     fetchStub = async () => new Response('{}', { headers: { 'content-type': 'application/json' } });
     await dispatch('/app/today', { mode: 'navigate' });
-    const cached = store.stores.get('dojo-shell-v2')?.get(`${ORIGIN}/app/index.html`);
+    const cached = store.stores.get('dojo-shell-v3')?.get(`${ORIGIN}/app/index.html`);
     expect(await cached?.text()).toBe(HTML);
   });
 
@@ -174,11 +182,11 @@ describe('fetch', () => {
       return path.endsWith('.html') ? html() : new Response('asset');
     };
     await expect(lifecycle('install')).rejects.toThrow();
-    expect(store.stores.get('dojo-shell-v2')?.has(`${ORIGIN}/app/index.html`) ?? false).toBe(false);
+    expect(store.stores.get('dojo-shell-v3')?.has(`${ORIGIN}/app/index.html`) ?? false).toBe(false);
   });
 });
 
-const DATA = 'dojo-data-v2';
+const DATA = 'dojo-data-v3';
 const T = (n: number) => `/v1/tickets/support-l1/t-${n}`;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const dataKeys = () => [...(store.stores.get(DATA)?.keys() ?? [])].map((k) => new URL(k).pathname);
@@ -260,13 +268,13 @@ describe('data cache', () => {
   it('clears the data cache on a clear message and acks on the port', async () => {
     fetchStub = async () => json({ n: 1 });
     await dispatch('/v1/me');
-    store.stores.set('dojo-shell-v2', new Map([[`${ORIGIN}/app/index.html`, new Response('shell')]]));
+    store.stores.set('dojo-shell-v3', new Map([[`${ORIGIN}/app/index.html`, new Response('shell')]]));
     const postMessage = vi.fn();
     let pending: Promise<unknown> = Promise.resolve();
     listeners.message?.({ data: { type: 'clear' }, ports: [{ postMessage }], waitUntil: (p: Promise<unknown>) => (pending = p) });
     await pending;
     expect(store.stores.has(DATA)).toBe(false);
-    expect(store.stores.has('dojo-shell-v2')).toBe(true);
+    expect(store.stores.has('dojo-shell-v3')).toBe(true);
     expect(postMessage).toHaveBeenCalled();
   });
 
@@ -318,5 +326,78 @@ describe('data cache', () => {
     await lifecycle('activate');
     expect([...store.stores.keys()].sort()).toEqual([DATA, 'other']);
     expect(dataKeys()).toEqual(['/v1/me']);
+  });
+});
+
+describe('push', () => {
+  async function receive(data: unknown) {
+    let pending: Promise<unknown> = Promise.resolve();
+    listeners.push?.({ data: data === undefined ? null : { json: () => (typeof data === 'string' ? JSON.parse(data) : data) }, waitUntil: (p: Promise<unknown>) => (pending = p) });
+    await pending;
+  }
+
+  it('shows the payload, tagged and pointing at the screen it talks about', async () => {
+    await receive({ title: 'Check failed', body: '1 of 3', url: '/t/support-l1/perms-03' });
+    expect(shown).toHaveLength(1);
+    expect(shown[0]!.title).toBe('Check failed');
+    expect(shown[0]!.options.body).toBe('1 of 3');
+    expect(shown[0]!.options.tag).toBe(`${ORIGIN}/app/t/support-l1/perms-03`);
+    expect(shown[0]!.options.data).toEqual({ url: `${ORIGIN}/app/t/support-l1/perms-03` });
+  });
+
+  it('falls back to Today for a url that is not a path on this app', async () => {
+    for (const url of ['https://evil.example/x', '//evil.example/x', '/\\evil', 'javascript:alert(1)', 42]) {
+      shown = [];
+      await receive({ title: 'T', body: 'b', url });
+      expect(shown[0]!.options.data).toEqual({ url: `${ORIGIN}/app/today` });
+    }
+  });
+
+  it('shows a neutral notification for an empty, malformed or titleless payload', async () => {
+    for (const data of [undefined, 'not json', { body: 'no title' }, { title: '' }]) {
+      shown = [];
+      await receive(data);
+      expect(shown).toHaveLength(1);
+      expect(shown[0]!.title).toBe('Dojo');
+      expect(shown[0]!.options.body).toBe('');
+      expect(shown[0]!.options.data).toEqual({ url: `${ORIGIN}/app/today` });
+    }
+  });
+});
+
+describe('notificationclick', () => {
+  async function click(url: unknown) {
+    const close = vi.fn();
+    let pending: Promise<unknown> = Promise.resolve();
+    listeners.notificationclick?.({ notification: { close, data: url === undefined ? undefined : { url } }, waitUntil: (p: Promise<unknown>) => (pending = p) });
+    await pending;
+    return close;
+  }
+
+  it('closes the notification and opens the target when no window is open', async () => {
+    const close = await click(`${ORIGIN}/app/t/support-l1/perms-03`);
+    expect(close).toHaveBeenCalled();
+    expect(opened).toEqual([`${ORIGIN}/app/t/support-l1/perms-03`]);
+  });
+
+  it('focuses and navigates an open app window instead of opening another', async () => {
+    windows = [{ url: `${ORIGIN}/app/today`, focus: vi.fn(async () => {}), navigate: vi.fn(async () => {}) }];
+    await click(`${ORIGIN}/app/inbox`);
+    expect(windows[0]!.focus).toHaveBeenCalled();
+    expect(windows[0]!.navigate).toHaveBeenCalledWith(`${ORIGIN}/app/inbox`);
+    expect(opened).toEqual([]);
+  });
+
+  it('opens the target when the open window cannot be navigated', async () => {
+    windows = [{ url: `${ORIGIN}/app/today`, focus: vi.fn(async () => {}), navigate: vi.fn(async () => Promise.reject(new Error('blocked'))) }];
+    await click(`${ORIGIN}/app/inbox`);
+    expect(opened).toEqual([`${ORIGIN}/app/inbox`]);
+  });
+
+  it('never opens another origin or a path outside /app/', async () => {
+    await click('https://evil.example/app/x');
+    await click(`${ORIGIN}/v1/me`);
+    await click(undefined);
+    expect(opened).toEqual([`${ORIGIN}/app/today`, `${ORIGIN}/app/today`, `${ORIGIN}/app/today`]);
   });
 });
