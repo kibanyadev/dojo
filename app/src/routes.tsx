@@ -1,5 +1,5 @@
 import { Navigate, type RouteObject } from 'react-router';
-import { App, InboxRoute, MachinesRoute, PathRoute, PracticeRoute, QuizRoute, SettingsRoute, SignInRoute, StartRoute, StartStepRoute, StoryRoute, TicketRoute, TodayRoute, WritingRoute, YourAIRoute } from './App';
+import { App, CelebrateRoute, InboxRoute, MachinesRoute, PathRoute, PracticeRoute, QuizRoute, SettingsRoute, SignInRoute, StartRoute, StartStepRoute, StoryRoute, TicketRoute, TodayRoute, WritingRoute, YourAIRoute } from './App';
 import { AnalyticsLayout, type PageHandle } from './components/AnalyticsLayout';
 
 const page = (pattern: string): PageHandle => ({ page: pattern });
@@ -17,6 +17,7 @@ export const routes: RouteObject[] = [
       { path: '/path', element: <PathRoute />, handle: page('/path') },
       { path: '/practice', element: <PracticeRoute />, handle: page('/practice') },
       { path: '/inbox', element: <InboxRoute />, handle: page('/inbox') },
+      { path: '/celebrate/:id', element: <CelebrateRoute />, handle: page('/celebrate/:id') },
       { path: '/t/*', element: <TicketRoute />, handle: page('/t/*') },
       { path: '/story/*', element: <StoryRoute />, handle: page('/story/*') },
       { path: '/quiz/*', element: <QuizRoute />, handle: page('/quiz/*') },
