@@ -1,0 +1,253 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createMemoryRouter, RouterProvider } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { routes } from '../routes';
+import { RATE_RETRY_MS, SAVE_DEBOUNCE_MS } from './Notifications';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const me = { id: '1', username: 'irene', github_login: 'irene-gh', email: null, language: 'en', usage_stats: true, analytics_consent: null };
+
+const prefs = () => ({
+  time_zone: 'Europe/Madrid',
+  quiet_hours: { from: '22:00', to: '08:00' },
+  prefs: [
+    { kind: 'check', push: true, email: null },
+    { kind: 'story', push: true, email: null },
+    { kind: 'role_passed', push: true, email: true },
+    { kind: 'exam', push: true, email: null },
+    { kind: 'weekly', push: null, email: true },
+    { kind: 'news', push: null, email: false },
+  ],
+});
+const phone = { id: 's1', device_label: 'Safari on iPhone', created_at: '2026-11-20T10:00:00Z', last_success_at: null };
+
+type Call = { url: string; method: string; body: string | null };
+let container: HTMLDivElement;
+let root: Root;
+let calls: Call[];
+let state: ReturnType<typeof prefs>;
+let subs: object[];
+let putStatus: number[];
+let router: ReturnType<typeof createMemoryRouter>;
+
+function stubApi() {
+  calls = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init: RequestInit = {}) => {
+      const method = (init.method ?? 'GET').toUpperCase();
+      calls.push({ url, method, body: typeof init.body === 'string' ? init.body : null });
+      if (url === '/v1/me') return Response.json(me);
+      if (url === '/v1/me/notifications' && method === 'GET') return Response.json(state);
+      if (url === '/v1/me/notifications' && method === 'PUT') {
+        const status = putStatus.shift() ?? 200;
+        if (status !== 200) return Response.json({ error: status === 429 ? 'rate_limited' : 'x' }, { status });
+        for (const e of JSON.parse(init.body as string).prefs as { kind: string; push?: boolean; email?: boolean }[]) {
+          const p = state.prefs.find((x) => x.kind === e.kind)!;
+          if (e.push !== undefined) p.push = e.push;
+          if (e.email !== undefined) p.email = e.email;
+        }
+        return Response.json(state);
+      }
+      if (url === '/v1/push/subscriptions' && method === 'GET') return Response.json({ subscriptions: subs });
+      if (url.startsWith('/v1/push/subscriptions/') && method === 'DELETE') {
+        subs = [];
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ error: 'x' }, { status: 500 });
+    }),
+  );
+}
+
+async function settle() {
+  for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 5)));
+}
+
+async function mount() {
+  router = createMemoryRouter(routes, { initialEntries: ['/settings/notifications'] });
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+  });
+  await settle();
+}
+
+beforeEach(() => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  state = prefs();
+  subs = [phone];
+  putStatus = [];
+  vi.stubGlobal('Notification', { permission: 'granted' });
+  stubApi();
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const text = () => container.textContent ?? '';
+const sw = (label: string) => [...container.querySelectorAll<HTMLInputElement>('input[role=switch]')].find((i) => i.closest('label')?.textContent?.startsWith(label))!;
+const flip = async (el: HTMLInputElement) => {
+  await act(async () => el.click());
+};
+const puts = () => calls.filter((c) => c.method === 'PUT');
+
+describe('S3 render', () => {
+  it('draws the canvas rows from GET, push card then email card, with the nav tab current', async () => {
+    await mount();
+    expect(container.querySelector('nav a[aria-current=page]')?.textContent).toBe('Notifications');
+    const headings = [...container.querySelectorAll('section[aria-labelledby^=notif] h2')].map((h) => h.textContent);
+    expect(headings).toEqual(['On this phone', 'Email']);
+    const labels = [...container.querySelectorAll('label')].map((l) => l.querySelector('span span')?.textContent);
+    expect(labels).toEqual(['dojo check results', 'Role passed', 'Role exams', 'Story tickets', 'Role passed', 'Weekly summary', 'Product news']);
+    expect(text()).toContain('Push notifications from the installed app. Safari on iPhone.');
+    expect(text()).toContain('Pass or fail, as soon as the lab finishes');
+    expect(text()).toContain('We never send streak guilt or "you have not practiced" emails. If you stop, we stay quiet.');
+    expect(sw('dojo check results').getAttribute('aria-checked')).toBe('true');
+    expect(sw('Product news').getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('renders a channel that does not apply as absent: no email row for check, no push row for weekly', async () => {
+    await mount();
+    expect(container.querySelectorAll('input[role=switch]')).toHaveLength(7);
+    expect(text()).not.toContain('New story moment');
+    const email = container.querySelector('section[aria-labelledby="notif-email"]')!;
+    expect(email.textContent).not.toContain('dojo check results');
+    const push = container.querySelector('section[aria-labelledby="notif-phone"]')!;
+    expect(push.textContent).not.toContain('Weekly summary');
+  });
+
+  it('shows an error with Retry when the preferences cannot load', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (url === '/v1/me' ? Response.json(me) : Response.json({ error: 'x' }, { status: 500 }))));
+    await mount();
+    expect(container.querySelector('[role=alert]')?.textContent).toContain('Could not save');
+    expect(container.querySelector('[role=alert] button')?.textContent).toBe('Retry');
+  });
+});
+
+describe('S3 saving', () => {
+  it('batches several toggles into one PUT with only the changed kinds, after the pause', async () => {
+    await mount();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await flip(sw('dojo check results'));
+    await flip(sw('Story tickets'));
+    await flip(sw('Weekly summary'));
+    await flip(sw('Story tickets'));
+    expect(puts()).toHaveLength(0);
+    expect(sw('dojo check results').getAttribute('aria-checked')).toBe('false');
+    await act(async () => void vi.advanceTimersByTime(SAVE_DEBOUNCE_MS + 1));
+    await vi.waitFor(() => expect(puts()).toHaveLength(1));
+    expect(JSON.parse(puts()[0]!.body!)).toEqual({ prefs: [{ kind: 'check', push: false }, { kind: 'story', push: true }, { kind: 'weekly', email: false }] });
+    expect(puts()[0]!.body).not.toContain('news');
+    await vi.waitFor(() => expect(text()).toContain('Saved.'));
+    expect([...container.querySelectorAll('p[role=status][aria-live=polite]')].some((p) => p.textContent === 'Saved.')).toBe(true);
+  });
+
+  it('flushes on unmount, so leaving the page does not lose a change', async () => {
+    await mount();
+    await flip(sw('Product news'));
+    expect(puts()).toHaveLength(0);
+    act(() => root.unmount());
+    root = createRoot(container);
+    await settle();
+    expect(puts()).toHaveLength(1);
+    expect(JSON.parse(puts()[0]!.body!)).toEqual({ prefs: [{ kind: 'news', email: true }] });
+  });
+
+  it('on 429 says so with the shared copy, keeps the change and sends it again after the wait', async () => {
+    putStatus = [429];
+    await mount();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await flip(sw('Role exams'));
+    await act(async () => void vi.advanceTimersByTime(SAVE_DEBOUNCE_MS + 1));
+    await vi.waitFor(() => expect(text()).toContain('Too many requests. Waiting a moment before trying again.'));
+    expect(sw('Role exams').getAttribute('aria-checked')).toBe('false');
+    await act(async () => void vi.advanceTimersByTime(RATE_RETRY_MS + 1));
+    await vi.waitFor(() => expect(puts()).toHaveLength(2));
+    expect(puts()[1]!.body).toBe(puts()[0]!.body);
+    await vi.waitFor(() => expect(text()).toContain('Saved.'));
+  });
+
+  it('holds every send during the 429 wait, whatever the learner does', async () => {
+    putStatus = [429];
+    await mount();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await flip(sw('Role exams'));
+    await act(async () => void vi.advanceTimersByTime(SAVE_DEBOUNCE_MS + 1));
+    await vi.waitFor(() => expect(puts()).toHaveLength(1));
+    await flip(sw('Weekly summary'));
+    await act(async () => void vi.advanceTimersByTime(SAVE_DEBOUNCE_MS + 1));
+    expect(puts()).toHaveLength(1);
+    await act(async () => void vi.advanceTimersByTime(RATE_RETRY_MS));
+    await vi.waitFor(() => expect(puts()).toHaveLength(2));
+    expect(JSON.parse(puts()[1]!.body!).prefs).toHaveLength(2);
+  });
+
+  it('reverts the switch and shows the error when the save fails', async () => {
+    putStatus = [500];
+    await mount();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await flip(sw('Role exams'));
+    await act(async () => void vi.advanceTimersByTime(SAVE_DEBOUNCE_MS + 1));
+    await vi.waitFor(() => expect(text()).toContain('Could not save. Please try again.'));
+    expect(sw('Role exams').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('toggles from the keyboard: a switch is a labeled checkbox with role=switch', async () => {
+    await mount();
+    const el = sw('Weekly summary');
+    expect(el.type).toBe('checkbox');
+    expect(el.closest('label')?.textContent).toContain('Weekly summary');
+    expect(el.getAttribute('aria-describedby')).toBeTruthy();
+  });
+});
+
+describe('S3 On this phone', () => {
+  it('Turn off on this phone deletes the subscription, then refetches the list', async () => {
+    await mount();
+    const off = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Turn off on this phone')!;
+    await act(async () => off.click());
+    await settle();
+    expect(calls.some((c) => c.method === 'DELETE' && c.url === '/v1/push/subscriptions/s1')).toBe(true);
+    const deleteAt = calls.findIndex((c) => c.method === 'DELETE');
+    expect(calls.slice(deleteAt).some((c) => c.method === 'GET' && c.url === '/v1/push/subscriptions')).toBe(true);
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Turn off on this phone')).toBe(false);
+    expect(text()).toContain('Push is off on this phone.');
+    expect(text()).not.toContain('Safari on iPhone');
+  });
+
+  it('explains how to turn push on when the browser permission is denied', async () => {
+    vi.stubGlobal('Notification', { permission: 'denied' });
+    subs = [];
+    await mount();
+    expect(text()).toContain('Notifications are blocked for this site');
+    expect(text()).toContain('Allow notifications for this site in your browser or phone settings, then reload this page.');
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Notify me')).toBe(false);
+  });
+
+  it('leaves the seam: no Notify me button without a subscribe helper, only the W2 line', async () => {
+    subs = [];
+    await mount();
+    expect(text()).toContain('Push is off on this phone.');
+    expect(text()).toContain('You will be asked the first time a check runs while the app is open.');
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Notify me')).toBe(false);
+  });
+
+  it('says so when the browser has no notifications at all', async () => {
+    vi.stubGlobal('Notification', undefined);
+    subs = [];
+    await mount();
+    expect(text()).toContain('This browser cannot receive push notifications.');
+  });
+});
