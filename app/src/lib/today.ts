@@ -1,4 +1,5 @@
 /** Pure helpers for the Today page: no React, no fetching. */
+import type { BetweenItem, PathRole } from './read';
 
 export interface BriefMessage {
   /** Ticket reference as the brief writes it, e.g. `FND-001`. */
@@ -28,6 +29,33 @@ export function ago(iso: string | null, now = Date.now()): string {
   const h = Math.round(min / 60);
   if (h < 48) return `${h} h ago`;
   return `${Math.round(h / 24)} days ago`;
+}
+
+/** 72000 -> "1m 12s", 58000 -> "58s". */
+export function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const m = Math.floor(total / 60);
+  const sec = total % 60;
+  return m === 0 ? `${sec}s` : `${m}m ${String(sec).padStart(2, '0')}s`;
+}
+
+/**
+ * "Got two minutes?": the role's unlocked, not-done between items, up to three, in order. The unlocking
+ * rule of design 3.10: an item is open when the nearest ticket before it is passed or revisit, or none is.
+ */
+export function twoMinuteItems(role: PathRole | undefined): BetweenItem[] {
+  if (!role) return [];
+  const stops = [
+    ...role.items.map((t) => ({ order: t.order, ticket: t })),
+    ...(role.between_items ?? []).map((b) => ({ order: b.order, between: b })),
+  ].sort((a, b) => a.order - b.order);
+  const out: BetweenItem[] = [];
+  let open = true;
+  for (const s of stops) {
+    if ('ticket' in s) open = s.ticket.state === 'passed' || s.ticket.state === 'revisit';
+    else if (open && !s.between.done) out.push(s.between);
+  }
+  return out.slice(0, 3);
 }
 
 export const shortCommit = (sha: string) => sha.slice(0, 7);

@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { INBOX_KEY } from './inbox';
 import type { CheckStatus } from './onboarding';
-import { ACTIVITY_KEY, ITEM_KEY_PREFIX, itemKey, PATH_KEY, PRACTICE_KEY, readBlockedUntil, ticketKey, TICKET_KEY_PREFIX, TODAY_KEY, type Ticket, type TicketState } from './read';
+import { ACTIVITY_KEY, CHECKS_KEY, ITEM_KEY_PREFIX, itemKey, PATH_KEY, PRACTICE_KEY, readBlockedUntil, ticketKey, TICKET_KEY_PREFIX, TODAY_KEY, type Ticket, type TicketState } from './read';
 
 export const STREAM_URL = '/v1/stream';
 export const POLL_MS = 10_000;
@@ -215,7 +215,7 @@ function makeLive(client: QueryClient): Live {
     clearTimeout(live.timer);
     live.timer = setTimeout(fire, Math.max(ms, readBlockedUntil() - Date.now(), 0));
   };
-  const all = [PATH_KEY, TODAY_KEY, ACTIVITY_KEY, PRACTICE_KEY, TICKET_KEY_PREFIX, ITEM_KEY_PREFIX, INBOX_KEY];
+  const all = [PATH_KEY, TODAY_KEY, ACTIVITY_KEY, CHECKS_KEY, PRACTICE_KEY, TICKET_KEY_PREFIX, ITEM_KEY_PREFIX, INBOX_KEY];
   live.handlers = {
     onInbox: () => schedule([INBOX_KEY], PROGRESS_DEBOUNCE_MS),
     // A completion changes what Today offers next and what Path marks done, so both refetch with the item.
@@ -224,9 +224,12 @@ function makeLive(client: QueryClient): Live {
     onSync: () => schedule(all, 0),
     onPoll: () => schedule(all, 0),
     onProgress: (e) => {
+      // A new check is a changed last_check_at against the cached ticket; with no cached ticket, assume it is.
+      const cached = client.getQueryData<Ticket>(ticketKey(e.item_id));
+      const newCheck = e.last_check_at !== null && e.last_check_at !== (cached?.progress?.last_check_at ?? null);
       client.setQueriesData<Ticket>({ queryKey: TICKET_KEY_PREFIX }, (t) => (t ? patchTicket(t, e) : t));
       // Always refetch the ticket too: a null progress row and the check output are not in the event.
-      schedule([PATH_KEY, TODAY_KEY, ACTIVITY_KEY, PRACTICE_KEY, ticketKey(e.item_id)], PROGRESS_DEBOUNCE_MS);
+      schedule([PATH_KEY, TODAY_KEY, ACTIVITY_KEY, PRACTICE_KEY, ticketKey(e.item_id), ...(newCheck ? [CHECKS_KEY] : [])], PROGRESS_DEBOUNCE_MS);
     },
   };
   return live;
