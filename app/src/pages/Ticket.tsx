@@ -1,9 +1,10 @@
-import { useEffect, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
 import { AppFrame } from '../components/AppFrame';
 import { ReportDialog } from '../components/ReportDialog';
 import { Inline, Markdown } from '../lib/markdown';
+import { useMobile } from '../lib/phone';
 import { ME_KEY, type Me } from '../lib/me';
 import { openHint, READ_MESSAGES, ReadError, ticketKey, useTicket, type Hint, type ReadFailure, type Ticket, type TicketProgress } from '../lib/read';
 import { OFFLINE_WRITE_NOTE, useOffline } from '../lib/offline';
@@ -398,22 +399,6 @@ function Panel({ id, tabs, tab, className = '', children }: { id: Tab; tabs: boo
       {children}
     </div>
   );
-}
-
-const PHONE = '(max-width: 767.98px)';
-const hasMedia = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function';
-
-function subscribePhone(on: () => void): () => void {
-  if (!hasMedia()) return () => {};
-  const query = window.matchMedia(PHONE);
-  query.addEventListener('change', on);
-  return () => query.removeEventListener('change', on);
-}
-
-const isPhone = () => (hasMedia() ? window.matchMedia(PHONE).matches : true);
-
-function useMobile(): boolean {
-  return useSyncExternalStore(subscribePhone, isPhone, isPhone);
 }
 
 function TicketTitle({ text }: { text: string }) {
