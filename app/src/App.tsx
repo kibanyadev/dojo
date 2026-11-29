@@ -9,6 +9,7 @@ import { First } from './pages/First';
 import { Today } from './pages/Today';
 import { Settings } from './pages/Settings';
 import { Machines } from './pages/Machines';
+import { enablePush } from './lib/push';
 import { Notifications } from './pages/Notifications';
 import { YourAI } from './pages/YourAI';
 import { PathPage } from './pages/Path';
@@ -118,7 +119,7 @@ export function NotificationsRoute() {
   if (me.isPending) return <Loading />;
   if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
   if (me.data === null) return <Navigate to="/signin" replace />;
-  return <Notifications me={me.data} />;
+  return <Notifications me={me.data} onEnablePush={enablePush} />;
 }
 
 // /app/settings/ai: same guard as /app.

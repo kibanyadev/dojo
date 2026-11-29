@@ -5,7 +5,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '../routes';
+import { enablePush, unsubscribeThisBrowser } from '../lib/push';
 import { RATE_RETRY_MS, SAVE_DEBOUNCE_MS } from './Notifications';
+
+vi.mock('../lib/push', async (orig) => ({ ...(await orig<typeof import('../lib/push')>()), enablePush: vi.fn(), unsubscribeThisBrowser: vi.fn(async () => {}) }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -55,7 +58,7 @@ function stubApi() {
       }
       if (url === '/v1/push/subscriptions' && method === 'GET') return Response.json({ subscriptions: subs });
       if (url.startsWith('/v1/push/subscriptions/') && method === 'DELETE') {
-        subs = [];
+        subs = subs.filter((x) => (x as { id: string }).id !== url.split('/').pop());
         return new Response(null, { status: 204 });
       }
       return Response.json({ error: 'x' }, { status: 500 });
@@ -236,12 +239,53 @@ describe('S3 On this phone', () => {
     expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Notify me')).toBe(false);
   });
 
-  it('leaves the seam: no Notify me button without a subscribe helper, only the W2 line', async () => {
+  const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.textContent === label)!;
+
+  it('Notify me calls enablePush, stays disabled while in flight, then refetches the list', async () => {
     subs = [];
+    let finish: (r: 'subscribed') => void = () => {};
+    vi.mocked(enablePush).mockReturnValue(new Promise((r) => (finish = r)));
     await mount();
-    expect(text()).toContain('Push is off on this phone.');
-    expect(text()).toContain('You will be asked the first time a check runs while the app is open.');
-    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Notify me')).toBe(false);
+    await act(async () => button('Notify me').click());
+    expect(enablePush).toHaveBeenCalledTimes(1);
+    expect(button('Notify me').disabled).toBe(true);
+    subs = [phone];
+    await act(async () => finish('subscribed'));
+    await settle();
+    expect(text()).toContain('Safari on iPhone');
+    expect(button('Turn off on this phone')).toBeTruthy();
+  });
+
+  it.each([
+    ['denied', 'Notifications are blocked for this site'],
+    ['unsupported', 'This browser cannot receive push notifications.'],
+    ['failed', 'Could not save. Please try again.'],
+  ] as const)('shows the %s copy', async (result, copy) => {
+    subs = [];
+    vi.mocked(enablePush).mockResolvedValue(result);
+    await mount();
+    await act(async () => button('Notify me').click());
+    await settle();
+    expect(text()).toContain(copy);
+    if (result === 'failed') expect(button('Notify me').disabled).toBe(false);
+  });
+
+  it('turning off the last row also drops this browser subscription', async () => {
+    vi.mocked(unsubscribeThisBrowser).mockClear();
+    await mount();
+    await act(async () => button('Turn off on this phone').click());
+    await settle();
+    expect(unsubscribeThisBrowser).toHaveBeenCalledTimes(1);
+  });
+
+  it('turning off one of several rows leaves the browser subscription alone', async () => {
+    vi.mocked(unsubscribeThisBrowser).mockClear();
+    subs = [phone, { ...phone, id: 's2', device_label: 'Chrome on Mac' }];
+    await mount();
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label$="Chrome on Mac"]')!.click());
+    await settle();
+    expect(calls.some((c) => c.method === 'DELETE' && c.url === '/v1/push/subscriptions/s2')).toBe(true);
+    expect(unsubscribeThisBrowser).not.toHaveBeenCalled();
   });
 
   it('says so when the browser has no notifications at all', async () => {
