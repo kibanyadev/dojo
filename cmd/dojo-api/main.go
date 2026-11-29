@@ -18,6 +18,7 @@ import (
 	"github.com/kibanyadev/dojo/internal/server"
 	"github.com/kibanyadev/dojo/internal/server/repo"
 	"github.com/kibanyadev/dojo/internal/storage"
+	"github.com/kibanyadev/dojo/internal/webpush"
 )
 
 func main() {
@@ -119,6 +120,20 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+
+	pushEvery, err := server.ParsePushInterval(os.Getenv)
+	if err != nil {
+		return err
+	}
+	subject, err := server.PushSubject(os.Getenv("DOJO_ENV"), os.Getenv("DOJO_EMAIL_DOMAIN"))
+	if err != nil {
+		return err
+	}
+	sender, err := webpush.NewSender(pushCfg.Policy, pushCfg.VAPID, subject)
+	if err != nil {
+		return err
+	}
+	go server.RunPushWorker(ctx, &server.PushWorker{Store: store, Sender: sender}, pushEvery)
 
 	auth := server.Auth{Store: store.Queries(), Catalog: store.Queries(),
 		Bundles: &server.Bundles{Store: store.Queries(), Signer: objects}, Secure: secure, Events: store,
