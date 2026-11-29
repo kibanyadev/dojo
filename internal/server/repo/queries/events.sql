@@ -77,3 +77,13 @@ SET updated_at = now(), lab_state = 'expired', lab_state_at = last_seen_at + int
 WHERE learner_id = @learner_id AND item_id = ANY(@item_ids::text[])
   AND lab_state IN ('starting', 'running') AND last_seen_at < now() - interval '7 days'
 RETURNING *;
+
+-- GET /v1/checks (design 3.10): the learner's newest check.run events with the item's title, null for
+-- an item no longer in the catalog. The payload carries result, duration_ms and, when sent, passed and total.
+-- name: ListLearnerCheckRuns :many
+SELECT e.payload, c.title, e.at
+FROM events e
+LEFT JOIN catalog_items c ON c.id = e.payload->>'item_id' AND c.org_id = e.org_id
+WHERE e.learner_id = @learner_id AND e.type = 'check.run'
+ORDER BY e.at DESC, e.id DESC
+LIMIT 10;

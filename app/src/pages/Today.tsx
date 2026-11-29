@@ -6,6 +6,10 @@ import { EmailPrompt } from '../components/EmailPrompt';
 import { ME_KEY, type Me } from '../lib/me';
 import {
   fetchTicket,
+  useChecks,
+  usePath,
+  type CheckRun,
+  type BetweenItem,
   READ_MESSAGES,
   ReadError,
   ticketKey,
@@ -19,9 +23,10 @@ import {
   type TodayBetween,
   type TodayTicket,
 } from '../lib/read';
+import { useMobile } from '../lib/phone';
 import { patchMe } from '../lib/settings';
 import { useLiveData } from '../lib/stream';
-import { ago, BETWEEN_LABEL, buildHeatGrid, capitalize, heatSummary, initial, itemHref, parseBrief, shortCommit, type BriefMessage } from '../lib/today';
+import { ago, BETWEEN_LABEL, buildHeatGrid, capitalize, formatDuration, heatSummary, initial, itemHref, parseBrief, shortCommit, twoMinuteItems, type BriefMessage } from '../lib/today';
 
 const card = 'flex flex-col gap-3 rounded-2xl border border-line bg-surface p-5';
 const badge = 'inline-flex h-[26px] flex-none items-center rounded-md px-2.5 text-xs font-bold whitespace-nowrap';
@@ -29,9 +34,9 @@ const primaryBtn =
   'inline-flex h-11 items-center justify-center rounded-[10px] bg-accent px-[18px] text-[15px] font-bold text-accentfg no-underline';
 const ghostBtn =
   'inline-flex h-11 items-center justify-center rounded-[10px] px-[18px] text-[15px] font-bold text-fg2 no-underline hover:text-fg';
-const outlineBtn =
-  'inline-flex h-11 items-center justify-center rounded-[10px] border border-line bg-surface px-[18px] text-[15px] font-bold text-fg no-underline';
 const mono = 'font-mono text-muted';
+/** The in-progress view below md is PhoneToday (W5); this grid is the desktop one. */
+const gridDesktop = 'hidden items-start gap-6 md:grid md:grid-cols-[1fr_340px] md:gap-7';
 const grid2 = 'grid items-start gap-6 md:grid-cols-[1fr_340px] md:gap-7';
 
 /** Ticket ids hold a slash (`support-l1/perms-03`); each segment is escaped, the slash stays. */
@@ -239,8 +244,7 @@ function Message({ brief }: { brief: BriefMessage }) {
     <section aria-label={`Message from ${brief.sender}`} className={`${card} gap-2.5 p-[18px]`}>
       <div className="flex items-center gap-2.5">
         <span
-          className="inline-flex size-[34px] flex-none items-center justify-center rounded-full font-bold"
-          style={{ background: '#E9DCCB', color: '#5A3E1E' }}
+          className="inline-flex size-[34px] flex-none items-center justify-center rounded-full bg-storybg font-bold text-storyink"
           aria-hidden="true"
         >
           {initial(brief.sender)}
@@ -289,49 +293,6 @@ function LabCard({ current, ticket }: { current: TodayTicket; ticket: Ticket | n
         <CopyCommand command="dojo check" />
       </div>
     </section>
-  );
-}
-
-/** Phone: the last check as a short card, then the one next step. */
-function PhoneCheck({ current, ticket }: { current: TodayTicket; ticket: Ticket | null }) {
-  const p = ticket?.progress ?? null;
-  const checked = p && p.check_count > 0 && p.last_check_ok !== null;
-  return (
-    <div className="flex flex-col gap-4 md:hidden">
-      {checked && (
-        <section aria-label="Last check" className="overflow-hidden rounded-2xl border border-line bg-surface">
-          <div className="flex items-center justify-between gap-3 border-b border-line px-[18px] py-3.5">
-            <h2 className="m-0 text-[15px] font-extrabold">Last check</h2>
-            {p.last_check_passed !== null && p.last_check_total !== null && (
-              <span className={`${badge} font-mono ${p.last_check_ok ? 'bg-oksoft text-ok' : 'bg-badsoft text-bad'}`}>
-                {p.last_check_passed}/{p.last_check_total}
-              </span>
-            )}
-          </div>
-          <div className="flex flex-col gap-2.5 px-[18px] py-3.5 font-mono text-[13px] text-fg2">
-            <div className="text-xs text-muted">{ago(p.last_check_at)}</div>
-            {p.last_check_output && (
-              <pre tabIndex={0} aria-label="Check output" className="m-0 max-h-60 overflow-auto font-mono text-[13px] whitespace-pre-wrap">
-                {p.last_check_output}
-              </pre>
-            )}
-          </div>
-        </section>
-      )}
-      <p className="m-0 text-sm leading-normal text-fg2">
-        Fix it on your computer, then run <code className="rounded-md bg-surface2 px-1.5 py-px font-mono text-[13px]">dojo check</code>.
-      </p>
-      <div className="flex flex-col gap-2.5">
-        <Link to={ticketHref(current.id)} className={primaryBtn}>
-          Continue the ticket
-        </Link>
-        {ticket && ticket.hint_count > 0 && (
-          <Link to={ticketHref(current.id)} className={outlineBtn}>
-            Open the ticket for hints
-          </Link>
-        )}
-      </div>
-    </div>
   );
 }
 
@@ -393,47 +354,208 @@ function BetweenCard({ item }: { item: TodayBetween }) {
   );
 }
 
+
+// ---------------------------------------------------------------- W5 on the phone
+
+const monoSm = 'font-mono text-xs text-muted';
+const eyebrow = 'm-0 text-xs font-bold tracking-[0.8px] uppercase text-muted';
+
+function CheckRow({ run }: { run: CheckRun }) {
+  const pass = run.result === 'pass';
+  const counts = run.passed !== null && run.total !== null ? ` · ${run.passed} of ${run.total}` : '';
+  return (
+    <li className="border-t border-line">
+      <Link to={ticketHref(run.item_id)} className="flex min-h-11 items-start gap-3 py-3 text-fg no-underline">
+        <span
+          aria-hidden="true"
+          className={`inline-flex size-[22px] flex-none items-center justify-center rounded-full text-xs font-extrabold text-white ${pass ? 'bg-ok' : 'bg-bad'}`}
+        >
+          {pass ? '✓' : '✗'}
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-sm font-bold">
+            <span className="font-mono text-[13px]">{shortId(run.item_id)}</span>
+            {run.title && ` · ${run.title}`}
+          </span>
+          <span className="text-[13px] text-muted">
+            {pass ? 'Passed' : 'Failed'}
+            {counts}
+          </span>
+        </span>
+        <span className={`${monoSm} flex flex-none flex-col items-end gap-0.5 whitespace-nowrap`}>
+          {formatDuration(run.duration_ms)}
+          <time dateTime={run.at}>{ago(run.at)}</time>
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+function CheckRuns() {
+  const checks = useChecks();
+  let body: ReactNode;
+  if (checks.isPending) {
+    body = (
+      <p role="status" className="m-0 border-t border-line pt-3 text-[13px] text-muted">
+        Loading checks...
+      </p>
+    );
+  } else if (checks.isError) {
+    body = <p className="m-0 border-t border-line pt-3 text-[13px] text-muted">Checks are not available right now.</p>;
+  } else if (checks.data.checks.length === 0) {
+    body = (
+      <p className="m-0 border-t border-line pt-3 text-[13px] leading-normal text-muted">
+        No checks yet. Run <code className="font-mono">dojo check</code> on your computer and each run lands here.
+      </p>
+    );
+  } else {
+    body = (
+      <ul aria-label="Check runs" className="m-0 list-none p-0">
+        {checks.data.checks.map((run, i) => (
+          <CheckRow key={`${run.item_id}-${run.at}-${i}`} run={run} />
+        ))}
+      </ul>
+    );
+  }
+  return (
+    <div>
+      <h3 className={eyebrow}>Check runs</h3>
+      {body}
+    </div>
+  );
+}
+
+interface TwoMinutes {
+  key: string;
+  label: string;
+  title: string;
+  note: string;
+  to: string;
+}
+
+const betweenNote = (item: BetweenItem, between: TodayBetween | null | undefined) => {
+  const mins = between?.id === item.id ? `${between.est_minutes} min · ` : '';
+  return `${mins}${item.kind === 'writing' ? 'can earn a belt mark' : 'never blocks your path'}`;
+};
+
+function TwoMinuteCard({ item }: { item: TwoMinutes }) {
+  return (
+    <li>
+      <Link
+        to={item.to}
+        className="flex min-h-11 items-center gap-3 rounded-[14px] border border-line bg-surface p-3.5 text-fg no-underline"
+      >
+        <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
+          <span className="font-mono text-[11px] font-bold tracking-[0.6px] text-accentink uppercase">{item.label}</span>
+          <span className="text-[15px] leading-[1.35] font-bold">{item.title}</span>
+          <span className="text-xs text-muted">{item.note}</span>
+        </span>
+        <span aria-hidden="true" className="text-lg text-muted">
+          ›
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+/** W5, the phone's whole Today while a ticket is in progress: the lab, every check as it lands, and what fits in two minutes. */
+function PhoneToday({ current, next, role, between }: { current: TodayTicket; next: TodayTicket | null; role: TodayData['role']; between: TodayBetween | null }) {
+  const path = usePath();
+  const pathRole = path.data?.roles.find((r) => r.slug === role?.slug);
+  const items: TwoMinutes[] = twoMinuteItems(pathRole).map((b) => ({
+    key: b.id,
+    label: BETWEEN_LABEL[b.kind],
+    title: b.title,
+    note: betweenNote(b, between),
+    to: itemHref(b.kind, b.id),
+  }));
+  if (next) {
+    items.push({ key: `next-${next.id}`, label: 'Read ahead', title: `${shortId(next.id)} · ${next.title}`, note: 'read it now, fix it at your desk', to: ticketHref(next.id) });
+  }
+  const lab = current.lab_state;
+  return (
+    <div className="flex flex-col gap-[18px]">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className={`${badge} bg-surface2 text-fg2`}>On your phone</span>
+        {role && (
+          <span className="font-mono text-[13px] text-muted">
+            {role.slug} · {role.tickets_passed} of {role.tickets_total} tickets
+          </span>
+        )}
+      </div>
+      <h1 className="m-0 text-[30px] leading-[1.06] font-extrabold tracking-[-1.5px]">
+        Away from{' '}
+        <span style={{ background: 'var(--hlbg)', WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }}>your laptop</span>
+      </h1>
+      <section aria-label="Lab and checks" className="flex flex-col gap-2.5 rounded-2xl border border-line bg-surface p-5">
+        <div className="flex items-center gap-2">
+          <span aria-hidden="true" className={`size-2 rounded-full ${lab === 'running' ? 'bg-ok' : 'bg-ctl'}`} />
+          <h2 className="m-0 flex-1 text-[15px] font-extrabold">{lab ? `Lab ${lab}` : 'Lab not started'}</h2>
+          <Link to={ticketHref(current.id)} className={`${badge} bg-accentsoft text-accentink no-underline`}>
+            {shortId(current.id)}
+          </Link>
+        </div>
+        <p className="m-0 text-[13px] leading-[1.55] text-muted">The fix happens at your desk. Here you see every check as it lands.</p>
+        <CheckRuns />
+      </section>
+      {items.length > 0 && (
+        <section aria-label="Got two minutes?" className="flex flex-col gap-2.5">
+          <h2 className={eyebrow}>Got two minutes?</h2>
+          <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
+            {items.map((i) => (
+              <TwoMinuteCard key={i.key} item={i} />
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- views
 
 function CurrentView({ current, next, role, between }: { current: TodayTicket; next: TodayTicket | null; role: TodayData['role']; between: TodayBetween | null }) {
+  const mobile = useMobile();
   const activity = useActivity();
   const ticket = useTicketIf(current.id);
   const last = lastPass(activity.data);
   const brief = ticket ? parseBrief(ticket.brief) : null;
   return (
-    <div className={grid2}>
-      <div className="flex min-w-0 flex-col gap-4 md:gap-[22px]">
-        {role && <RoleStrip role={role} />}
-        <div className="flex flex-col gap-2 md:gap-2.5">
-          <div className="flex flex-wrap items-center gap-2 md:gap-2.5">
-            <span className={`${badge} bg-accentsoft text-accentink`}>In progress</span>
-            <span className={`${mono} text-xs md:text-[13px]`}>
-              <span className="md:hidden">{shortId(current.id)}</span>
-              <span className="hidden md:inline">
-                {current.id}
-                {current.lab_state ? ` · lab ${current.lab_state}` : ''}
+    <>
+      <div className={gridDesktop}>
+        <div className="flex min-w-0 flex-col gap-4 md:gap-[22px]">
+          {role && <RoleStrip role={role} />}
+          <div className="flex flex-col gap-2 md:gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 md:gap-2.5">
+              <span className={`${badge} bg-accentsoft text-accentink`}>In progress</span>
+              <span className={`${mono} text-xs md:text-[13px]`}>
+                <span className="md:hidden">{shortId(current.id)}</span>
+                <span className="hidden md:inline">
+                  {current.id}
+                  {current.lab_state ? ` · lab ${current.lab_state}` : ''}
+                </span>
               </span>
-            </span>
+            </div>
+            <Headline text={current.title} />
           </div>
-          <Headline text={current.title} />
+          <div className={`grid items-stretch gap-4 ${brief ? 'md:grid-cols-2' : ''}`}>
+            {brief && <Message brief={brief} />}
+            <LabCard current={current} ticket={ticket} />
+          </div>
+          <Recent last={last} current={current} next={next} role={role} />
         </div>
-        <div className={`grid items-stretch gap-4 ${brief ? 'md:grid-cols-2' : ''}`}>
-          {brief && <Message brief={brief} />}
-          <LabCard current={current} ticket={ticket} />
-        </div>
-        <PhoneCheck current={current} ticket={ticket} />
-        <Recent last={last} current={current} next={next} role={role} />
+        <aside aria-label="Your progress" className="flex flex-col gap-[18px]">
+          {role && (
+            <div className="hidden md:block">
+              <RoleCard role={role} />
+            </div>
+          )}
+          <ActivitySlot query={activity} />
+          {between && <BetweenCard item={between} />}
+        </aside>
       </div>
-      <aside aria-label="Your progress" className="flex flex-col gap-[18px]">
-        {role && (
-          <div className="hidden md:block">
-            <RoleCard role={role} />
-          </div>
-        )}
-        <ActivitySlot query={activity} />
-        {between && <BetweenCard item={between} />}
-      </aside>
-    </div>
+      {mobile && <PhoneToday current={current} next={next} role={role} between={between} />}
+    </>
   );
 }
 

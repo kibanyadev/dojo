@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { INBOX_KEY } from './inbox';
 import type { CheckStatus } from './onboarding';
-import { ACTIVITY_KEY, PATH_KEY, PRACTICE_KEY, readBlockedUntil, ticketKey, TICKET_KEY_PREFIX, TODAY_KEY, type Ticket, type TicketState } from './read';
+import { ACTIVITY_KEY, CHECKS_KEY, ITEM_KEY_PREFIX, itemKey, PATH_KEY, PRACTICE_KEY, readBlockedUntil, ticketKey, TICKET_KEY_PREFIX, TODAY_KEY, type Ticket, type TicketState } from './read';
 
 export const STREAM_URL = '/v1/stream';
 export const POLL_MS = 10_000;
@@ -33,6 +34,18 @@ export interface DoctorEvent {
   checks: { id: string; status: CheckStatus }[];
 }
 
+/** The `item` event (3.10): a non-ticket item was completed, here or on another device. */
+export interface ItemEvent {
+  item_id: string;
+  kind: string;
+}
+
+/** The `review` event (3.10): the state of one item's review changed. */
+export interface ReviewEvent {
+  item_id: string;
+  review_state: string;
+}
+
 export interface StreamHandlers {
   /** `ready` (every open, first included) and `resync`: refetch everything shown. */
   onSync: () => void;
@@ -41,6 +54,11 @@ export interface StreamHandlers {
   onPoll: () => void;
   onLogin?: (event: LoginEvent) => void;
   onDoctor?: (event: DoctorEvent) => void;
+  onItem?: (event: ItemEvent) => void;
+  /** The `review` event (3.10): a review of this item finished or failed. */
+  onReview?: (event: ReviewEvent) => void;
+  /** The `inbox` event (3.10): the unread count may have changed; it carries no data. */
+  onInbox?: () => void;
 }
 
 /** Opens GET /v1/stream; returns a close function. Reconnect, idle and polling rules: technical-design 3.8. */
@@ -111,6 +129,9 @@ export function openStream(h: StreamHandlers, url: string = STREAM_URL): () => v
     };
     listen('login', h.onLogin);
     listen('doctor', h.onDoctor);
+    listen('item', h.onItem);
+    listen('review', h.onReview);
+    listen('inbox', h.onInbox && (() => h.onInbox?.()));
     es.onerror = () => {
       startPoll();
       // CLOSED means a refused connect (429, 401): EventSource will not retry, so the page does after 30 s.
@@ -162,6 +183,14 @@ export function useLiveData(): void {
 
 type Key = readonly string[];
 
+const progressListeners = new Set<(e: ProgressEvent) => void>();
+
+/** Hears every `progress` event of the shared stream (W2). Runs before the ticket queries are patched. */
+export function onProgressEvent(fn: (e: ProgressEvent) => void): () => void {
+  progressListeners.add(fn);
+  return () => void progressListeners.delete(fn);
+}
+
 interface Live {
   refs: number;
   pending: Map<string, Key>;
@@ -194,14 +223,21 @@ function makeLive(client: QueryClient): Live {
     clearTimeout(live.timer);
     live.timer = setTimeout(fire, Math.max(ms, readBlockedUntil() - Date.now(), 0));
   };
-  const all = [PATH_KEY, TODAY_KEY, ACTIVITY_KEY, PRACTICE_KEY, TICKET_KEY_PREFIX];
+  const all = [PATH_KEY, TODAY_KEY, ACTIVITY_KEY, CHECKS_KEY, PRACTICE_KEY, TICKET_KEY_PREFIX, ITEM_KEY_PREFIX, INBOX_KEY];
   live.handlers = {
+    onInbox: () => schedule([INBOX_KEY], PROGRESS_DEBOUNCE_MS),
+    // A completion changes what Today offers next and what Path marks done, so both refetch with the item.
+    onItem: (e) => schedule([TODAY_KEY, PATH_KEY, itemKey(e.item_id)], PROGRESS_DEBOUNCE_MS),
+    onReview: (e) => schedule([itemKey(e.item_id)], PROGRESS_DEBOUNCE_MS),
     onSync: () => schedule(all, 0),
     onPoll: () => schedule(all, 0),
     onProgress: (e) => {
+      // A new check is a changed last_check_at against the cached ticket; with no cached ticket, assume it is.
+      const cached = client.getQueryData<Ticket>(ticketKey(e.item_id));
+      const newCheck = e.last_check_at !== null && e.last_check_at !== (cached?.progress?.last_check_at ?? null);
       client.setQueriesData<Ticket>({ queryKey: TICKET_KEY_PREFIX }, (t) => (t ? patchTicket(t, e) : t));
       // Always refetch the ticket too: a null progress row and the check output are not in the event.
-      schedule([PATH_KEY, TODAY_KEY, ACTIVITY_KEY, PRACTICE_KEY, ticketKey(e.item_id)], PROGRESS_DEBOUNCE_MS);
+      schedule([PATH_KEY, TODAY_KEY, ACTIVITY_KEY, PRACTICE_KEY, ticketKey(e.item_id), ...(newCheck ? [CHECKS_KEY] : [])], PROGRESS_DEBOUNCE_MS);
     },
   };
   return live;
@@ -217,7 +253,19 @@ function subscribe(client: QueryClient): () => void {
   closeShared ??= openStream({
     onSync: () => lives.forEach((l) => l.handlers.onSync()),
     onPoll: () => lives.forEach((l) => l.handlers.onPoll()),
-    onProgress: (e) => lives.forEach((l) => l.handlers.onProgress(e)),
+    onProgress: (e) => {
+      progressListeners.forEach((fn) => {
+        try {
+          fn(e);
+        } catch {
+          // A broken listener must not skip the ticket handlers below.
+        }
+      });
+      lives.forEach((l) => l.handlers.onProgress(e));
+    },
+    onItem: (e) => lives.forEach((l) => l.handlers.onItem?.(e)),
+    onReview: (e) => lives.forEach((l) => l.handlers.onReview?.(e)),
+    onInbox: () => lives.forEach((l) => l.handlers.onInbox?.()),
   });
   const mine = live;
   return () => {

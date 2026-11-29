@@ -701,7 +701,7 @@ Maintenance (X3): the site shows it, local labs keep working, `dojo check` saves
   S1. Only shown to the learner and used in the app; it carries no
   public URL, so a change needs no redirect.
 - **Profile update (S1):** `PATCH /v1/me`, for an active learner by cookie (with the CSRF header and a
-  JSON content type) or bearer. Body `{"username"?, "language"?, "usage_stats"?, "analytics_consent"?}` (M3 adds `hosted_default`, `email` and `first_run_seen`, section 3.9) (`usage_stats` a JSON boolean, the usage-stats switch the CLI mirrors; `analytics_consent` a JSON boolean, the web analytics choice), at least one, and any other field is
+  JSON content type) or bearer. Body `{"username"?, "language"?, "usage_stats"?, "analytics_consent"?}` (M3 adds `hosted_default`, `email` and `first_run_seen`, section 3.9; M4 adds `time_zone`, section 3.10) (`usage_stats` a JSON boolean, the usage-stats switch the CLI mirrors; `analytics_consent` a JSON boolean, the web analytics choice), at least one, and any other field is
   refused (`400 bad_request`, as is a non-JSON, empty, oversized or trailing body; a `null` counts as
   absent). `username` is lowercased, then held to the sign-in rules (`^[a-z0-9-]{3,30}$`, not reserved),
   so `Ada-New` saves as `ada-new`; `language` is `en` or `es`, exactly; a non-boolean `usage_stats` or `analytics_consent` is `400 bad_request`. Answers `200` with the body of
@@ -1944,10 +1944,19 @@ slug) before the items that point at it, and refuses to drop a mark that a learn
   NOTHING`; a new row adds a `mark` inbox item. When that award makes the learner hold every mark the
   catalog lists for that belt, the same transaction adds a `belt` inbox item (unique per belt, so it
   is written once). A belt is held when every mark of it is held, derived on read, never stored.
+  Both items are inserted with the url `/celebrate` and pointed at `/celebrate/<id>` in the same
+  transaction (an inbox id cannot be inserted), so no row commits with the placeholder. A `belt`
+  entry of `awarded` carries the belt's name as its `slug`; the last belt, with no next one, reads
+  "<n> marks. Black belt complete."
 - **`GET /v1/belt`,** cookie or bearer, the read budget, `no-store`. The current belt is the first in
   the fixed order that has marks and is not held, and `next_belt` the one after it in the fixed order;
   when every belt with marks is held, it is the last of them with `"complete": true` and
-  `"next_belt": null`:
+  `"next_belt": null`. `title` is the belt's name with " belt" after it ("White belt"), `held` and
+  `total` count that belt's marks, and `marks` follow their position in the belt, each with the
+  `awarded_at` of this learner's award in RFC 3339 UTC or null. A catalog with no marks at all reads
+  as the first belt with `"total": 0`, `"held": 0`, `"marks": []` and `"next_belt": "yellow"`; a belt
+  with no marks in between is skipped, and `next_belt` is always the next one in the fixed order even
+  when it has no marks:
 
 ```json
 {"belt": "white", "title": "White belt", "complete": false, "held": 2, "total": 4,
@@ -2193,9 +2202,10 @@ writing `/w/<id>`, story and feedback `/story/<id>`, quiz `/quiz/<id>`, ticket a
 
   `GET /v1/inbox/{id}` (read budget, `no-store`) answers one item, plus `detail` for `mark`
   (`{"slug", "title", "summary", "belt", "held", "total"}`) and `belt` (`{"belt", "title",
-  "next_belt"}`), which L7 and L8 draw. Until PR 21 creates `belt_awards`, `held` is false and the
-  mark's `total` is the count of `belt_marks` rows for its belt; the same holds for `awards_mark.held`
-  in the item view (PR 15). PR 21 switches both reads to `belt_awards`. An id that is not a canonical UUID, an unknown id and another
+  "next_belt"}`), which L7 and L8 draw. `held` is true when the learner has a `belt_awards` row for the
+  mark (PR 21; before it was always false) and the mark's `total` is the count of `belt_marks` rows for
+  its belt; `awards_mark.held` in the item view reads the same way. `held` is a boolean here: a page that
+  shows "n of 4" reads the counts from `GET /v1/belt`. An id that is not a canonical UUID, an unknown id and another
   learner's id are the same `404 not_found`, on this route and on `POST /v1/inbox/{id}/read`.
   `POST /v1/inbox/{id}/read` and `POST /v1/inbox/read-all` answer `204` (the between-tickets budget);
   "Mark all read" is the second. Both have no body, and the app sends the JSON content type and
@@ -2226,13 +2236,19 @@ named in the last column.
   "quiet_hours": {"from": "22:00", "to": "08:00"}, "prefs": [{"kind": "check", "push": true, "email":
   null}, ...]}` with every kind, `null` for a channel the kind does not have. `PUT
   /v1/me/notifications` takes `{"prefs": [{"kind", "push"?, "email"?}]}` (1 to 6 entries, booleans),
-  upserts and answers like the `GET`; a channel the kind lacks, an unknown kind or a repeated kind is
-  `400 bad_request`; shared write budget. E1 and E8 are account mail and have no toggle. Quiet hours
+  upserts and answers like the `GET`; a channel the kind lacks, an unknown kind, a repeated kind, an
+  entry that names neither channel, a non-boolean or an unknown field is `400 bad_request` and writes
+  nothing; shared write budget. The entries are upserted in one transaction, only the kinds and channels
+  sent: a missing channel (or a `null`) keeps what the row holds, so `{"kind": "role_passed", "email":
+  false}` never resets `push`. `time_zone` in the answer is `"UTC"` while none is set. Cookie or bearer;
+  a cookie write needs the CSRF header like the other writes (3.1). E1 and E8 are account mail and have no toggle. Quiet hours
   are fixed at 22:00 to 08:00 in the learner's zone, as the canvas says; there is no setting.
 - **Zone:** `learners.time_zone`, an IANA name validated like the `tz` of 3.8 (at most 64 characters,
   not `Local`, accepted by Go and by Postgres), set by the push subscription below and by `PATCH
-  /v1/me {"time_zone": "<name>"}` (`400 bad_request` otherwise); the app sends the browser's zone when
-  it differs. Null means UTC.
+  /v1/me {"time_zone": "<name>"}` (`400 bad_request` otherwise; a `null` counts as absent, so a zone
+  cannot be cleared; the body of `GET /v1/me` comes back); the app sends the browser's zone when it
+  differs. Null means UTC. Go checks the shape and Postgres has the last word (`22023` is the same
+  `400`), one check shared by the subscription and the `PATCH`.
 - **Subscriptions,** cookie only (a bearer is `403 forbidden`, as on the stream). `GET /v1/push/key`
   (read budget, `no-store` like every GET of this section) answers `{"public_key": "<base64url, 65 bytes>"}`. `POST /v1/push/subscriptions` takes
   the browser's `PushSubscription` plus two fields: `{"endpoint", "keys": {"p256dh", "auth"},
@@ -2258,6 +2274,16 @@ named in the last column.
   still cannot reach our network. It follows no redirect and times out at 5 s. Locally
   `DOJO_PUSH_ALLOWED_ORIGINS` adds `http://fake-push:8080` and turns the dial guard off for that origin
   only; the API refuses to start in pre or pro with it set.
+  Details decided in PR 28: the API stores the endpoint with its host normalized (lower case, no trailing dot,
+  no `:443`), so two spellings of one endpoint are one row; a missing `endpoint` is `400 bad_request`, a
+  present one the policy refuses is `400 endpoint_not_allowed`. `time_zone` and `device_label` are required
+  on `POST`, `p256dh` must also be a valid P-256 point, base64url is strict and unpadded, and the browser's
+  `expirationTime` field is accepted and ignored. Postgres has the last word on the zone name (a name Go
+  accepts and it rejects is `400 bad_request`). One subscribe runs in one transaction under the learner's
+  class-1 lock, which keeps the cap of 10 exact; two learners racing on one endpoint can collide on the unique
+  index, so that transaction is rerun up to 3 times. `DOJO_PUSH_ALLOWED_HOSTS` is a comma list that replaces
+  the default hosts. A request value (endpoint, label, zone, id) never reaches an error string or a log line:
+  a failed request logs its route and, for a database error, the SQLSTATE.
 - **Sending:** an inbox item of kind `check` or `story` is written with `push_state` pending; the
   others with `none`. A worker claims pending rows with the same lease statement as the review worker
   (on `inbox_items.push_next_at`, batch 20, every `DOJO_PUSH_INTERVAL_SECONDS`, default 5), then
@@ -2272,6 +2298,30 @@ named in the last column.
   the first, 5 min after the second, 30 min after the third; a failed fourth sets `failed`. The result
   write is guarded by the row's `updated_at`, so a newer `check` upsert that reset the row is never
   marked sent.
+  Details decided in PR 30 (`check` rows; `story` joined in PR 31, below): `DOJO_PUSH_INTERVAL_SECONDS` is 1 to 3600 (default 5, the integration
+  stack sets 3600 and the tests run the worker in process); the batch of 20 is a constant. The lease also
+  filters on the kinds the worker handles. The TTL age is measured by the database (`now() - updated_at`),
+  so one clock decides it; the quiet-hours clock is injectable. A learner whose plan cannot be read leaves
+  the row to its lease. A row whose subscriptions all answered 404 or 410 is `skipped` (nothing is left to
+  deliver to, as with no subscription); one whose attempts were refused with another `4xx` and none
+  delivered or failed transiently is `failed` at once with `push_tries` raised by 1; a transient failure on
+  any subscription with none delivered counts as a failed attempt. The result write never touches
+  `updated_at`, so the inbox order does not move. The message `TTL` is the kind's fixed TTL (3600 for
+  `check`); a payload over 3,000 bytes has its body halved until it fits. Logs carry constant messages, the
+  kind, the state, an HTTP status or an SQLSTATE, never an endpoint, id or learner text.
+  Details decided in PR 31 (`story`): the worker claims `check` and `story` rows. A `story` row goes through the
+  same `prepare` (TTL, pref, subscription, quiet hours, payload) and `send` steps as a `check`, but the send sits
+  inside the class-6 transaction. The skip rules that need no send run before the lock, so a skipped row never
+  takes it. "The same local day" is the learner's calendar day from local midnight to the next (23 or 25 hours on
+  a clock change; a null or unloadable zone is UTC), the same zone as the quiet hours. Inside the lock the worker
+  asks whether another `story` row of the learner has `pushed_at` in that day; if so the row is `skipped` and is
+  not sent later. A story's `pushed_at` is written from the worker's clock (a `check`'s stays the database's
+  `now()`), so the day rule and the injectable clock read one clock. A row whose lock is held has its lease moved
+  to now plus 5 s and nothing is written; if the lease move fails the original 5-minute lease is the wait. The
+  transaction holds one pool connection through the sends (5 s per subscription, in parallel), so the sends stay
+  bounded and a learner has at most one such transaction at a time. If the send succeeds but the commit fails,
+  the row stays `pending` and is sent again when its lease ends (at least once, like the email outbox). Clock
+  skew between tasks only moves a story across local midnight by that skew, accepted.
 - **One story a day, under a lock:** two tasks could otherwise each claim one of a learner's story
   rows and both send. So a `story` row is handled in one transaction that first takes
   `pg_try_advisory_xact_lock(6, hashtext(learner_id::text))` (class 6, the learner's story push, added
@@ -2285,7 +2335,7 @@ named in the last column.
   the payload encrypted per RFC 8291 (`aes128gcm`, one record) and the VAPID header of RFC 8292
   (`Authorization: vapid t=<ES256 JWT>, k=<public key>`, `aud` the endpoint's origin, `exp` 12 hours,
   `sub` `mailto:hello@<DOJO_EMAIL_DOMAIN>`). The payload is `{"title", "body", "url"}` from the inbox
-  row, at most 3,000 bytes; the service worker shows it with `tag` `kind:ref` and opens `/app<url>` on
+  row, at most 3,000 bytes; the service worker shows it with the target URL as `tag` (the payload carries no `kind`, and the url names the ticket or item, so a newer notification about it replaces the older one) and opens `/app<url>` on
   a click (W3: "every notification opens the screen it talks about").
 - **Keys and code:** `DOJO_VAPID_PRIVATE_KEY` is a base64url P-256 private scalar, required in pre
   and pro, a fixed test value in `.env.example`; the public key is derived from it. In pre and pro the
@@ -2357,7 +2407,8 @@ and no Vite plugin.
   message and no run numbers. `GET /v1/checks` (read budget, `no-store`) answers the learner's last 10
   `check.run` events, newest first, from `events` (no output, which `events` never keeps); `passed`
   and `total` are null when the CLI sent neither (3.8), and `title` is null for an item no longer in
-  the catalog. `at` is the server time. Migration 00031 adds the partial index it reads.
+  the catalog. `at` is the server time, and equal times order by event id, newest first. An empty list answers
+  `{"checks": []}`. Migration 00031 adds the partial index it reads.
 
 ```json
 {"checks": [{"item_id": "support-l1/perms-03", "title": "Fix the shared folder", "result": "fail",
@@ -2373,6 +2424,7 @@ every 10 s and one answer per click stay far under it.
 | Route | Credential | Budget | Answer | New errors |
 |---|---|---|---|---|
 | `GET /v1/practice` | cookie or bearer | reads (120) | `200` | |
+| `GET /v1/belt` | cookie or bearer | reads | `200` | |
 | `GET /v1/items/{id}` | cookie or bearer | reads | `200` | `404 not_found` |
 | `PUT /v1/items/{id}/draft` | cookie or bearer | between (60) | `200 {"draft_saved_at"}` | `404 not_found`, `400 bad_request` |
 | `POST /v1/items/{id}/submit` | cookie or bearer | between | `200 {"item", "awarded"}` | `404 not_found`, `400 bad_request` |
@@ -2420,7 +2472,7 @@ next free one before it merges (goose refuses an older version after a newer one
 | 00025 (PR 3) | `catalog_items.payload` (jsonb, an object of at most 64 KB) and `catalog_items.difficulty` (`easy`, `medium`, `hard` or null, set only on practice) with CHECKs: `payload` present exactly when `kind` is writing, quiz, story or feedback; `awards_mark` only on writing and feedback; `(role_id IS NULL) = (kind = 'practice')`; a practice item complete like a ticket (`brief`, `hints` and the bundle columns not null). `belt_marks (id, slug unique, belt, title, summary, position)`, CHECKs on `belt` (the seven) and the lengths, unique `(belt, position)` deferrable. `catalog_items.awards_mark` references `belt_marks (slug)`. `item_completions (learner_id, item_id, completed_at)`, primary key on the first two | `belt_marks`: `SELECT`; `item_completions`: `SELECT`, `INSERT (org_id, learner_id, item_id)`; `payload` is covered by the table `SELECT` of 00012 | `SELECT` on `belt_marks` and `item_completions` (A2 progress) |
 | 00026 (PR 7) | `quiz_answers (learner_id, item_id, question_id, first_choice, first_correct, first_at, last_choice, last_correct, last_at)`, primary key on the first three, choices 0 to 4; `story_choices (learner_id, item_id, choice_id, chosen_at)`, primary key on the first two | `quiz_answers`: `SELECT`, `INSERT (org_id, learner_id, item_id, question_id, first_choice, first_correct, first_at, last_choice, last_correct, last_at)`, `UPDATE (updated_at, last_choice, last_correct, last_at)` (the first answer cannot change); `story_choices`: `SELECT`, `INSERT (org_id, learner_id, item_id, choice_id)`, no `UPDATE` | none (learner answers) |
 | 00027 (PR 15) | `system_flags (key primary key, value jsonb, updated_at)`, no org, seeded `ai_reviews_enabled = true`. `written_work (learner_id, item_id, draft, draft_saved_at, body, first_submitted_at, submitted_at, submit_count, review_state, review, review_tries, review_next_at, reviewed_at)`, primary key on the first two, `review_state` CHECK (`pending`, `done`, `capped`, `failed`, or null), `draft` and `body` at most 4,000 characters, a partial index on `review_next_at` where `review_state = 'pending'`. `ai_reviews (id, learner_id` `ON DELETE SET NULL`, `item_id` with no foreign key like `ticket_reports`, `submit_count, model, tokens_in, tokens_out, outcome` (`ok`, `invalid`, `error`)`)`, index on `(learner_id, created_at)`. `prune_ai_reviews()`, fixed 12 months, `EXECUTE` revoked from everyone, called from `db/jobs/nightly.sql` | `system_flags`: `SELECT`; `written_work`: `SELECT`, `INSERT (org_id, learner_id, item_id, draft, draft_saved_at, body, first_submitted_at, submitted_at, submit_count, review_state, review_next_at)`, `UPDATE (updated_at, draft, draft_saved_at, body, first_submitted_at, submitted_at, submit_count, review_state, review, review_tries, review_next_at, reviewed_at)`; `ai_reviews`: `SELECT`, `INSERT (org_id, learner_id, item_id, submit_count, model, tokens_in, tokens_out, outcome)` | `SELECT` on `system_flags` (its `UPDATE` comes with A3 in M5b); none on the other two |
-| 00028 (PR 17) | `inbox_items (id, learner_id, kind, ref, title, body, url, read_at, push_state, push_tries, push_next_at, pushed_at)`, unique `(learner_id, kind, ref)`, `kind` CHECK (the six), `push_state` CHECK (`none`, `pending`, `sent`, `skipped`, `failed`), `url` starting with `/`, length CHECKs; indexes on `(learner_id, updated_at DESC, id DESC)` (the keyset order of `GET /v1/inbox`), a partial one on `push_next_at` where `push_state = 'pending'` and a partial one on `learner_id` where `read_at IS NULL` | `SELECT`, `INSERT (org_id, learner_id, kind, ref, title, body, url, push_state, push_next_at)`, `UPDATE (updated_at, title, body, url, read_at, push_state, push_tries, push_next_at, pushed_at)`, no `DELETE` | none |
+| 00028 (PR 17) | `inbox_items (id, learner_id, kind, ref, title, body, url, read_at, push_state, push_tries, push_next_at, pushed_at)`, unique `(learner_id, kind, ref)`, `kind` CHECK (the six), `push_state` CHECK (`none`, `pending`, `sent`, `skipped`, `failed`), `url` a same-origin path (starts with one `/`, no `//` prefix, no backslash, no control characters), length CHECKs; indexes on `(learner_id, updated_at DESC, id DESC)` (the keyset order of `GET /v1/inbox`), a partial one on `push_next_at` where `push_state = 'pending'` and a partial one on `learner_id` where `read_at IS NULL` | `SELECT`, `INSERT (org_id, learner_id, kind, ref, title, body, url, push_state, push_next_at)`, `UPDATE (updated_at, title, body, url, read_at, push_state, push_tries, push_next_at, pushed_at)`, no `DELETE` | none |
 | 00029 (PR 21) | `belt_awards (learner_id, mark_id, source_item_id, awarded_at)`, primary key on the first two, `mark_id` references `belt_marks (id)` with no cascade (the load refuses to drop a held mark), `source_item_id` with no foreign key | `SELECT`, `INSERT (org_id, learner_id, mark_id, source_item_id)` | `SELECT` |
 | 00030 (PR 28) | `learners.time_zone` (text, 1 to 64 characters, null). `push_subscriptions (id, learner_id, endpoint unique, p256dh, auth, device_label, last_success_at)` with CHECKs: `endpoint` 1 to 1,024 characters starting with `https://` or `http://` (the local stub; the API's allowlist is the real rule), `p256dh` exactly 87 and `auth` exactly 22 characters of `[A-Za-z0-9_-]` (unpadded base64url of 65 and 16 bytes), `device_label` 1 to 64 characters. `notification_prefs (learner_id, kind, push, email)`, primary key on the first two, `kind` CHECK (the six), a CHECK that `push` is null for `weekly` and `news` and `email` is null for `check`, `story` and `exam` | `learners`: `UPDATE (time_zone)`; `push_subscriptions`: `SELECT`, `INSERT (org_id, learner_id, endpoint, p256dh, auth, device_label)`, `UPDATE (updated_at, last_success_at)`, `DELETE`; `notification_prefs`: `SELECT`, `INSERT (org_id, learner_id, kind, push, email)`, `UPDATE (updated_at, push, email)` | none |
 | 00031 (PR 36) | `CREATE INDEX events_check_runs_idx ON events (learner_id, at DESC) WHERE type = 'check.run'` | none new | none new |

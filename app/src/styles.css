@@ -5,6 +5,9 @@
 
 @theme {
   --color-ctl: #7a7f8c;
+  /* Story sender avatar (Today message, inbox story rows). */
+  --color-storybg: #e9dccb;
+  --color-storyink: #5a3e1e;
   /* Activity heat ramp, from the Today board. */
   /* Terminal block, from the L3 boards: always dark. */
   --color-term: #121419;
@@ -29,4 +32,15 @@
   body {
     margin: 0;
   }
+}
+
+/* Celebration entrance: the global reduced-motion rule in tokens.css switches it off. */
+@keyframes celebrate-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+.celebrate-in {
+  animation: celebrate-in 500ms ease-out both;
 }

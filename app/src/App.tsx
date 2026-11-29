@@ -9,11 +9,18 @@ import { First } from './pages/First';
 import { Today } from './pages/Today';
 import { Settings } from './pages/Settings';
 import { Machines } from './pages/Machines';
+import { enablePush } from './lib/push';
+import { Notifications } from './pages/Notifications';
 import { YourAI } from './pages/YourAI';
 import { PathPage } from './pages/Path';
 import { PracticePage } from './pages/Practice';
 import { SignInPage } from './pages/SignIn';
 import { TicketPage } from './pages/Ticket';
+import { StoryPage } from './pages/Story';
+import { QuizPage } from './pages/Quiz';
+import { WritingPage } from './pages/Writing';
+import { InboxPage } from './pages/Inbox';
+import { CelebratePage } from './pages/Celebrate';
 
 function Loading() {
   return (
@@ -106,6 +113,15 @@ export function MachinesRoute() {
   return <Machines me={me.data} />;
 }
 
+// /app/settings/notifications: same guard as /app.
+export function NotificationsRoute() {
+  const me = useMe();
+  if (me.isPending) return <Loading />;
+  if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
+  if (me.data === null) return <Navigate to="/signin" replace />;
+  return <Notifications me={me.data} onEnablePush={enablePush} />;
+}
+
 // /app/settings/ai: same guard as /app.
 export function YourAIRoute() {
   const me = useMe();
@@ -133,6 +149,24 @@ export function PracticeRoute() {
   return <PracticePage me={me.data} />;
 }
 
+// /app/inbox (N1, phone tab): same guard as /app.
+export function InboxRoute() {
+  const me = useMe();
+  if (me.isPending) return <Loading />;
+  if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
+  if (me.data === null) return <Navigate to="/signin" replace />;
+  return <InboxPage me={me.data} />;
+}
+
+// /app/celebrate/<inbox id> (L7, L8): same guard as /app.
+export function CelebrateRoute() {
+  const me = useMe();
+  if (me.isPending) return <Loading />;
+  if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
+  if (me.data === null) return <Navigate to="/signin" replace />;
+  return <CelebratePage me={me.data} />;
+}
+
 // /app/t/<role>/<ticket>: same guard as /app.
 export function TicketRoute() {
   const me = useMe();
@@ -140,6 +174,33 @@ export function TicketRoute() {
   if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
   if (me.data === null) return <Navigate to="/signin" replace />;
   return <TicketPage me={me.data} />;
+}
+
+// /app/story/<role>/<item>: same guard as /app.
+export function StoryRoute() {
+  const me = useMe();
+  if (me.isPending) return <Loading />;
+  if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
+  if (me.data === null) return <Navigate to="/signin" replace />;
+  return <StoryPage me={me.data} />;
+}
+
+// /app/quiz/<role>/<quiz>: same guard as /app.
+export function QuizRoute() {
+  const me = useMe();
+  if (me.isPending) return <Loading />;
+  if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
+  if (me.data === null) return <Navigate to="/signin" replace />;
+  return <QuizPage me={me.data} />;
+}
+
+// /app/w/<role>/<item>: same guard as /app.
+export function WritingRoute() {
+  const me = useMe();
+  if (me.isPending) return <Loading />;
+  if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
+  if (me.data === null) return <Navigate to="/signin" replace />;
+  return <WritingPage me={me.data} />;
 }
 
 // /app/signin: a signed-in browser has nothing to do here.

@@ -43,6 +43,8 @@ type SessionStore interface {
 	RevokeLearnerCLIToken(ctx context.Context, arg repo.RevokeLearnerCLITokenParams) (int64, error)
 	GetLearnerByID(ctx context.Context, id pgtype.UUID) (repo.Learner, error)
 	UpdateLearnerProfile(ctx context.Context, arg repo.UpdateLearnerProfileParams) (repo.Learner, error)
+	UpdateLearnerTimeZone(ctx context.Context, id pgtype.UUID, zone string) (repo.Learner, error)
+	CheckTimeZone(ctx context.Context, zone string) error
 	SetLearnerEmail(ctx context.Context, id pgtype.UUID, email string) (repo.Learner, bool, error)
 	MarkFirstRunSeen(ctx context.Context, id pgtype.UUID) (repo.Learner, error)
 	DeleteLearner(ctx context.Context, id pgtype.UUID) (bool, error)
@@ -68,6 +70,12 @@ type Auth struct {
 	Reports ReportStore
 	// Items backs GET /v1/items/{id}; nil leaves the route out.
 	Items *Items
+	// Inbox backs /v1/inbox; nil leaves the routes out.
+	Inbox *Inbox
+	// Push backs /v1/push; nil leaves the routes out.
+	Push *Push
+	// Notifications backs /v1/me/notifications; nil leaves the routes out.
+	Notifications *Notifications
 }
 
 // ParseOrigin validates PUBLIC_ORIGIN for the environment (local, pre or pro) and reports

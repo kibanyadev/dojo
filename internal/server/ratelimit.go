@@ -22,7 +22,8 @@ const (
 	telemetryAuthBurst = 120
 	// Authenticated event batches, per learner across devices (design 3.8).
 	eventsBurst = 60
-	// Other authenticated writes (PATCH /v1/me, DELETE /v1/me, DELETE /v1/me/devices/{id}), one budget per
+	// Other authenticated writes (PATCH /v1/me, DELETE /v1/me, DELETE /v1/me/devices/{id}, the push subscription
+	// writes, PUT /v1/me/notifications), one budget per
 	// learner across routes and devices: a PATCH /v1/me 409 tells whether a username is taken.
 	writeBurst = 10
 	writePer   = time.Minute
@@ -183,7 +184,7 @@ func (rl *RateLimits) wrap(mux *http.ServeMux, next http.Handler) http.Handler {
 			writeKey = "learner:" + p.learner.String()
 		}
 		var readKey string
-		if p, authed := principalOf(r.Context()); authed && rl.Read != nil && (isLearnerRead(pattern) || pattern == "GET "+itemsPrefix || (pattern == "GET "+ticketsPrefix && isTicketRequest(r, routeTicket))) {
+		if p, authed := principalOf(r.Context()); authed && rl.Read != nil && (isLearnerRead(pattern) || pattern == "GET "+itemsPrefix || isInboxRead(pattern) || (pattern == "GET "+ticketsPrefix && isTicketRequest(r, routeTicket))) {
 			readKey = "learner:" + p.learner.String()
 		}
 		var bundleKey string
@@ -191,7 +192,7 @@ func (rl *RateLimits) wrap(mux *http.ServeMux, next http.Handler) http.Handler {
 			bundleKey = "learner:" + p.learner.String()
 		}
 		var betweenKey string
-		if p, authed := principalOf(r.Context()); authed && rl.Between != nil && (pattern == "POST "+itemsPrefix || pattern == "PUT "+itemsPrefix) && isItemWrite(r) {
+		if p, authed := principalOf(r.Context()); authed && rl.Between != nil && (((pattern == "POST "+itemsPrefix || pattern == "PUT "+itemsPrefix) && isItemWrite(r)) || isInboxWrite(pattern)) {
 			betweenKey = "learner:" + p.learner.String()
 		}
 		isStart := pattern == "POST "+startPath && r.URL.Path == startPath
@@ -277,16 +278,26 @@ func isItemWrite(r *http.Request) bool {
 	return ok && action != ""
 }
 
+// isInboxRead and isInboxWrite report the inbox routes of the read and the between-tickets budgets.
+func isInboxRead(pattern string) bool {
+	return pattern == "GET /v1/inbox" || pattern == "GET /v1/inbox/{id}"
+}
+
+func isInboxWrite(pattern string) bool {
+	return pattern == "POST /v1/inbox/{id}/read" || pattern == "POST /v1/inbox/read-all"
+}
+
 // isLearnerRead reports the routed patterns that take the per-learner read budget.
 func isLearnerRead(pattern string) bool {
 	return pattern == "GET /v1/catalog" || pattern == "GET /v1/path" || pattern == "GET /v1/today" ||
-		pattern == "GET /v1/activity" || pattern == "GET /v1/practice" || pattern == "GET "+onboardingPath
+		pattern == "GET /v1/activity" || pattern == "GET /v1/practice" || pattern == "GET /v1/checks" || pattern == "GET /v1/belt" || pattern == "GET "+onboardingPath ||
+		pattern == "GET "+pushKeyPath || pattern == "GET "+pushSubsPath || pattern == "GET "+notificationsPath
 }
 
 // isLearnerWrite reports the routed patterns that take the per-learner write budget.
 func isLearnerWrite(pattern string) bool {
 	switch pattern {
-	case "PATCH /v1/me", "DELETE /v1/me", "DELETE /v1/me/devices/{id}":
+	case "PATCH /v1/me", "DELETE /v1/me", "DELETE /v1/me/devices/{id}", "POST " + pushSubsPath, "DELETE " + pushSubsPath + "/{id}", "PUT " + notificationsPath:
 		return true
 	}
 	return isOnboardingWrite(pattern) || pattern == "PUT "+confirmRoute || pattern == "DELETE "+confirmRoute

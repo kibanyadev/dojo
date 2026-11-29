@@ -18,6 +18,7 @@ import (
 	"github.com/kibanyadev/dojo/internal/server"
 	"github.com/kibanyadev/dojo/internal/server/repo"
 	"github.com/kibanyadev/dojo/internal/storage"
+	"github.com/kibanyadev/dojo/internal/webpush"
 )
 
 func main() {
@@ -86,6 +87,10 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	flagTTL, err := server.ParseFlagCacheTTL(os.Getenv("DOJO_FLAG_CACHE_SECONDS"))
+	if err != nil {
+		return err
+	}
 	hub := server.NewHub(store.ListenConn)
 	go hub.Run(ctx)
 	go server.RunExpiry(ctx, store, server.ExpiryInterval)
@@ -100,10 +105,41 @@ func run(args []string) error {
 	}
 	go server.RunCommitVerifier(ctx, &server.CommitVerifier{Store: store, GitHub: gh, Batch: verifyBatch}, verifyEvery)
 
+	reviewEvery, reviewBatch, err := server.ParseReview(os.Getenv)
+	if err != nil {
+		return err
+	}
+	adapter, err := server.ParseAIAdapter(os.Getenv)
+	if err != nil {
+		return err
+	}
+	go server.RunReviewWorker(ctx, &server.ReviewWorker{Store: store, Adapter: adapter,
+		Enabled: server.NewReviewsEnabled(store.Queries(), flagTTL), Batch: reviewBatch}, reviewEvery)
+
+	pushCfg, err := server.ParsePush(os.Getenv)
+	if err != nil {
+		return err
+	}
+
+	pushEvery, err := server.ParsePushInterval(os.Getenv)
+	if err != nil {
+		return err
+	}
+	subject, err := server.PushSubject(os.Getenv("DOJO_ENV"), os.Getenv("DOJO_EMAIL_DOMAIN"))
+	if err != nil {
+		return err
+	}
+	sender, err := webpush.NewSender(pushCfg.Policy, pushCfg.VAPID, subject)
+	if err != nil {
+		return err
+	}
+	go server.RunPushWorker(ctx, &server.PushWorker{Store: store, Sender: sender}, pushEvery)
+
 	auth := server.Auth{Store: store.Queries(), Catalog: store.Queries(),
 		Bundles: &server.Bundles{Store: store.Queries(), Signer: objects}, Secure: secure, Events: store,
 		Stream: hub, StreamHeartbeat: heartbeat,
-		Tickets: &server.Tickets{Reader: store.Queries(), Opener: store}, Items: &server.Items{Reader: store.Queries(), Answerer: store, Chooser: store, Drafter: store}, Reports: store,
+		Tickets: &server.Tickets{Reader: store.Queries(), Opener: store}, Items: &server.Items{Reader: store.Queries(), Answerer: store, Chooser: store, Drafter: store, Submitter: store, FlagTTL: flagTTL}, Inbox: &server.Inbox{Store: store}, Notifications: &server.Notifications{Store: store}, Reports: store,
+		Push: &server.Push{Store: store, Policy: pushCfg.Policy, VAPID: pushCfg.VAPID},
 		Onboarding: &server.Onboarding{Facts: store.Queries(), Doctor: store, Confirmer: store,
 			Env: os.Getenv("DOJO_ENV"), PublicOrigin: strings.TrimRight(os.Getenv("PUBLIC_ORIGIN"), "/")}}
 	cli := &server.CLILogin{GitHub: gh, Store: store.Queries(), Tokens: store}

@@ -23,6 +23,8 @@ type CatalogStore interface {
 	ListCatalogItems(ctx context.Context) ([]repo.ListCatalogItemsRow, error)
 	ListCatalogMarks(ctx context.Context) ([]repo.ListCatalogMarksRow, error)
 	ListPracticeItems(ctx context.Context) ([]repo.ListPracticeItemsRow, error)
+	ListLearnerCheckRuns(ctx context.Context, learnerID pgtype.UUID) ([]repo.ListLearnerCheckRunsRow, error)
+	ListLearnerBeltMarks(ctx context.Context, learnerID pgtype.UUID) ([]repo.ListLearnerBeltMarksRow, error)
 	ListLearnerTicketStates(ctx context.Context, learnerID pgtype.UUID) ([]repo.ListLearnerTicketStatesRow, error)
 	ListLearnerCompletedItems(ctx context.Context, learnerID pgtype.UUID) ([]string, error)
 	ListLearnerActivityDays(ctx context.Context, arg repo.ListLearnerActivityDaysParams) ([]repo.ListLearnerActivityDaysRow, error)
@@ -231,17 +233,14 @@ func buildPath(paths []repo.ListCatalogPathsRow, roles []repo.ListCatalogRolesRo
 	for _, id := range done {
 		isDone[id] = true
 	}
-	passed := map[string]bool{}
-	for _, x := range prog {
-		passed[x.ItemID] = x.State == "passed" || x.State == "revisit"
-	}
+	passed := repo.PassedTickets(prog)
 	for _, pr := range prs {
 		if pr.Path != chosen.Slug {
 			continue
 		}
 		role := roleBySlug[pr.Role]
 		pr := pathRole{Slug: role.Slug, Title: role.Title, Summary: role.Summary, Items: []pathItem{}, BetweenItems: []betweenItem{}}
-		unlocked := unlockedItems(byRole[role.Slug], passed)
+		unlocked := repo.UnlockedItems(byRole[role.Slug], passed)
 		for _, i := range byRole[role.Slug] {
 			if i.Kind != "ticket" {
 				pr.BetweenItems = append(pr.BetweenItems, betweenItem{i.ID, i.Kind, i.Title, i.Position, isDone[i.ID], unlocked[i.ID], i.EstMinutes})

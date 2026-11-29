@@ -3,7 +3,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ACTIVITY_KEY, fetchToday, PATH_KEY, PRACTICE_KEY, resetReadBlock, TODAY_KEY, ticketKey, type Ticket } from './read';
+import { ACTIVITY_KEY, CHECKS_KEY, fetchToday, itemKey, PATH_KEY, PRACTICE_KEY, resetReadBlock, TODAY_KEY, ticketKey, type Ticket } from './read';
+import { INBOX_KEY } from './inbox';
 import { PROGRESS_DEBOUNCE_MS, useLiveData } from './stream';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -82,6 +83,26 @@ describe('useLiveData', () => {
     expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([PATH_KEY, TODAY_KEY, ACTIVITY_KEY, PRACTICE_KEY, key]);
   });
 
+  it('refetches the checks list only when a progress event shows a new check', async () => {
+    client.setQueryData<Ticket>(ticketKey('a/b'), {
+      id: 'a/b', title: 't', role: 'a', est_minutes: 1, tags: [], brief: '', hint_count: 0, hints: [],
+      progress: { state: 'started', lab: 'local', lab_state: 'running', check_count: 1, last_check_ok: false, last_check_at: '2026-12-02T10:00:00Z', last_check_passed: null, last_check_total: null, last_check_output: null, first_passed_at: null, passed_seconds: null, passed_commit: null },
+    });
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const ev = { item_id: 'a/b', state: 'started', lab_state: 'running', lab: 'local', check_count: 1, last_check_ok: false, last_check_at: '2026-12-02T10:00:00Z' };
+    await act(async () => {
+      sources[0]!.emit('progress', JSON.stringify(ev));
+      vi.advanceTimersByTime(PROGRESS_DEBOUNCE_MS);
+    });
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).not.toContainEqual(CHECKS_KEY);
+    invalidate.mockClear();
+    await act(async () => {
+      sources[0]!.emit('progress', JSON.stringify({ ...ev, check_count: 2, last_check_at: '2026-12-02T10:05:00Z' }));
+      vi.advanceTimersByTime(PROGRESS_DEBOUNCE_MS);
+    });
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toContainEqual(CHECKS_KEY);
+  });
+
   it('refetches the ticket of a progress event even when it has no progress row yet', async () => {
     client.setQueryData(ticketKey('a/b'), { id: 'a/b', progress: null });
     const invalidate = vi.spyOn(client, 'invalidateQueries');
@@ -136,6 +157,60 @@ describe('useLiveData', () => {
       sources[0]!.emit('ready');
       vi.advanceTimersByTime(0);
     });
-    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([PATH_KEY, TODAY_KEY, ACTIVITY_KEY, PRACTICE_KEY, ['ticket']]);
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([PATH_KEY, TODAY_KEY, ACTIVITY_KEY, CHECKS_KEY, PRACTICE_KEY, ['ticket'], ['item'], INBOX_KEY]);
+  });
+
+  it('refetches today, path and that item when an item completes', async () => {
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    await act(async () => {
+      sources[0]!.emit('item', JSON.stringify({ item_id: 'support-l1/quiz-02', kind: 'quiz' }));
+      vi.advanceTimersByTime(PROGRESS_DEBOUNCE_MS);
+    });
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([TODAY_KEY, PATH_KEY, itemKey('support-l1/quiz-02')]);
+  });
+
+  it('refetches that item once for a burst of review events, 500 ms later', async () => {
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const ev = JSON.stringify({ item_id: 'support-l1/write-01', review_state: 'done' });
+    await act(async () => {
+      sources[0]!.emit('review', ev);
+      sources[0]!.emit('review', ev);
+    });
+    expect(invalidate).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(PROGRESS_DEBOUNCE_MS);
+    });
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([itemKey('support-l1/write-01')]);
+  });
+
+  it('ignores a malformed review event', async () => {
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    await act(async () => {
+      sources[0]!.emit('review', 'nope');
+      vi.advanceTimersByTime(PROGRESS_DEBOUNCE_MS);
+    });
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('refetches the inbox queries once for a burst of inbox events, 500 ms later', async () => {
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    await act(async () => {
+      sources[0]!.emit('inbox', '{}');
+      sources[0]!.emit('inbox', '{}');
+    });
+    expect(invalidate).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(PROGRESS_DEBOUNCE_MS);
+    });
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([INBOX_KEY]);
+  });
+
+  it('ignores a malformed item event', async () => {
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    await act(async () => {
+      sources[0]!.emit('item', 'not json');
+      vi.advanceTimersByTime(PROGRESS_DEBOUNCE_MS);
+    });
+    expect(invalidate).not.toHaveBeenCalled();
   });
 });
