@@ -128,6 +128,17 @@ export async function enablePush(): Promise<PushResult> {
   }
 }
 
+/** Drops this browser's push subscription, if it has one. Never throws; a browser with none is already off. */
+export async function unsubscribeThisBrowser(): Promise<void> {
+  if (!pushSupported()) return;
+  try {
+    const sub = await (await readyRegistration())?.pushManager.getSubscription();
+    await sub?.unsubscribe();
+  } catch {
+    // The browser keeps a subscription the API no longer lists; the API sends it nothing.
+  }
+}
+
 let synced = false;
 
 /**

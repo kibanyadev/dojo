@@ -19,6 +19,7 @@ import {
   type PrefChanges,
   type PushSubscriptionRow,
 } from '../lib/notifications';
+import { unsubscribeThisBrowser, type PushResult } from '../lib/push';
 
 export const SAVE_DEBOUNCE_MS = 800;
 /** The shared write budget is 10 a minute: after a 429, wait this long before sending the batch again. */
@@ -157,6 +158,9 @@ function DeviceActions({ subscriptions, onTurnedOff, onFailure }: { subscription
   async function turnOff(id: string) {
     setBusy(id);
     const result = await deleteSubscription(id);
+    // The list cannot say which row is this browser. Once the last row is gone the browser's subscription has
+    // nothing to receive for, so drop it; while other rows remain, leave it alone (it may belong to one of them).
+    if (result.ok && subscriptions.length === 1) await unsubscribeThisBrowser();
     setBusy(null);
     if (result.ok) onTurnedOff();
     else onFailure(result.reason);
@@ -180,17 +184,30 @@ function DeviceActions({ subscriptions, onTurnedOff, onFailure }: { subscription
 }
 
 /**
- * S3 settings page. `onEnablePush` is the seam for W2 (PR 35): the shared permission-and-subscribe helper.
+ * S3 settings page. `onEnablePush` is the W2 permission-and-subscribe helper (`enablePush`).
  * Without it the page only explains the state and never subscribes.
  */
-export function Notifications({ me, onEnablePush }: { me: Me; onEnablePush?: () => void | Promise<void> }) {
+export function Notifications({ me, onEnablePush }: { me: Me; onEnablePush?: () => Promise<PushResult> }) {
   const queryClient = useQueryClient();
   const signOut = useCallback(() => queryClient.setQueryData(ME_KEY, null), [queryClient]);
   const prefs = useQuery({ queryKey: NOTIFICATIONS_KEY, queryFn: fetchNotifications, retry: false });
   const subs = useQuery({ queryKey: SUBSCRIPTIONS_KEY, queryFn: fetchSubscriptions, retry: false });
   const { edits, status, toggle, flush } = useBatchedPrefs(signOut);
   const [deviceError, setDeviceError] = useState<NotifFailure | null>(null);
-  const [permission] = useState(pushPermission);
+  const [permission, setPermission] = useState(pushPermission);
+  const [enabling, setEnabling] = useState(false);
+  const [enableFailed, setEnableFailed] = useState(false);
+
+  async function enable() {
+    if (!onEnablePush) return;
+    setEnabling(true);
+    setEnableFailed(false);
+    const result = await onEnablePush();
+    setEnabling(false);
+    if (result === 'subscribed') void queryClient.invalidateQueries({ queryKey: SUBSCRIPTIONS_KEY });
+    else if (result === 'failed') setEnableFailed(true);
+    else setPermission(result);
+  }
 
   const loadReason = prefs.error instanceof NotifError ? prefs.error.reason : 'failed';
   useEffect(() => {
@@ -261,13 +278,15 @@ export function Notifications({ me, onEnablePush }: { me: Me; onEnablePush?: () 
             <div>
               <button
                 type="button"
-                onClick={() => void onEnablePush()}
-                className="inline-flex h-11 items-center justify-center rounded-[10px] border-0 bg-accent px-[18px] text-[15px] font-bold text-accentfg"
+                disabled={enabling}
+                onClick={() => void enable()}
+                className="inline-flex h-11 items-center justify-center rounded-[10px] border-0 bg-accent px-[18px] text-[15px] font-bold text-accentfg disabled:opacity-45"
               >
                 Notify me
               </button>
             </div>
           )}
+          {enableFailed && <p className="m-0 text-[13px] font-semibold text-bad">{NOTIF_MESSAGES.failed}</p>}
           {rows('push')}
           {subscribed.length > 0 && (
             <DeviceActions
