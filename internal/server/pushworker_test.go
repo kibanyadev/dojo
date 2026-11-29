@@ -23,6 +23,13 @@ type fakePushStore struct {
 	dropped  int
 	success  int
 	mu       sync.Mutex
+
+	storyBusy   bool // another task holds the learner's story lock
+	storyPushed bool // another story was pushed in the learner's day
+	delayed     []time.Duration
+	dayFrom     time.Time
+	dayTo       time.Time
+	lockCalls   int
 }
 
 func (f *fakePushStore) LeasePushes(context.Context, []string, int) ([]repo.PushLease, error) {
@@ -46,6 +53,29 @@ func (f *fakePushStore) DropPushSubscription(context.Context, pgtype.UUID) error
 func (f *fakePushStore) FinishPush(_ context.Context, r repo.PushResult) (bool, error) {
 	f.finished = append(f.finished, r)
 	return true, nil
+}
+
+func (f *fakePushStore) DelayPush(_ context.Context, _ repo.PushLease, d time.Duration) error {
+	f.delayed = append(f.delayed, d)
+	return nil
+}
+func (f *fakePushStore) WithStoryLock(ctx context.Context, _ pgtype.UUID, fn func(context.Context, repo.StoryTx) (bool, error)) (bool, error) {
+	f.lockCalls++
+	if f.storyBusy {
+		return false, nil
+	}
+	_, err := fn(ctx, fakeStoryTx{f})
+	return true, err
+}
+
+type fakeStoryTx struct{ f *fakePushStore }
+
+func (t fakeStoryTx) StoryPushedBetween(_ context.Context, _, _ pgtype.UUID, from, to time.Time) (bool, error) {
+	t.f.dayFrom, t.f.dayTo = from, to
+	return t.f.storyPushed, nil
+}
+func (t fakeStoryTx) FinishPush(ctx context.Context, r repo.PushResult) (bool, error) {
+	return t.f.FinishPush(ctx, r)
 }
 
 type fakeSender struct {
@@ -228,5 +258,101 @@ func TestParsePushInterval(t *testing.T) {
 		if _, err := PushSubject(env, ""); err == nil {
 			t.Fatalf("%s accepted no domain", env)
 		}
+	}
+}
+
+func storyLease(age float64) repo.PushLease {
+	return repo.PushLease{Kind: "story", Ref: "s1", Title: "A story", Body: "Read it", URL: "/s/1", AgeSeconds: age}
+}
+
+func TestPushWorkerStory(t *testing.T) {
+	ok := map[string]webpush.Result{"https://a": {Outcome: webpush.Delivered, Status: 201}}
+	plan := repo.PushPlan{PushOn: true, Subs: []repo.PushSub{sub("https://a")}}
+	for _, tc := range []struct {
+		name       string
+		lease      repo.PushLease
+		plan       repo.PushPlan
+		busy       bool
+		pushed     bool
+		now        time.Time
+		wantState  string // "" is nothing written
+		wantSent   int
+		wantDelay  time.Duration
+		wantLocked int
+	}{
+		{"first of the day", storyLease(1), plan, false, false, noon(), "sent", 1, 0, 1},
+		{"another story today", storyLease(1), plan, false, true, noon(), "skipped", 0, 0, 1},
+		{"lock held elsewhere", storyLease(1), plan, true, false, noon(), "", 0, 5 * time.Second, 1},
+		{"quiet hours skip before the lock", storyLease(1), plan, false, false, time.Date(2026, 1, 15, 23, 0, 0, 0, time.UTC), "skipped", 0, 0, 0},
+		{"pref off skips before the lock", storyLease(1), repo.PushPlan{Subs: plan.Subs}, false, false, noon(), "skipped", 0, 0, 0},
+		{"inside the 12 hour TTL", storyLease(11 * 3600), plan, false, false, noon(), "sent", 1, 0, 1},
+		{"older than 12 hours", storyLease(12*3600 + 1), plan, false, false, noon(), "skipped", 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &fakePushStore{leases: []repo.PushLease{tc.lease}, plan: tc.plan, storyBusy: tc.busy, storyPushed: tc.pushed}
+			sd := &fakeSender{by: ok}
+			now := tc.now
+			w := &PushWorker{Store: st, Sender: sd, Now: func() time.Time { return now }}
+			if _, err := w.Tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantState == "" {
+				if len(st.finished) != 0 {
+					t.Fatalf("wrote %v", st.finished)
+				}
+			} else if len(st.finished) != 1 || st.finished[0].State != tc.wantState {
+				t.Fatalf("finished %+v", st.finished)
+			}
+			if len(sd.sent) != tc.wantSent || st.lockCalls != tc.wantLocked {
+				t.Fatalf("sent %d locks %d", len(sd.sent), st.lockCalls)
+			}
+			if tc.wantDelay == 0 && len(st.delayed) != 0 || tc.wantDelay != 0 && (len(st.delayed) != 1 || st.delayed[0] != tc.wantDelay) {
+				t.Fatalf("delayed %v", st.delayed)
+			}
+			if tc.wantState == "sent" && !st.finished[0].PushedAt.Equal(now) {
+				t.Fatalf("pushed_at %v, want the worker clock", st.finished[0].PushedAt)
+			}
+		})
+	}
+}
+
+func TestPushWorkerCheckTakesNoLock(t *testing.T) {
+	st := &fakePushStore{leases: []repo.PushLease{pushLease(0, 1)}, plan: repo.PushPlan{PushOn: true, Subs: []repo.PushSub{sub("https://a")}}, storyBusy: true}
+	sd := &fakeSender{by: map[string]webpush.Result{"https://a": {Outcome: webpush.Delivered}}}
+	if n, err := (&PushWorker{Store: st, Sender: sd, Now: noon}).Tick(context.Background()); err != nil || n != 1 || st.lockCalls != 0 {
+		t.Fatalf("tick %d %v locks %d", n, err, st.lockCalls)
+	}
+}
+
+func TestPushWorkerStoryFailureCountsAnAttempt(t *testing.T) {
+	st := &fakePushStore{leases: []repo.PushLease{storyLease(1)}, plan: repo.PushPlan{PushOn: true, Subs: []repo.PushSub{sub("https://a")}}}
+	sd := &fakeSender{by: map[string]webpush.Result{"https://a": {Outcome: webpush.Retry, Status: 503}}}
+	if _, err := (&PushWorker{Store: st, Sender: sd, Now: noon}).Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.finished) != 1 || st.finished[0].State != "pending" || st.finished[0].Tries != 1 || !st.finished[0].PushedAt.IsZero() {
+		t.Fatalf("finished %+v", st.finished)
+	}
+}
+
+func TestLocalDay(t *testing.T) {
+	at := time.Date(2026, 1, 15, 16, 0, 0, 0, time.UTC) // 01:00 on the 16th in Tokyo
+	for _, tc := range []struct {
+		zone     string
+		wantFrom time.Time
+	}{
+		{"", time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)},
+		{"Nowhere/Land", time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)},
+		{"Asia/Tokyo", time.Date(2026, 1, 15, 15, 0, 0, 0, time.UTC)},
+	} {
+		from, to := localDay(at, tc.zone)
+		if !from.Equal(tc.wantFrom) || !to.Equal(tc.wantFrom.Add(24*time.Hour)) {
+			t.Errorf("%q: %v to %v", tc.zone, from, to)
+		}
+	}
+	// 2026-03-29 is 23 hours long in Madrid.
+	from, to := localDay(time.Date(2026, 3, 29, 12, 0, 0, 0, time.UTC), "Europe/Madrid")
+	if to.Sub(from) != 23*time.Hour {
+		t.Errorf("clock change day: %v", to.Sub(from))
 	}
 }

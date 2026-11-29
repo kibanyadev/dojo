@@ -2298,8 +2298,7 @@ named in the last column.
   the first, 5 min after the second, 30 min after the third; a failed fourth sets `failed`. The result
   write is guarded by the row's `updated_at`, so a newer `check` upsert that reset the row is never
   marked sent.
-  Details decided in PR 30 (`check` rows only; `story` joins in PR 31 on the same `handle` and `deliver`
-  steps, inside its lock transaction): `DOJO_PUSH_INTERVAL_SECONDS` is 1 to 3600 (default 5, the integration
+  Details decided in PR 30 (`check` rows; `story` joined in PR 31, below): `DOJO_PUSH_INTERVAL_SECONDS` is 1 to 3600 (default 5, the integration
   stack sets 3600 and the tests run the worker in process); the batch of 20 is a constant. The lease also
   filters on the kinds the worker handles. The TTL age is measured by the database (`now() - updated_at`),
   so one clock decides it; the quiet-hours clock is injectable. A learner whose plan cannot be read leaves
@@ -2310,6 +2309,19 @@ named in the last column.
   `updated_at`, so the inbox order does not move. The message `TTL` is the kind's fixed TTL (3600 for
   `check`); a payload over 3,000 bytes has its body halved until it fits. Logs carry constant messages, the
   kind, the state, an HTTP status or an SQLSTATE, never an endpoint, id or learner text.
+  Details decided in PR 31 (`story`): the worker claims `check` and `story` rows. A `story` row goes through the
+  same `prepare` (TTL, pref, subscription, quiet hours, payload) and `send` steps as a `check`, but the send sits
+  inside the class-6 transaction. The skip rules that need no send run before the lock, so a skipped row never
+  takes it. "The same local day" is the learner's calendar day from local midnight to the next (23 or 25 hours on
+  a clock change; a null or unloadable zone is UTC), the same zone as the quiet hours. Inside the lock the worker
+  asks whether another `story` row of the learner has `pushed_at` in that day; if so the row is `skipped` and is
+  not sent later. A story's `pushed_at` is written from the worker's clock (a `check`'s stays the database's
+  `now()`), so the day rule and the injectable clock read one clock. A row whose lock is held has its lease moved
+  to now plus 5 s and nothing is written; if the lease move fails the original 5-minute lease is the wait. The
+  transaction holds one pool connection through the sends (5 s per subscription, in parallel), so the sends stay
+  bounded and a learner has at most one such transaction at a time. If the send succeeds but the commit fails,
+  the row stays `pending` and is sent again when its lease ends (at least once, like the email outbox). Clock
+  skew between tasks only moves a story across local midnight by that skew, accepted.
 - **One story a day, under a lock:** two tasks could otherwise each claim one of a learner's story
   rows and both send. So a `story` row is handled in one transaction that first takes
   `pg_try_advisory_xact_lock(6, hashtext(learner_id::text))` (class 6, the learner's story push, added

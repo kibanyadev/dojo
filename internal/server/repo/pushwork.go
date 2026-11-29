@@ -4,9 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+// StoryLockClass is the advisory lock class of a learner's story push (design 3.8 registry, class 6).
+const StoryLockClass = 6
 
 // PushLease is one pending inbox item claimed by the push worker (design 3.10). UpdatedAt is the row's
 // version: the result write is guarded by it, so a newer upsert that reset the row is never marked sent.
@@ -47,6 +53,9 @@ type PushResult struct {
 	State        string
 	Tries        int32
 	DelaySeconds float64
+	// PushedAt is the pushed_at a sent result writes; zero is the database's now(). Story rows set it from the
+	// worker's clock, the same clock their same-day check reads.
+	PushedAt time.Time
 }
 
 // leasePushesSQL is the lease of design 3.10 on inbox_items.push_next_at, the same statement as the
@@ -135,15 +144,90 @@ func (s *Store) DropPushSubscription(ctx context.Context, sub pgtype.UUID) error
 const finishPushSQL = `
 UPDATE inbox_items SET push_state = $3::text, push_tries = $4,
     push_next_at = CASE WHEN $3::text = 'pending' THEN now() + make_interval(secs => $5::float8) ELSE push_next_at END,
-    pushed_at = CASE WHEN $3::text = 'sent' THEN now() ELSE pushed_at END
+    pushed_at = CASE WHEN $3::text = 'sent' THEN COALESCE($6::timestamptz, now()) ELSE pushed_at END
 WHERE id = $1 AND push_state = 'pending' AND updated_at = $2`
 
 // FinishPush records the attempt. It reports whether the row was updated.
 func (s *Store) FinishPush(ctx context.Context, r PushResult) (bool, error) {
+	return finishPush(ctx, s.pool, r)
+}
+
+type pushExecer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func finishPush(ctx context.Context, db pushExecer, r PushResult) (bool, error) {
 	l := r.Lease
-	tag, err := s.pool.Exec(ctx, finishPushSQL, l.ID, l.UpdatedAt, r.State, r.Tries, r.DelaySeconds)
+	var at any
+	if !r.PushedAt.IsZero() {
+		at = r.PushedAt
+	}
+	tag, err := db.Exec(ctx, finishPushSQL, l.ID, l.UpdatedAt, r.State, r.Tries, r.DelaySeconds, at)
 	if err != nil {
 		return false, fmt.Errorf("finish push: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// DelayPush moves a claimed row's lease to now plus d, so the row comes due again soon. Guarded like
+// FinishPush: a row that was reset or decided meanwhile is left alone.
+func (s *Store) DelayPush(ctx context.Context, l PushLease, d time.Duration) error {
+	_, err := s.pool.Exec(ctx, `UPDATE inbox_items SET push_next_at = now() + make_interval(secs => $3::float8)
+WHERE id = $1 AND push_state = 'pending' AND updated_at = $2`, l.ID, l.UpdatedAt, d.Seconds())
+	if err != nil {
+		return fmt.Errorf("delay push: %w", err)
+	}
+	return nil
+}
+
+// StoryTx is what the worker may do inside a learner's story lock (design 3.10).
+type StoryTx interface {
+	// StoryPushedBetween reports whether another story row of the learner was pushed in [from, to).
+	StoryPushedBetween(ctx context.Context, learner, except pgtype.UUID, from, to time.Time) (bool, error)
+	// FinishPush writes the row's result in the lock's transaction.
+	FinishPush(ctx context.Context, r PushResult) (bool, error)
+}
+
+type storyTx struct{ tx pgx.Tx }
+
+func (t storyTx) StoryPushedBetween(ctx context.Context, learner, except pgtype.UUID, from, to time.Time) (bool, error) {
+	var found bool
+	err := t.tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inbox_items
+WHERE learner_id = $1 AND kind = 'story' AND id <> $2 AND pushed_at >= $3 AND pushed_at < $4)`,
+		learner, except, from, to).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("story pushed today: %w", err)
+	}
+	return found, nil
+}
+
+func (t storyTx) FinishPush(ctx context.Context, r PushResult) (bool, error) {
+	return finishPush(ctx, t.tx, r)
+}
+
+// WithStoryLock runs fn in one transaction that holds pg_try_advisory_xact_lock(6, hashtext(learner)). It
+// reports false, without running fn, when another task holds the lock. fn returns whether to commit; an
+// error or false rolls back. The transaction holds a connection for as long as fn runs, which includes the
+// network sends, so fn must stay bounded.
+func (s *Store) WithStoryLock(ctx context.Context, learner pgtype.UUID, fn func(context.Context, StoryTx) (bool, error)) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1, hashtext($2::uuid::text))`, StoryLockClass, learner).Scan(&locked); err != nil {
+		return false, fmt.Errorf("story lock: %w", err)
+	}
+	if !locked {
+		return false, nil
+	}
+	commit, err := fn(ctx, storyTx{tx})
+	if err != nil || !commit {
+		return true, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return true, fmt.Errorf("commit: %w", err)
+	}
+	return true, nil
 }
