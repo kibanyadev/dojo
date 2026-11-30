@@ -335,25 +335,51 @@ func (c *capReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// ExtractBundle checks a downloaded bundle and unpacks it into dst, which must not exist or be
-// empty. It verifies the size cap and the sha256 (lower-case hex) before it decompresses anything,
-// then reads the whole archive in memory under the entry and unpacked caps, refusing an absolute
-// path, "..", a backslash, a link or any entry that is not a file or directory, and only then
-// writes. It returns the ticket parsed from the bundle, with its Setup and Check.
-func ExtractBundle(data []byte, wantSHA, dst string) (*Ticket, error) {
+// Opened is a bundle that passed every check, held in memory.
+type Opened struct {
+	// Ticket is parsed from ticket.yaml, with Setup and Check filled.
+	Ticket  *Ticket
+	entries []entry
+}
+
+// File returns the content of the regular file name in the bundle (for example "setup.sh").
+// The slice is the bundle's own: callers must not modify it.
+func (o *Opened) File(name string) ([]byte, bool) {
+	for _, e := range o.entries {
+		if e.name == name && !e.dir {
+			return e.data, true
+		}
+	}
+	return nil, false
+}
+
+// ReadBundle runs every check ExtractBundle runs and writes nothing: the size cap and the sha256
+// (lower-case hex) before it decompresses, then the entry and unpacked caps, names, types, case
+// collisions and the required files. The API uses it to take setup.sh from a bundle in memory.
+func ReadBundle(data []byte, wantSHA string) (*Opened, error) {
 	entries, err := readBundle(data, wantSHA)
 	if err != nil {
 		return nil, err
 	}
-	var t *Ticket
-	t, err = ticketFromEntries(entries)
+	t, err := ticketFromEntries(entries)
 	if err != nil {
 		return nil, err
 	}
-	if err := writeEntries(entries, dst); err != nil {
+	return &Opened{Ticket: t, entries: entries}, nil
+}
+
+// ExtractBundle is ReadBundle followed by writing the files into dst, which must not exist or be
+// empty. Nothing is written unless every check passed. It returns the ticket parsed from the
+// bundle, with its Setup and Check.
+func ExtractBundle(data []byte, wantSHA, dst string) (*Ticket, error) {
+	o, err := ReadBundle(data, wantSHA)
+	if err != nil {
 		return nil, err
 	}
-	return t, nil
+	if err := writeEntries(o.entries, dst); err != nil {
+		return nil, err
+	}
+	return o.Ticket, nil
 }
 
 func readBundle(data []byte, wantSHA string) ([]entry, error) {
