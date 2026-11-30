@@ -19,7 +19,7 @@ import {
   type PrefChanges,
   type PushSubscriptionRow,
 } from '../lib/notifications';
-import { unsubscribeThisBrowser, type PushResult } from '../lib/push';
+import { clearThisBrowser, thisBrowserRowId, unsubscribeThisBrowser, type PushResult } from '../lib/push';
 
 export const SAVE_DEBOUNCE_MS = 800;
 /** The shared write budget is 10 a minute: after a 429, wait this long before sending the batch again. */
@@ -153,32 +153,52 @@ function Switch({ label, hint, checked, onChange }: { label: string; hint: strin
   );
 }
 
-function DeviceActions({ subscriptions, onTurnedOff, onFailure }: { subscriptions: PushSubscriptionRow[]; onTurnedOff: () => void; onFailure: (r: NotifFailure) => void }) {
+function DeviceActions({
+  subscriptions,
+  thisId,
+  onTurnedOff,
+  onFailure,
+}: {
+  subscriptions: PushSubscriptionRow[];
+  thisId: string | null;
+  onTurnedOff: () => void;
+  onFailure: (r: NotifFailure) => void;
+}) {
   const [busy, setBusy] = useState<string | null>(null);
   async function turnOff(id: string) {
     setBusy(id);
+    // The subscription may have rotated since render: ask again now. An id the list does not hold counts as unknown.
+    const known = await thisBrowserRowId();
+    const current = known && subscriptions.some((s) => s.id === known) ? known : null;
     const result = await deleteSubscription(id);
-    // The list cannot say which row is this browser. Once the last row is gone the browser's subscription has
-    // nothing to receive for, so drop it; while other rows remain, leave it alone (it may belong to one of them).
-    if (result.ok && subscriptions.length === 1) await unsubscribeThisBrowser();
+    // With this browser's row known, only that row drops the browser subscription. With it unknown, the list
+    // cannot say which row is this browser: once the last row is gone drop it, otherwise leave it alone.
+    const dropsBrowser = current ? id === current : subscriptions.length === 1;
+    if (result.ok && dropsBrowser) await unsubscribeThisBrowser();
+    if (result.ok && result.gone && id === known) clearThisBrowser();
     setBusy(null);
     if (result.ok) onTurnedOff();
     else onFailure(result.reason);
   }
   return (
-    <div className="flex flex-wrap gap-x-2">
-      {subscriptions.map((s) => (
-        <button
-          key={s.id}
-          type="button"
-          disabled={busy === s.id}
-          aria-label={subscriptions.length > 1 ? `Turn off on this phone: ${s.device_label}` : undefined}
-          onClick={() => void turnOff(s.id)}
-          className={textButton}
-        >
-          Turn off on this phone
-        </button>
-      ))}
+    <div className="flex flex-wrap items-center gap-x-2">
+      {subscriptions.map((s) => {
+        const mine = s.id === thisId;
+        return (
+          <span key={s.id} className="inline-flex items-center gap-1">
+            {mine && <span className="rounded-full border border-line px-2 py-0.5 text-xs font-bold text-fg2">This browser</span>}
+            <button
+              type="button"
+              disabled={busy === s.id}
+              aria-label={mine ? `Turn off on this phone: ${s.device_label} (this browser)` : subscriptions.length > 1 ? `Turn off on this phone: ${s.device_label}` : undefined}
+              onClick={() => void turnOff(s.id)}
+              className={textButton}
+            >
+              Turn off on this phone
+            </button>
+          </span>
+        );
+      })}
     </div>
   );
 }
@@ -197,6 +217,20 @@ export function Notifications({ me, onEnablePush }: { me: Me; onEnablePush?: () 
   const [permission, setPermission] = useState(pushPermission);
   const [enabling, setEnabling] = useState(false);
   const [enableFailed, setEnableFailed] = useState(false);
+  const [thisId, setThisId] = useState<string | null>(null);
+
+  // The stored row id for this browser. It only counts while the current list holds it; storage is never
+  // cleared for being absent (the list can be a stale cache, or another learner's on a shared device).
+  useEffect(() => {
+    if (!subs.isSuccess) return;
+    let live = true;
+    void thisBrowserRowId().then((id) => {
+      if (live) setThisId(id);
+    });
+    return () => {
+      live = false;
+    };
+  }, [subs.isSuccess, subs.data]);
 
   async function enable() {
     if (!onEnablePush) return;
@@ -291,6 +325,7 @@ export function Notifications({ me, onEnablePush }: { me: Me; onEnablePush?: () 
           {subscribed.length > 0 && (
             <DeviceActions
               subscriptions={subscribed}
+              thisId={thisId}
               onFailure={(r) => (r === 'signed_out' ? signOut() : setDeviceError(r))}
               onTurnedOff={() => {
                 setDeviceError(null);

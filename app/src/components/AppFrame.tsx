@@ -9,6 +9,7 @@ import { apiFetch } from '../lib/api';
 import { useOffline } from '../lib/offline';
 import { clearDataCache } from '../lib/pwa';
 import { resubscribeIfStale } from '../lib/push';
+import { SUBSCRIPTIONS_KEY } from '../lib/notifications';
 import { InstallSheet } from './InstallSheet';
 import { NotifyAsk } from './NotifyAsk';
 import type { Me } from '../lib/me';
@@ -43,7 +44,11 @@ export function AppFrame({ me, children }: { me: Me; children: ReactNode }) {
   // The bell and the Inbox tab badge stay live on every signed-in page.
   useLiveData();
   // A key rotation drops every push subscription; a granted browser quietly subscribes again.
-  useEffect(() => void resubscribeIfStale(), []);
+  useEffect(() => {
+    void resubscribeIfStale().then((changed) => {
+      if (changed) void queryClient.invalidateQueries({ queryKey: SUBSCRIPTIONS_KEY });
+    });
+  }, [queryClient]);
 
   async function onSignOut() {
     setBusy(true);
