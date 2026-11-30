@@ -300,6 +300,19 @@ services:
       retries: 15
     restart: unless-stopped
 
+  # The hosted lab image (design 3.11). Builds dojo-lab:local, runs nothing and has no network. A service
+  # that exits makes `up --wait` fail, so it sits behind a profile until the runner (PR 5) depends on it
+  # with service_completed_successfully, which starts it with the stack. Build it alone with
+  # `docker compose build lab-image`.
+  lab-image:
+    profiles: ["lab"]
+    image: dojo-lab:local
+    build:
+      context: images/lab
+    entrypoint: ["/bin/true"]
+    network_mode: none
+    restart: "no"
+
   edge:
     build:
       context: .
