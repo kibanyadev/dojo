@@ -1,0 +1,111 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func TestLoadConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		want    config
+		wantErr string
+	}{
+		{"local defaults", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo"},
+			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:8444"}, ""},
+		{"health port override", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "9000"},
+			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:9000"}, ""},
+		{"container outside local", map[string]string{"DOJO_ENV": "pro", "DOJO_SCOPE": "dojo"}, config{}, "DOJO_ENV=local"},
+		{"local in capitals", map[string]string{"DOJO_ENV": "LOCAL", "DOJO_SCOPE": "dojo"}, config{}, "DOJO_ENV=local"},
+		{"env unset", map[string]string{"DOJO_SCOPE": "dojo"}, config{}, "DOJO_ENV=local"},
+		{"unknown backend", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_BACKEND": "ec2"}, config{}, "unknown backend"},
+		{"scope missing", map[string]string{"DOJO_ENV": "local"}, config{}, "DOJO_SCOPE"},
+		{"bad port", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "x"}, config{}, "DOJO_RUNNER_HEALTH_PORT"},
+		{"port out of range", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "70000"}, config{}, "DOJO_RUNNER_HEALTH_PORT"},
+		{"signed port", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "+8444"}, config{}, "DOJO_RUNNER_HEALTH_PORT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := loadConfig(env(tt.env))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("got %+v, %v; want %+v", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestHealth(t *testing.T) {
+	h := newHandler(config{Backend: "container", Scope: "dojo-it"})
+	tests := []struct {
+		method, path string
+		code         int
+	}{
+		{"GET", "/v1/health", http.StatusOK},
+		{"POST", "/v1/health", http.StatusMethodNotAllowed},
+		{"GET", "/v1/other", http.StatusNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method+tt.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
+			if rec.Code != tt.code {
+				t.Fatalf("code = %d, want %d", rec.Code, tt.code)
+			}
+			if tt.code != http.StatusOK {
+				return
+			}
+			var got map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 2 || got["backend"] != "container" || got["scope"] != "dojo-it" {
+				t.Fatalf("body = %v", got)
+			}
+			if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+				t.Fatalf("content type %q", ct)
+			}
+		})
+	}
+}
+
+func TestHealthcheck(t *testing.T) {
+	ok := httptest.NewServer(newHandler(config{Backend: "container", Scope: "s"}))
+	defer ok.Close()
+	bad := httptest.NewServer(http.NotFoundHandler())
+	defer bad.Close()
+	tests := []struct {
+		name, addr string
+		wantErr    bool
+	}{
+		{"healthy", strings.TrimPrefix(ok.URL, "http://"), false},
+		{"wrong status", strings.TrimPrefix(bad.URL, "http://"), true},
+		{"nothing listening", "127.0.0.1:1", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := healthcheck(tt.addr); (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+}
+
+func TestRunArgs(t *testing.T) {
+	for _, args := range [][]string{{}, {"bogus"}, {"serve", "extra"}} {
+		if err := run(args, env(nil)); err == nil || !strings.Contains(err.Error(), "usage") {
+			t.Fatalf("%v: err = %v", args, err)
+		}
+	}
+}

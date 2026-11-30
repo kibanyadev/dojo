@@ -59,6 +59,14 @@ RUN go mod download
 COPY cmd/fake-push ./cmd/fake-push
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/fake-push ./cmd/fake-push
 
+FROM ${GO_IMAGE} AS build-runner
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/dojo-runner ./cmd/dojo-runner
+COPY internal/runner ./internal/runner
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/dojo-runner ./cmd/dojo-runner
+
 FROM ${GO_IMAGE} AS build-goose
 # Pinned migration tool, built here so it never enters go.mod. Keep in step with the Makefile.
 ARG GOOSE_VERSION=v3.30.1
@@ -103,6 +111,14 @@ COPY --from=build-fake-push /out/fake-push /fake-push
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/fake-push"]
+
+# The machine runner (3.11). Compose runs it as 0:0 for the Docker socket, locally only; the image itself is unprivileged.
+FROM scratch AS dojo-runner
+COPY --from=build-runner /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build-runner /out/dojo-runner /dojo-runner
+USER 65532:65532
+ENTRYPOINT ["/dojo-runner"]
+CMD ["serve"]
 
 FROM scratch AS migrate
 COPY --from=build-goose /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
