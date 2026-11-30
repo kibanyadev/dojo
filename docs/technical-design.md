@@ -2595,7 +2595,7 @@ terminal next to it.
 
 | Piece | Where | What it does |
 |---|---|---|
-| Runner binary | `cmd/dojo-runner` | `dojo-runner serve` (the mTLS API, the reaper), `dojo-runner certs -dir D` (the one-off local CA job), `dojo-runner healthcheck`. |
+| Runner binary | `cmd/dojo-runner` | `dojo-runner serve` (the mTLS API, the reaper), `dojo-runner certs -dir D` (the one-off local CA job), `dojo-runner healthcheck`. Config: `DOJO_ENV`, `DOJO_RUNNER_BACKEND` (default `container`), `DOJO_SCOPE` (the `dojo.scope` value, the compose project), `DOJO_RUNNER_PORT` (default 8443). `GET /v1/health` is also served in plain HTTP on a loopback-only listener (`127.0.0.1`, `DOJO_RUNNER_HEALTH_PORT`, default 8444) that carries no other route; `healthcheck` calls it, so the compose healthcheck needs no client certificate and nothing outside the runner's own network namespace can reach it. |
 | Backend interface | `internal/runner/backend` | The interface below and its types; no Docker or AWS import. |
 | Container backend | `internal/runner/container` | The Engine API client and the `Backend` implementation for compose. Refuses to start unless `DOJO_ENV=local`. |
 | Control SSH | `internal/runner/control` | SSH exec with the runner's key and the pinned host key, used by every backend's `Exec`. |
