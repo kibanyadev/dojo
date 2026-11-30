@@ -2739,9 +2739,17 @@ back from a machine is trusted: it is data returned to the API, never parsed as 
   runner's Ed25519 control key and the 32-byte host-key seed. Two volumes keep the halves apart:
   `runner-tls-api` gets `ca.pem`, `api.pem`, `api-key.pem` (mounted read-only into the API);
   `runner-secrets` gets `ca.pem`, `runner.pem`, `runner-key.pem`, `control_ed25519`, `host-seed`
-  (mounted read-only into the runner). It does nothing when every file exists and no certificate
-  expires within 7 days; otherwise it regenerates all of it and prints "Runner certificates renewed:
-  run docker compose restart api runner".
+  (mounted read-only into the runner). `-dir` holds the two volumes as subdirectories: PR 5 mounts
+  `runner-tls-api` at `/out/api` and `runner-secrets` at `/out/runner`. It does nothing when every
+  file exists and no certificate (the CA included) expires within 7 days. Otherwise it renews the
+  whole certificate set (new CA, both certificates) and prints "Runner certificates renewed: run
+  docker compose restart api runner". Certificates are backdated 5 minutes for clock skew; the
+  server certificate carries the single SAN `runner` (the API dials that name). `control_ed25519`
+  (PKCS8 PEM) and `host-seed` are generated once and survive every renewal, because they pin running
+  machines (R12); only a missing or unparsable one is regenerated, and then the job prints a warning
+  that running machines must be recreated (no warning on a first run that died before the secrets).
+  Every run also sweeps leftover temp files and puts modes and owners back; the job writes the
+  secrets before the certificates.
 - **Ownership.** The job runs as `user: "0:0"` (it must write fresh root-owned volumes). The API
   image is `scratch` with `USER 65532:65532`, so `runner-tls-api` is owned `65532:65532`: the
   directory 0500, `api-key.pem` 0400, `ca.pem` and `api.pem` 0444. The runner runs as root locally

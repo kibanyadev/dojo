@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const usage = "usage: dojo-runner serve|healthcheck"
+const usage = "usage: dojo-runner serve|healthcheck|certs"
 
 type config struct {
 	Env     string
@@ -34,6 +34,9 @@ func main() {
 }
 
 func run(args []string, getenv func(string) string) error {
+	if len(args) > 0 && args[0] == "certs" {
+		return certs(args[1:], os.Stdout, os.Chown)
+	}
 	if len(args) != 1 {
 		return errors.New(usage)
 	}
