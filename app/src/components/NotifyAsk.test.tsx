@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NOTIFY_ASKED_KEY, resetVisit, VISITED_KEY } from '../lib/notifyAsk';
 import { resetPushSync } from '../lib/push';
 import { useLiveData } from '../lib/stream';
+import { SUBSCRIPTIONS_KEY } from '../lib/notifications';
 import { NotifyAsk } from './NotifyAsk';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -37,6 +38,7 @@ let root: Root;
 let permission: NotificationPermission;
 let requestPermission: ReturnType<typeof vi.fn>;
 let subscribed: number;
+let client: QueryClient;
 
 const progress = (count: number | null, item = 'support-l1/perms-03') => ({
   item_id: item,
@@ -52,7 +54,7 @@ const card = () => container.querySelector('section');
 const button = (name: string) => [...container.querySelectorAll('button')].find((b) => b.textContent === name);
 
 async function mount() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await act(async () => root.render(<QueryClientProvider client={client}><Page /></QueryClientProvider>));
 }
 
@@ -190,6 +192,30 @@ describe('NotifyAsk', () => {
     expect(localStorage.getItem(NOTIFY_ASKED_KEY)).toBe('1');
     await emitProgress(3);
     expect(card()).toBeNull();
+  });
+
+  it('refreshes the push subscriptions list after Notify me subscribes, and not after a refusal', async () => {
+    await mount();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    await emitProgress(1);
+    await emitProgress(2);
+    await act(async () => button('Notify me')!.click());
+    await settle();
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([SUBSCRIPTIONS_KEY]);
+  });
+
+  it('does not refresh the list when permission is refused', async () => {
+    requestPermission.mockImplementation(async () => {
+      permission = 'denied';
+      return 'denied' as NotificationPermission;
+    });
+    await mount();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    await emitProgress(1);
+    await emitProgress(2);
+    await act(async () => button('Notify me')!.click());
+    await settle();
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it('No thanks closes it for good', async () => {

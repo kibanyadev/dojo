@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { enablePush } from '../lib/push';
+import { SUBSCRIPTIONS_KEY } from '../lib/notifications';
 import { currentAskInputs, isFirstVisit, makeRiseDetector, markNotifyAsked, shouldAskNotify } from '../lib/notifyAsk';
 import { ticketKey, type Ticket } from '../lib/read';
 import { onProgressEvent } from '../lib/stream';
@@ -46,6 +47,7 @@ export function NotifyAsk() {
     const result = await enablePush();
     setBusy(false);
     if (result === 'subscribed') {
+      void client.invalidateQueries({ queryKey: SUBSCRIPTIONS_KEY });
       close();
       return;
     }

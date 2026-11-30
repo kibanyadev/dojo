@@ -121,14 +121,14 @@ export async function fetchSubscriptions(): Promise<PushSubscriptionRow[]> {
 }
 
 /** DELETE /v1/push/subscriptions/{id}; 404 means it is already gone. */
-export async function deleteSubscription(id: string): Promise<{ ok: true } | { ok: false; reason: NotifFailure }> {
+export async function deleteSubscription(id: string): Promise<{ ok: true; gone: boolean } | { ok: false; reason: NotifFailure }> {
   let res: Response;
   try {
     res = await apiFetch(`/v1/push/subscriptions/${encodeURIComponent(id)}`, { method: 'DELETE' });
   } catch {
     return { ok: false, reason: 'failed' };
   }
-  if (res.status === 204 || res.status === 404) return { ok: true };
+  if (res.status === 204 || res.status === 404) return { ok: true, gone: res.status === 404 };
   return { ok: false, reason: await failure(res) };
 }
 
