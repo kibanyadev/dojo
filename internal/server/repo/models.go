@@ -97,17 +97,18 @@ type CatalogState struct {
 }
 
 type CliToken struct {
-	ID         pgtype.UUID
-	OrgID      pgtype.UUID
-	LearnerID  pgtype.UUID
-	TokenHash  []byte
-	CreatedAt  pgtype.Timestamptz
-	UpdatedAt  pgtype.Timestamptz
-	LastUsedAt pgtype.Timestamptz
-	RevokedAt  pgtype.Timestamptz
-	DeviceName string
-	Os         string
-	CliVersion string
+	ID           pgtype.UUID
+	OrgID        pgtype.UUID
+	LearnerID    pgtype.UUID
+	TokenHash    []byte
+	CreatedAt    pgtype.Timestamptz
+	UpdatedAt    pgtype.Timestamptz
+	LastUsedAt   pgtype.Timestamptz
+	RevokedAt    pgtype.Timestamptz
+	DeviceName   string
+	Os           string
+	CliVersion   string
+	SshPublicKey pgtype.Text
 }
 
 type DoctorResult struct {

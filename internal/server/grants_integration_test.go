@@ -125,11 +125,18 @@ var grantCases = []struct {
 	{"dojo_api", "UPDATE cli_tokens SET cli_version = 'x' WHERE false", false},
 	{"dojo_api", "UPDATE cli_tokens SET created_at = now() WHERE false", false},
 	{"dojo_api", "DELETE FROM cli_tokens WHERE false", false},
+	// 00033: the learner's key is read with the table and updated on its own row, never inserted.
+	{"dojo_api", "SELECT ssh_public_key FROM cli_tokens", true},
+	{"dojo_api", "UPDATE cli_tokens SET ssh_public_key = 'ssh-ed25519 AAAA', updated_at = now() WHERE false", true},
+	{"dojo_api", "UPDATE cli_tokens SET ssh_public_key = NULL WHERE false", true},
+	{"dojo_api", "INSERT INTO cli_tokens (org_id, learner_id, token_hash, device_name, os, cli_version, ssh_public_key) SELECT org_id, id, '\\x00'::bytea, 'd', 'linux', '1', 'k' FROM learners WHERE false", false},
 	{"dojo_admin", "SELECT count(*) FROM cli_tokens", false},
 	{"dojo_admin", "SELECT token_hash FROM cli_tokens", false},
 	{"dojo_admin", "UPDATE cli_tokens SET revoked_at = now() WHERE false", false},
 	{"dojo_admin", "INSERT INTO cli_tokens (org_id, learner_id, token_hash, device_name, os, cli_version) SELECT org_id, id, '\\x00'::bytea, 'd', 'linux', '1' FROM learners WHERE false", false},
 	{"dojo_admin", "DELETE FROM cli_tokens WHERE false", false},
+	{"dojo_admin", "SELECT ssh_public_key FROM cli_tokens", false},
+	{"dojo_admin", "UPDATE cli_tokens SET ssh_public_key = NULL WHERE false", false},
 
 	// telemetry_events: the API only inserts (no SELECT, UPDATE or DELETE; rows go by cascade or
 	// prune_telemetry() as owner); the operator service has no access. `at` and `id` keep defaults.
