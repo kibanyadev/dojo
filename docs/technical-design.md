@@ -2823,6 +2823,17 @@ wait for a teardown); `(queued_at)` where `state = 'queued'`; `(lease_until)` wh
 `ended_at IS NOT NULL`. `prune_machines()` deletes rows ended more than 30 days ago (fixed, one
 `DELETE`, `EXECUTE` revoked from everyone), called from `db/jobs/nightly.sql`.
 
+Migration 00032 also writes the rules above as CHECKs: `end_reason` is set exactly when `state` is
+`stopping`, `destroyed` or `failed`; `ended_at` exactly when it is `destroyed` or `failed`; `failed`
+only with `setup`, `start_failed`, `queue_timeout` or `lost`, and `destroyed` with any other reason;
+`absorbed` only on a row with no learner; `item_id` is 3 to 64 characters; `private_ip` is one IPv4
+address (`inet`, no mask). `instance_id` is text, unique where not null. Both unique indexes are
+checked per statement, so an absorption updates the pool row (ids to null, `absorbed`) before it sets
+the same ids on the learner's row.
+`instance_id` and `private_ip` are not in the INSERT grant, so a start admitted at once onto a warm
+machine inserts its row first and takes the ids by UPDATE (R19). A queued row holds no instance and may
+end directly (`destroyed` with `canceled`, `failed` with `queue_timeout`).
+
 **Flags (seeded by 00032).** Values are JSON; the API reads them inside the admission transaction
 (fresh), except `hosted_labs_open`, cached 30 s like `ai_reviews_enabled`. A missing or malformed
 value reads as closed or 0, so a bad flag stops starts and never lifts a ceiling.

@@ -5,6 +5,7 @@ package storage_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -250,4 +251,58 @@ func TestStatMissing(t *testing.T) {
 	if _, err := s.Stat(context.Background(), "it/never-written"); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("got %v, want ErrNotFound", err)
 	}
+}
+
+func TestGet(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := t.Context()
+	rnd := make([]byte, 8)
+	if _, err := rand.Read(rnd); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("0123456789" + hex.EncodeToString(rnd))
+	key := "get/" + digest(body) + ".bin"
+	if err := s.Put(ctx, key, bytes.NewReader(body), int64(len(body)), digest(body)); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("whole object", func(t *testing.T) {
+		for _, max := range []int64{int64(len(body)), int64(len(body)) + 1, 1 << 20} {
+			got, err := s.Get(ctx, key, max)
+			if err != nil || !bytes.Equal(got, body) {
+				t.Errorf("max %d: %q, %v", max, got, err)
+			}
+		}
+	})
+	t.Run("over the cap", func(t *testing.T) {
+		for _, max := range []int64{0, int64(len(body)) - 1} {
+			if got, err := s.Get(ctx, key, max); !errors.Is(err, storage.ErrTooLarge) || got != nil {
+				t.Errorf("max %d: %q, %v", max, got, err)
+			}
+		}
+	})
+	t.Run("missing", func(t *testing.T) {
+		if _, err := s.Get(ctx, "get/missing", 10); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("bad key and cap", func(t *testing.T) {
+		// A staged, unverified upload exists in the bucket: Get must refuse the key, not fetch it.
+		stg := storage.StagingPrefix + "00112233445566778899aabbccddeeff"
+		for key, want := range map[string]string{stg: "reserved", "a/../b": "segment", `a\b`: "backslash"} {
+			b, err := s.Get(ctx, key, 10)
+			if err == nil || errors.Is(err, storage.ErrNotFound) || b != nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("key %q: %q, %v, want an error naming %q", key, b, err, want)
+			}
+		}
+		if _, err := s.Get(ctx, key, -1); err == nil || errors.Is(err, storage.ErrTooLarge) || !strings.Contains(err.Error(), "negative") {
+			t.Errorf("negative cap: %v", err)
+		}
+	})
+	t.Run("canceled", func(t *testing.T) {
+		c, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := s.Get(c, key, 10); err == nil {
+			t.Error("canceled context accepted")
+		}
+	})
 }

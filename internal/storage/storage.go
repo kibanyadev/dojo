@@ -25,6 +25,8 @@ var (
 	ErrIntegrity = errors.New("storage: content does not match the declared size or sha256")
 	// ErrExists means the key is taken; objects are immutable, so Put never overwrites.
 	ErrExists = errors.New("storage: object already exists")
+	// ErrTooLarge means the object is bigger than the caller's cap; nothing past the cap is read.
+	ErrTooLarge = errors.New("storage: object is larger than the cap")
 )
 
 // StagingPrefix holds uploads not yet verified. Callers cannot use it in a key.
@@ -49,6 +51,8 @@ type Store interface {
 	PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error)
 	// Stat reports the object, or ErrNotFound.
 	Stat(ctx context.Context, key string) (Object, error)
+	// Get returns the whole object, or ErrNotFound, or ErrTooLarge when it holds more than maxBytes.
+	Get(ctx context.Context, key string, maxBytes int64) ([]byte, error)
 }
 
 // S3 implements Store on any S3-compatible service through minio-go.
@@ -204,6 +208,45 @@ func (s *S3) Stat(ctx context.Context, key string) (Object, error) {
 		}
 	}
 	return o, nil
+}
+
+// Get reads the object into memory, never more than maxBytes: a larger one is refused from its
+// reported size before the body is opened, and the read itself stops one byte past the cap.
+func (s *S3) Get(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
+	if err := validKey(key); err != nil {
+		return nil, err
+	}
+	if maxBytes < 0 {
+		return nil, errors.New("storage: maxBytes must not be negative")
+	}
+	obj, err := s.data.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("storage: get %q: %w", key, err)
+	}
+	defer func() { _ = obj.Close() }()
+	// GetObject is lazy: the first Stat or Read is where a missing key shows.
+	info, err := obj.Stat()
+	if err != nil {
+		return nil, getErr(key, err)
+	}
+	if info.Size > maxBytes {
+		return nil, ErrTooLarge
+	}
+	b, err := io.ReadAll(io.LimitReader(obj, maxBytes+1))
+	if err != nil {
+		return nil, getErr(key, err)
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, ErrTooLarge
+	}
+	return b, nil
+}
+
+func getErr(key string, err error) error {
+	if minio.ToErrorResponse(err).Code == minio.NoSuchKey {
+		return ErrNotFound
+	}
+	return fmt.Errorf("storage: get %q: %w", key, err)
 }
 
 // hashReader counts and hashes what passes through.
