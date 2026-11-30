@@ -2,13 +2,14 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { SUBSCRIPTIONS_KEY } from '../lib/notifications';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '../routes';
-import { enablePush, unsubscribeThisBrowser } from '../lib/push';
+import { enablePush, thisBrowserRowId, unsubscribeThisBrowser } from '../lib/push';
 import { RATE_RETRY_MS, SAVE_DEBOUNCE_MS } from './Notifications';
 
-vi.mock('../lib/push', async (orig) => ({ ...(await orig<typeof import('../lib/push')>()), enablePush: vi.fn(), unsubscribeThisBrowser: vi.fn(async () => {}) }));
+vi.mock('../lib/push', async (orig) => ({ ...(await orig<typeof import('../lib/push')>()), enablePush: vi.fn(), unsubscribeThisBrowser: vi.fn(async () => {}), thisBrowserRowId: vi.fn(async () => null) }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -35,6 +36,7 @@ let calls: Call[];
 let state: ReturnType<typeof prefs>;
 let subs: object[];
 let putStatus: number[];
+let gone: Set<string>;
 let router: ReturnType<typeof createMemoryRouter>;
 
 function stubApi() {
@@ -58,8 +60,9 @@ function stubApi() {
       }
       if (url === '/v1/push/subscriptions' && method === 'GET') return Response.json({ subscriptions: subs });
       if (url.startsWith('/v1/push/subscriptions/') && method === 'DELETE') {
-        subs = subs.filter((x) => (x as { id: string }).id !== url.split('/').pop());
-        return new Response(null, { status: 204 });
+        const id = url.split('/').pop()!;
+        subs = subs.filter((x) => (x as { id: string }).id !== id);
+        return new Response(null, { status: gone.has(id) ? 404 : 204 });
       }
       return Response.json({ error: 'x' }, { status: 500 });
     }),
@@ -70,11 +73,11 @@ async function settle() {
   for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 5)));
 }
 
-async function mount() {
+async function mount(client = new QueryClient()) {
   router = createMemoryRouter(routes, { initialEntries: ['/settings/notifications'] });
   await act(async () => {
     root.render(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={client}>
         <RouterProvider router={router} />
       </QueryClientProvider>,
     );
@@ -89,6 +92,7 @@ beforeEach(() => {
   state = prefs();
   subs = [phone];
   putStatus = [];
+  gone = new Set();
   vi.stubGlobal('Notification', { permission: 'granted' });
   stubApi();
 });
@@ -286,6 +290,122 @@ describe('S3 On this phone', () => {
     await settle();
     expect(calls.some((c) => c.method === 'DELETE' && c.url === '/v1/push/subscriptions/s2')).toBe(true);
     expect(unsubscribeThisBrowser).not.toHaveBeenCalled();
+  });
+
+  describe('this browser row', () => {
+    beforeEach(() => localStorage.clear());
+    const chrome = { ...phone, id: 's2', device_label: 'Chrome on Mac' };
+    const tag = () => [...container.querySelectorAll('span')].filter((e) => e.textContent === 'This browser');
+
+    it('tags only the row the stored id points at, as text', async () => {
+      vi.mocked(thisBrowserRowId).mockResolvedValueOnce('s2');
+      subs = [phone, chrome];
+      await mount();
+      expect(tag()).toHaveLength(1);
+      expect(tag()[0]!.nextElementSibling?.getAttribute('aria-label')).toBe('Turn off on this phone: Chrome on Mac (this browser)');
+    });
+
+    it('tags nothing when the id is unknown', async () => {
+      subs = [phone, chrome];
+      await mount();
+      expect(tag()).toHaveLength(0);
+    });
+
+    it('turning off this browser row unsubscribes the browser while other rows remain', async () => {
+      vi.mocked(unsubscribeThisBrowser).mockClear();
+      vi.mocked(thisBrowserRowId).mockResolvedValue('s2');
+      subs = [phone, chrome];
+      await mount();
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label$="(this browser)"]')!.click());
+      await settle();
+      expect(calls.some((c) => c.method === 'DELETE' && c.url === '/v1/push/subscriptions/s2')).toBe(true);
+      expect(unsubscribeThisBrowser).toHaveBeenCalledTimes(1);
+      vi.mocked(thisBrowserRowId).mockResolvedValue(null);
+    });
+
+    it('turning off another row leaves the browser subscription alone', async () => {
+      vi.mocked(unsubscribeThisBrowser).mockClear();
+      vi.mocked(thisBrowserRowId).mockResolvedValue('s2');
+      subs = [phone, chrome];
+      await mount();
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label$="Safari on iPhone"]')!.click());
+      await settle();
+      expect(calls.some((c) => c.method === 'DELETE' && c.url === '/v1/push/subscriptions/s1')).toBe(true);
+      expect(unsubscribeThisBrowser).not.toHaveBeenCalled();
+      vi.mocked(thisBrowserRowId).mockResolvedValue(null);
+    });
+
+    it('a stored id the list does not hold is unknown: untagged, last-row rule, storage kept', async () => {
+      vi.mocked(unsubscribeThisBrowser).mockClear();
+      localStorage.setItem('dojo.push.this-browser', JSON.stringify({ id: 'gone', endpoint: 'e' }));
+      vi.mocked(thisBrowserRowId).mockResolvedValue('gone');
+      await mount();
+      expect(tag()).toHaveLength(0);
+      await act(async () => button('Turn off on this phone').click());
+      await settle();
+      expect(unsubscribeThisBrowser).toHaveBeenCalledTimes(1);
+      expect(localStorage.getItem('dojo.push.this-browser')).not.toBeNull();
+      vi.mocked(thisBrowserRowId).mockResolvedValue(null);
+    });
+
+    it('a 404 on this browser row clears its stored id', async () => {
+      localStorage.setItem('dojo.push.this-browser', JSON.stringify({ id: 's2', endpoint: 'E' }));
+      vi.mocked(thisBrowserRowId).mockResolvedValue('s2');
+      gone.add('s2');
+      subs = [phone, chrome];
+      await mount();
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label$="(this browser)"]')!.click());
+      await settle();
+      expect(localStorage.getItem('dojo.push.this-browser')).toBeNull();
+      vi.mocked(thisBrowserRowId).mockResolvedValue(null);
+    });
+
+    it('a 404 on another row keeps this browser stored id', async () => {
+      localStorage.setItem('dojo.push.this-browser', JSON.stringify({ id: 's2', endpoint: 'E' }));
+      vi.mocked(thisBrowserRowId).mockResolvedValue('s2');
+      gone.add('s1');
+      subs = [phone, chrome];
+      await mount();
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label$="Safari on iPhone"]')!.click());
+      await settle();
+      expect(localStorage.getItem('dojo.push.this-browser')).not.toBeNull();
+      vi.mocked(thisBrowserRowId).mockResolvedValue(null);
+    });
+
+    it('asks again at click time: a subscription that rotated since render decides', async () => {
+      vi.mocked(unsubscribeThisBrowser).mockClear();
+      let now: string | null = 's1';
+      vi.mocked(thisBrowserRowId).mockImplementation(async () => now);
+      subs = [phone, chrome];
+      await mount();
+      expect(tag()).toHaveLength(1);
+      now = 's2';
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label$="(this browser)"]')!.click());
+      await settle();
+      expect(calls.some((c) => c.method === 'DELETE' && c.url === '/v1/push/subscriptions/s1')).toBe(true);
+      expect(unsubscribeThisBrowser).not.toHaveBeenCalled();
+      vi.mocked(thisBrowserRowId).mockResolvedValue(null);
+    });
+
+    it('keeps the stored id when a cached list lacks it, then tags the row once the refetch lists it (real lookup)', async () => {
+      const real = (await vi.importActual<typeof import('../lib/push')>('../lib/push')).thisBrowserRowId;
+      vi.mocked(thisBrowserRowId).mockImplementation(real);
+      vi.stubGlobal('PushManager', class {});
+      Object.defineProperty(navigator, 'serviceWorker', {
+        value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'E2' }) } }) },
+        configurable: true,
+      });
+      localStorage.setItem('dojo.push.this-browser', JSON.stringify({ id: 's2', endpoint: 'E2' }));
+      const client = new QueryClient();
+      client.setQueryData(SUBSCRIPTIONS_KEY, [phone]);
+      subs = [phone, chrome];
+      await mount(client);
+      expect(JSON.parse(localStorage.getItem('dojo.push.this-browser')!)).toEqual({ id: 's2', endpoint: 'E2' });
+      expect(tag()).toHaveLength(1);
+      expect(tag()[0]!.nextElementSibling?.getAttribute('aria-label')).toContain('Chrome on Mac');
+      Reflect.deleteProperty(navigator, 'serviceWorker');
+      vi.mocked(thisBrowserRowId).mockResolvedValue(null);
+    });
   });
 
   it('says so when the browser has no notifications at all', async () => {
