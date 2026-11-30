@@ -32,7 +32,7 @@ var KeyNames = []string{"id_ed25519", "id_ecdsa", "id_rsa"}
 // keyPrefixes are the OpenSSH public key types, including hardware security keys.
 var keyPrefixes = []string{"ssh-", "ecdsa-", "sk-"}
 
-// Dir returns the SSH directory, honouring DOJO_SSH_DIR (used by tests). OpenSSH on
+// Dir returns the SSH directory, honoring DOJO_SSH_DIR (used by tests). OpenSSH on
 // Windows reads %USERPROFILE%\.ssh, which is what os.UserHomeDir returns there.
 func Dir() (string, error) {
 	if d := os.Getenv("DOJO_SSH_DIR"); d != "" {

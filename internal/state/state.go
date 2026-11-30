@@ -47,7 +47,7 @@ func (s *State) SetLastCheck(out []byte) {
 	s.LastCheck = string(out)
 }
 
-// Dir returns the dojo home directory, honouring DOJO_HOME.
+// Dir returns the dojo home directory, honoring DOJO_HOME.
 func Dir() (string, error) {
 	if dir := os.Getenv("DOJO_HOME"); dir != "" {
 		return dir, nil

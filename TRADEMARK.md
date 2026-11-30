@@ -1,7 +1,7 @@
 # Trademark
 
 "Kiban", "Kiban Dojo", the Kiban logo and the Dojo mascot are trademarks of the Kiban Dojo
-project. The licences in this repository cover the code and the content; they do not grant any
+project. The licenses in this repository cover the code and the content; they do not grant any
 right to use these names or marks.
 
 You are welcome to fork and run this project. If you publish or host a modified version, give it

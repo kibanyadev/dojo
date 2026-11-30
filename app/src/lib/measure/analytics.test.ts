@@ -110,7 +110,7 @@ describe('props allowlist', () => {
 });
 
 describe('sink selection', () => {
-  it('honours VITE_ANALYTICS_SINK', () => {
+  it('honors VITE_ANALYTICS_SINK', () => {
     expect(resolveSink({ VITE_ANALYTICS_SINK: 'console', DEV: false })).toBe(consoleSink);
     expect(resolveSink({ VITE_ANALYTICS_SINK: 'noop', DEV: true })).toBe(noopSink);
   });

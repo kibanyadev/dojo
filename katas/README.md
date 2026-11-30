@@ -27,11 +27,11 @@ endings. Put this in the catalog repo's `.gitattributes`:
 * text=auto eol=lf
 ```
 
-`ticket.yaml`, `setup.sh` and `check.sh` are normalised to LF when the bundle is built. A file name
+`ticket.yaml`, `setup.sh` and `check.sh` are normalized to LF when the bundle is built. A file name
 under `files/` must be printable ASCII and must not differ from another only by letter case, and
 nothing under `files/` may start with `wrong` or `solution`: the build refuses them.
 
-Checks should test behaviour where they can (can this user create a file here?) rather than one
+Checks should test behavior where they can (can this user create a file here?) rather than one
 exact answer (is the mode 2770?), so any correct fix passes. The lab runs Ubuntu 26.04, whose Rust
 coreutils `test` ignores supplementary groups: run permission checks as another user through
 bash's builtin `test`.

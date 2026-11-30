@@ -30,7 +30,7 @@ type stack struct {
 	pollN    int
 	expires  int
 	interval int
-	// API behaviour.
+	// API behavior.
 	cliStatus  int
 	cliBody    string
 	retryAfter string
@@ -287,7 +287,7 @@ func TestLoginDeviceFlowEnds(t *testing.T) {
 	}{
 		"expired_token": {map[string]any{"error": "expired_token"}, "code expired"},
 		"token_expired": {map[string]any{"error": "token_expired"}, "code expired"},
-		"denied":        {map[string]any{"error": "access_denied"}, "cancelled on GitHub"},
+		"denied":        {map[string]any{"error": "access_denied"}, "canceled on GitHub"},
 		"other":         {map[string]any{"error": "device_flow_disabled"}, "device_flow_disabled"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -319,14 +319,14 @@ func TestLoginStopsAtTheDeadline(t *testing.T) {
 	}
 }
 
-func TestLoginCancelled(t *testing.T) {
+func TestLoginCanceled(t *testing.T) {
 	s := newStack(t)
 	s.polls = []map[string]any{pending()}
 	e, _ := loginEnv(t, s)
 	ctx, cancel := context.WithCancel(context.Background())
 	e.app.Sleep = func(context.Context, time.Duration) error { cancel(); return ctx.Err() }
 	err := e.app.Run(ctx, []string{"login"})
-	if err == nil || !strings.Contains(err.Error(), "cancelled") {
+	if err == nil || !strings.Contains(err.Error(), "canceled") {
 		t.Errorf("err = %v", err)
 	}
 }
