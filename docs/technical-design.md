@@ -124,8 +124,8 @@ Each row says why for this project. Nothing is here because another Kiban projec
 ### 1.3 Hosted machines
 
 The runner talks to a `Backend` interface (`Create`, `Assign`, `Exec`, `Stop`, `DetachDisk`,
-`CheckDisk`, `Destroy`), the same idea as the local `lab.Backend`. Implementations: `ec2` and a
-container backend for compose.
+`CheckDisk`, `Destroy`, plus `List` for the reconciler), the same idea as the local `lab.Backend`.
+Implementations: a container backend for compose (M5a, contracts in section 3.11) and `ec2` (M0b).
 
 - **Network:** each machine has a private IP, a security group with no egress and ingress only
   from the runner's group, no instance profile, IMDS disabled, and a hard lifetime cap (the
@@ -275,7 +275,7 @@ configuration and the adapter implementation chosen, never in the code that call
 | Web analytics | PostHog Cloud EU | A browser-side analytics adapter (PostHog runs in the browser) whose local sink logs each event to the browser console, so nothing leaves the machine. The SPA module `app/src/lib/measure/` (not `analytics/`: ad blockers block `/analytics/events` paths in dev, which blanks the app) has one interface (`page`, `track`, `identify`, `reset`, `setConsent`, `setAccountConsent`) over a sink picked by `VITE_ANALYTICS_SINK` (`console` or `noop`; unset means `console` in dev builds, `noop` in production builds). Nothing reaches a sink until consent is granted; `track` takes only events declared in `events.ts`, each with an allowlist of prop keys and value kinds (anything undeclared is dropped), page views send the route pattern (never the raw URL) and none for unmatched routes, and the learner is known only through `identify(id)`. The PostHog sink plugs in later behind the same interface | PostHog itself |
 | CLI telemetry | Our endpoint | The same endpoint and table | none |
 | Sign-in | GitHub OAuth App (web flow, device flow, check-token and revoke endpoints) | A small fake GitHub in the repo that implements those endpoints (a generic OIDC stand-in such as dex does not implement GitHub's device flow or token check). The API reads the GitHub base URL from config. Device flow is enabled per client (`FAKE_GITHUB_DEVICE_CLIENTS`, default the web client); tests approve a code with `POST /login/device` (`user_code`, `login`, `decision`) | GitHub's real consent screen, rate limits |
-| Hosted machines | EC2 in the machines account | The runner with a container backend: each machine is a systemd-capable container on an internal Docker network with no route out, started through the Docker socket (a development-only privilege, never in `pre` or `pro`). The warm pool, assignment, SSH gateway, browser-terminal WebSocket, pause and metering all run. The check flow is scoped to "exercises the same runner code path": a container rootfs is not a detachable volume, so the local machine keeps the state to be checked on a named Docker volume (not its rootfs), and the checker is a second container that mounts that volume read-only. systemd inside Docker Desktop is fragile; the M6b spike proves the local design (or the claim stays at this scope) | Real isolation (security groups, IMDS, no instance role), EBS detach and attach, kernel-mount attacks, real start times. The EC2 exam with escape attempts is the gate for this |
+| Hosted machines | EC2 in the machines account | The runner with a container backend: each machine is a systemd-capable container on an internal Docker network of its own, shared only with the runner and with no route out, started through the Docker socket (a development-only privilege, never in `pre` or `pro`). The warm pool, assignment, SSH gateway, browser-terminal WebSocket, pause and metering all run. The check flow is scoped to "exercises the same runner code path": a container rootfs is not a detachable volume, so the local machine keeps the state to be checked on a named Docker volume (not its rootfs), and the checker is a second container that mounts that volume read-only. systemd inside Docker Desktop is fragile: the M5a spike (section 3.11, R18) proved a machine boots to `running` with `writable-cgroups` and no `SYS_ADMIN`; the M6b spike proves the checker's read (or the claim stays at this scope) | Real isolation (security groups, IMDS, no instance role), EBS detach and attach, kernel-mount attacks, real start times. The EC2 exam with escape attempts is the gate for this |
 | API-to-runner mTLS | Private CA certificates, client cert on the API, server cert on the runner | The same mTLS code path: a one-off compose service generates a throwaway CA and the two certificates into a shared volume at start; the API and runner load them like in `pre` | Real certificate issuance and rotation |
 | Machine image | Packer AMI | A Dockerfile per image | Packer |
 | Push | Browser vendors' endpoints | A local push endpoint stub | Real delivery |
@@ -341,7 +341,7 @@ are SPA routes served under `/app`: L3 is `/app/t/support-l1/perms-03`, and `doj
 | N1 Inbox | bell dropdown, `/inbox` on phone | Open the item | Empty: "Nothing new". Mark all read. |
 | K1 Command palette | `Cmd+K`, everywhere in the app on desktop | Run the highlighted action | Continue ticket, next hint, copy `dojo check`, search tickets and lessons. No docs search in v1. |
 | L6 Exam rules and preflight | `/exam/:role` | Start the exam | Rules; preflight checklist (CLI version, SSH reachable, no other lab, three free hours); disabled reason shown for each unmet rule (section 2.7). Leave says what happens to the clock and the work. |
-| H1 Preparing your machine | `/exam/:role/machine`, also shown for hosted labs | none (waits) | Four steps with real progress from the runner, CLI mirror. Error: no capacity or start failed, retry; the clock has not started. |
+| H1 Preparing your machine | `/exam/:role/machine`; `/lab` for a hosted lab (section 3.11) | none (waits); Cancel while queued, Stop when ready | Four steps with real progress from the runner, CLI mirror. Queued with the position. Error: no capacity or start failed, retry; the clock has not started. Lab states in section 3.11. |
 | R3/H2 The work day | `/exam/:role/day` | Submit the exam (after a confirm step) | Queue of four parts, answer boxes that autosave ("Saved 10:42"), browser terminal or `dojo exam`. Clock states: extra time applied, paused, warnings, clock hidden (section 2.7). Phone: "open this on a computer", the clock has not started. |
 | L6 Defend | `/exam/:role/defend` | Send answers | Three questions, 30 minutes, draft saved, skip allowed. Feedback only, never scored. |
 | L6 Submitted, checking a pass | `/exam/:role/result` | none (waits) | Canvas v109 L6 Submitted. While scoring and defend run it says "Submitted. Checking your work."; once defend closes, a Not yet goes straight to L6 Not yet, and a pass waiting for review shows "Submitted. Checking your pass." (telling the learner it scored as a pass before E2 is deliberate: the wait already says so). Shows the submitted time and the one-appeal rule. `dojo status` shows the same. |
@@ -413,7 +413,7 @@ only for the role exam and for laptops that cannot run labs.
 | `dojo doctor` | Checks the computer can run labs and, for O4, the SSH key, signing, practice repo and ruleset; a fix to copy per problem; reports results to the API as one `doctor.run` event (section 3.9). | Offline works, results queue. Outdated CLI is reported. |
 | `dojo login` | GitHub device flow (section 3.1), stores the CLI token in the OS keychain or `DOJO_HOME` (file `token`, 0600; the keychain is a later card). `--force` logs in again. Address, GitHub host and client id come from flags or `DOJO_API_URL`, `DOJO_GITHUB_URL`, `DOJO_GITHUB_CLIENT_ID`; the API address and client id have no built-in default until the domain exists. | Code expired (`expired_token` or `token_expired`): retry. Denied on GitHub: retry. No account yet: sign up on the website first. Already logged in: says who. |
 | `dojo logout` | `DELETE /v1/auth/cli`, then deletes the token file (also on `401`, the token was already dead). | API unreachable: the file stays, the command fails and points to `--local`, which only forgets the token on this computer. |
-| `dojo start <id>` | Fetches the ticket bundle from the API with the CLI token, so the first start of a ticket needs `dojo login`; a bundle already cached on this computer starts logged out or offline, and its events queue and send after the next login (section 3.8; a ticket already started or passed restarts the same ticket, `--again` is not a variant), starts the lab (a hosted machine, `--hosted` or a laptop that cannot, arrives in M5a: until then both print that hosted labs are coming soon), runs the ticket's `setup.sh`, writes `AGENTS.md` and `CLAUDE.md` (`@AGENTS.md`) into the lab and repo (PR 6d), reports `ticket.started`, then `lab.started` or `lab.failed`. `DOJO_KATAS=<dir>` stays as a local development override: it reads the catalog from that directory, skips the API and sends no ticket events. | Not logged in and no cached bundle: says `dojo login`. Not enough disk or memory: says how much and offers a hosted lab. Offline: starts from a cached bundle if present (the first fetch needs the network once), else says so. Out of hosted hours: on Free, names the pack and Supporter options; a Supporter at the 100 h hard stop is told the fair-use limit is reached and the date it resets. |
+| `dojo start <id>` | Fetches the ticket bundle from the API with the CLI token, so the first start of a ticket needs `dojo login`; a bundle already cached on this computer starts logged out or offline, and its events queue and send after the next login (section 3.8; a ticket already started or passed restarts the same ticket, `--again` is not a variant), starts the lab (a hosted machine, `--hosted` or a laptop that cannot, goes through `POST /v1/labs` from M5a, section 3.11; until hosted labs open to learners in M5b both print that hosted labs are coming soon), runs the ticket's `setup.sh`, writes `AGENTS.md` and `CLAUDE.md` (`@AGENTS.md`) into the lab and repo (PR 6d), reports `ticket.started`, then `lab.started` or `lab.failed`. `DOJO_KATAS=<dir>` stays as a local development override: it reads the catalog from that directory, skips the API and sends no ticket events. | Not logged in and no cached bundle: says `dojo login`. Not enough disk or memory: says how much and offers a hosted lab. Offline: starts from a cached bundle if present (the first fetch needs the network once), else says so. Out of hosted hours: on Free, names the pack and Supporter options; a Supporter at the 100 h hard stop is told the fair-use limit is reached and the date it resets. |
 | `dojo ssh` | Opens a root shell on the lab (local, or through the gateway for a hosted one). | No lab running: says `dojo start <id>`. |
 | `dojo check` | Reboots the lab so only persistent fixes pass, runs the checks, keeps the last output (PR 6d), reports pass or fail and the output as a `check.run` event, and from M3 on a pass writes a signed commit into the local clone of the practice repo and pushes it (the repo is set up in O4, so M2 reports the pass without a commit and `passed_commit` stays empty; contract in section 3.9). `--repo PATH` picks and remembers the clone. | `--quick` skips the reboot. Offline: result saved and sent later. |
 | `dojo stop` | Stops the lab, frees memory, reports `lab.stopped`. Hosted: ends the machine and the session. | Work stays in the repo. |
@@ -763,7 +763,7 @@ each migration states the grants for `dojo_api` and `dojo_admin` (section 3.7).
 |---|---|---|
 | `orgs` | `slug`, `name` | One row, `public`. |
 | `learners` | `github_id` (unique), `github_login`, `username` (unique), `email`, `language` (en, es: explanations), `extra_time`, `hosted_default`, `email_source`, `first_run_seen_at`, `age_confirmed_at`, `terms_accepted_at`, `terms_version`, `usage_stats` (bool), `analytics_consent` (null, true, false), `chosen_path_id`, `time_zone` (IANA name, null means UTC; from M4, section 3.10), `record_shared` (default false), `record_token_hash` (null when not shared), `suspended_at` | `extra_time` applies to every exam. `terms_version` is the API's required `TERMS_VERSION` at creation (1 to 32 of `a-z 0-9 . -`), insert-only like `terms_accepted_at`; rows from before the column read `unrecorded`. `record_shared` is the opt-in for the share link; the token is shown once, stored hashed, and regenerating replaces the hash. |
-| `sessions`, `cli_tokens` | `learner_id`, `token_hash`, `last_used_at`, `revoked_at`; tokens add `device_name`, `os`, `cli_version`, `ssh_public_key` | Hashes only. M1 creates `cli_tokens` without `ssh_public_key` (the exam milestone adds it). `dojo_api` reads, inserts the device row and updates `last_used_at`, `revoked_at` and `updated_at`; no `DELETE`, and `dojo_admin` has no grant. No expiry: a token ends when revoked or when the learner is deleted (cascade). |
+| `sessions`, `cli_tokens` | `learner_id`, `token_hash`, `last_used_at`, `revoked_at`; tokens add `device_name`, `os`, `cli_version`, `ssh_public_key` | Hashes only. M1 creates `cli_tokens` without `ssh_public_key` (M5a adds it for hosted labs, migration 00033, section 3.11). `dojo_api` reads, inserts the device row and updates `last_used_at`, `revoked_at` and `updated_at`; no `DELETE`, and `dojo_admin` has no grant. No expiry: a token ends when revoked or when the learner is deleted (cascade). |
 | `paths` | `slug`, `title`, `status` (available, planned), `position` | Content, loaded at deploy from `catalog.yaml`. v1 data: one available path. |
 | `roles` | `slug`, `title`, `summary` (one line, at most 120 characters, default empty), `kind` (foundations, role), `has_exam`, `advanced` (default false) | Content. A role has no home path and no order of its own: membership and order live in `path_roles`, so Foundations is one row shared by every path. |
 | `path_roles` | `path_id`, `role_id`, `position` | Content. Unique `(path_id, role_id)`. |
@@ -784,8 +784,8 @@ each migration states the grants for `dojo_api` and `dojo_admin` (section 3.7).
 | `exam_appeals` | `attempt_id` (unique: one per attempt), `reason`, `state` (open, upheld, overturned), `resolved_by`, `resolution_note`, `resolved_at` | A person decides. |
 | `exam_defence` | `attempt_id`, `question`, `answer`, `review` | Three rows; feedback only, never scored. |
 | `role_passes` | `learner_id`, `role_id`, `attempt_id`, `exam_result` | Foreign key `(attempt_id, learner_id, role_id, exam_result)` to `exam_attempts`, with `exam_result = 'passed'` and every column not null, so a pass needs a published passed attempt by the same learner for the same role. Foundations passes have no attempt and live in `ticket_progress` rules. |
-| `machines` | `learner_id` (null while warm), `kind` (lab, exam), `item_id` or `attempt_id`, `state` (queued, warm, preparing, ready, running, paused, stopping, checking, destroyed, failed), `queued_at`, `instance_id`, `private_ip`, `ready_at`, `ended_at`, `last_activity_at` | The runner reports; the API writes. A start over a ceiling is a `queued` row; the position shown on H1 and by `dojo start` is its rank by `queued_at` among queued lab rows. |
-| `hosted_sessions` | `learner_id`, `machine_id`, `started_at`, `ended_at`, `seconds`, `counted_as` (allowance, pack, exam), `pack_id` | Source of the monthly quota (calendar month, UTC). |
+| `machines` | `learner_id` (null while warm), `kind` (lab, exam), `item_id` or `attempt_id` (M6a), `state` (creating, warm, queued, preparing, ready, running, paused, stopping, checking, destroyed, failed), `step`, `queued_at`, `instance_id`, `private_ip`, `ready_at`, `expires_at`, `ended_at`, `end_reason`, `last_activity_at` (M5b) | The runner reports; the API writes. A start over a ceiling is a `queued` row; the position shown on H1 and by `dojo start` is its rank by `queued_at` among queued lab rows. Exact columns, the worker and the grants in section 3.11 (migration 00032). |
+| `hosted_sessions` | `learner_id`, `machine_id`, `started_at`, `ended_at`, `seconds`, `counted_as` (allowance, pack, exam), `pack_id` | Source of the monthly quota (calendar month, UTC). Created in M5b, when the terminal first opens a session (section 3.11, R17). |
 | `subscriptions`, `hour_packs`, `billing_customers`, `stripe_events` | customer id; subscription `price_kind` (founding, standard), `interval`, `status`, `current_period_end`, `cancel_at`; pack `seconds_total`, `seconds_left`, `expires_at`, `payment_ref`; event `id` unique | Written only by the webhook handler. |
 | `ai_hints` | `learner_id`, `item_id`, `seq`, `check_event_id`, `tokens_in`, `tokens_out`, `model`, `body`, `rejected_reason` | Counts per ticket and per day; drives the spend cap. |
 | `ai_reviews` | `learner_id` (set null on delete), `item_id`, `submit_count`, `model`, `tokens_in`, `tokens_out`, `outcome` (ok, invalid, error) | One row per review call: the hidden daily cap of 20 counts it and the monthly spend estimate sums it with `ai_hints`. No learner text. Pruned after 12 months by `prune_ai_reviews()` (section 3.10, migration 00027). |
@@ -798,7 +798,7 @@ each migration states the grants for `dojo_api` and `dojo_admin` (section 3.7).
 | `path_waitlist` | `learner_id`, `path_id` (unique together) | The "Tell me when" list for planned paths (section 3.9, migration 00018). |
 | `doctor_results` | `learner_id`, `check_id`, `status`, `text`, `fix`, `source` (`cli`, `learner`), `checked_at` | Latest result per `dojo doctor` check, written by the events projection and by the two self-confirmed steps (section 3.9, migration 00019). |
 | `record_items` | `learner_id`, `ref` (ticket or practice item), `shown` | What the learner chose to show on a shared record. |
-| `system_flags` | `key`, `value` | `maintenance`, `ai_enabled`, `ai_reviews_enabled`, `pass_review_required`, `min_cli_version`, `max_concurrent_machines`, `max_free_lab_machines`, `supporter_soft_cap_h` (60), `supporter_hard_cap_h` (100), `ai_cap_month`. No org. Created in M4 (migration 00027) with `ai_reviews_enabled` seeded true; each later key is seeded by the migration of the milestone that first reads it (`pass_review_required` seeded on); changed only from A3 (M5b on) or `trip_ai_cap()`. |
+| `system_flags` | `key`, `value` | `maintenance`, `ai_enabled`, `ai_reviews_enabled`, `pass_review_required`, `min_cli_version`, `max_concurrent_machines`, `max_free_lab_machines`, `supporter_soft_cap_h` (60), `supporter_hard_cap_h` (100), `ai_cap_month`, and from M5a `hosted_labs_open` and `warm_pool_size` (section 3.11). No org. Created in M4 (migration 00027) with `ai_reviews_enabled` seeded true; each later key is seeded by the migration of the milestone that first reads it (`pass_review_required` seeded on); changed only from A3 (M5b on) or `trip_ai_cap()`. |
 | `catalog_secrets` | `item_id`, `hint_guard` (patterns), `catalog_version` | API only: no endpoint returns it, never in a bundle, never readable by a learner or a CLI. Loaded at deploy from the private catalog repo (section 1.6). Created in M7 with the output guard that is its only reader; M2 does not create it. |
 | `teardown_jobs` | `resources` (machine, volume and snapshot ids), `attempts`, `done_at` | No learner id. Also used at the normal end of an exam. |
 | `operators` | `github_id` (unique), `github_login`, `added_by`, `added_at`, `revoked_at` | Operator service only; `dojo_api` has no grant. No `org_id` (platform level, like `system_flags`); migration 00008. `dojo_admin` inserts `github_id`, `github_login`, `added_by` and updates only `revoked_at`, which is one-way (a trigger refuses any change once it is set); no service role deletes. The audit FK keeps an operator row, and so its `github_login`, until that operator's audit rows are pruned after 2 years (flag for the legal review). The first row is written by `dojo-admin bootstrap` with the migration role. |
@@ -817,7 +817,7 @@ each migration states the grants for `dojo_api` and `dojo_admin` (section 3.7).
 | Review and push workers (API tasks) | Pending `written_work` and `inbox_items` rows, by lease | Reviews, `ai_reviews`, `review_ready` items, push results (section 3.10) |
 | Stripe webhook | none | Billing tables |
 | SES bounce (SNS) | none | `email_suppressions` |
-| Runner (mTLS, API only) | its own EC2 resources | none: the API writes `machines` from its replies |
+| Runner (mTLS, API only) | its own machines (EC2, or containers locally) | none: the API writes `machines` from its replies (section 3.11) |
 | Public | Pages, and a track record only through its unguessable share token while `record_shared` is true | none |
 | Operator (operator service, `dojo_admin` role) | Everything a screen in section 3.7 needs | Pass confirmations and overrides, appeal decisions, comp grants, attempt void, suspend, delete, `system_flags`, the operator list; always with an `admin_audit` row |
 
@@ -840,7 +840,7 @@ request within 30 days is a manual backup restore, not a soft delete.
 `/v1/tickets/:id/*` (bundle, progress, written hints; M2 routes in section 3.8), `/v1/hints/ai`,
 `/v1/items/:id/*` (writing, quiz, story and feedback; it replaces the planned `/v1/quiz` and `/v1/writing`),
 `/v1/practice`, `/v1/belt`, `/v1/checks`, `/v1/inbox/*`, `/v1/push/*`, `/v1/me/notifications` (M4, section 3.10),
-`/v1/labs` (hosted start, stop, terminal ticket), `/v1/exams/*`, `/v1/billing/*`,
+`/v1/labs` (hosted start, current lab and stop from M5a, section 3.11; the terminal ticket in M5b), `/v1/exams/*`, `/v1/billing/*`,
 `/v1/reports`, `/v1/telemetry`, `/v1/webhooks/{stripe,ses}`, `/v1/health`.
 
 `POST /v1/telemetry` takes a JSON body of at most 8 KB: `cli_version` and `os` once, and `events`, 1 to 20 of
@@ -1183,7 +1183,7 @@ devices cannot deadlock on rows. Advisory locks use the two-integer form, the fi
 constant per purpose (1 for a learner's progress, 2 for the expiry sweeper), so purposes never
 collide. Registry of classes in use: 1 learner progress, `(1, hashtext(learner_id::text))`; 2 expiry
 sweeper, `(2, 0)`; 3 catalog load, `(3, 0)`; 5 email outbox row claim (the sender's, set by the email
-PR); 6 a learner's story push (M4, section 3.10), `(6, hashtext(learner_id::text))`; 4 is left free. The exam sweeper (M6a) and anything later takes the next free class and adds
+PR); 6 a learner's story push (M4, section 3.10), `(6, hashtext(learner_id::text))`; 4 machine admission and pool sizing, `(4, 0)`, and the machine reconciler, `(4, 1)` (M5a, section 3.11). The exam sweeper (M6a) and anything later takes the next free class and adds
 it here. Work that several tasks can share, like the commit verifier (section 3.9), claims rows with
 a lease instead of taking a class. Row locks follow one order: any path that touches a learner and
 its `email_outbox` rows locks the learner row first (`delete_learner`, the sign-in inserts and
@@ -1385,7 +1385,7 @@ written to a log, a trace or an error report.
   polling of section 1.1. At most 30 connections a minute per learner, `429 rate_limited` with
   `Retry-After`; an `EventSource` does not reconnect after a non-`200`, so the page recreates it
   after 30 s when it sees that one. Both caps are per API task in M2, with no
-  shared counter; revisit them at M5a when tasks scale out.
+  shared counter; revisited at M5a (section 3.11, R15), they stay per task until the API runs more than one task.
 - **Edge:** Caddy proxies `/v1/stream` with `flush_interval -1`; in AWS the `/v1/*` behaviour has
   caching disabled and forwards the cookie, and CloudFront and the ALB pass the stream through.
   An edge integration test opens the stream through Caddy, posts an event with the bearer and
@@ -1595,7 +1595,8 @@ of section 3.8 for free, and a doctor result is progress (section 3.2), nothing 
 non-boolean, on the shared write budget; `GET /v1/me` returns it. "Use a hosted lab" sends it and goes to O4 (`next_step` skips
 `o3` while it is true). Before the learner chooses it, O3 says plainly that hosted labs arrive later,
 and what they can do meanwhile: fix the failing lines, or go on with O4 so the repo and keys are
-ready, and start labs once hosted ones open. Until M5a, `dojo start` with `hosted_default` true, and
+ready, and start labs once hosted ones open. Until hosted labs open to learners (`hosted_open` on
+`GET /v1/me`, section 3.11; opened in M5b), `dojo start` with `hosted_default` true, and
 `dojo start --hosted` whatever the default, print "Hosted labs are coming soon. Turn off the hosted
 default in Settings to use a local lab." (the second half only when the default is on) and exit
 1 before it fetches a bundle or sends an event. The CLI reads the flag from `GET /v1/me` at login and
@@ -2530,6 +2531,542 @@ for M4.
 | 40 | your-ai | S4 Your AI page | 39 |
 | 41 | reviews | The Bedrock implementation of the adapter; it may move to M0b with the other AWS steps (section 8) without blocking M4, since compose and tests use the stand-in | 14 |
 
+### 3.11 Runner and pool contracts (M5a)
+
+Decided 2026-11-30 (PR 0 of M5a). Same rule as 3.8 to 3.10: later milestones add fields, states and
+event names and do not rewrite these. Everything is checked by integration tests on the local stack
+(section 1.7): the real runner, the real container backend on the Docker socket, real mTLS, no mocks.
+Migrations are numbered from 00032. Every new API route answers errors as `{"error": "<code>"}` with
+the usual `401 unauthenticated`, `403 account_suspended`, `403 csrf_rejected`, `429 rate_limited` with
+`Retry-After` and `500 server_error`; only the new codes are listed. A write takes the cookie with the
+CSRF headers or the bearer, as in 3.9 and 3.10.
+
+**What M5a builds, and what it does not.** M5a builds the runner, the container backend, the warm
+pool, the machine lifecycle, the queue behind the machine ceilings, the start rate limits and H1 (web
+and CLI). It builds **only the container backend**. The `ec2` backend, the Packer AMI and the first
+isolation test on real EC2 are M0b work (order note of section 8): the `Backend` interface below is
+the seam they slot into, and nothing above it knows which backend runs. The SSH gateway, the browser
+terminal, `dojo ssh` and `dojo check` on hosted machines, `hosted_sessions`, idle stop, hosted hours
+and quotas, E4 and operator A3 are M5b. M5a is done when a learner with `hosted_default` (or
+`dojo start --hosted`, or the start button on the web) asks for a hosted lab and: the API rate-limits
+and ceiling-checks the start, queues it when a ceiling is hit (position = rank by `queued_at`), the
+runner takes a warm machine from the pool or creates one, runs the ticket's `setup.sh` over SSH with
+its own key, authorizes the learner's public key for that machine only, H1 (web and CLI) shows the
+four steps live, stop and the lifetime cap end the machine, and the pool refills.
+
+**Hosted stays closed to learners until M5b.** A ready machine that the learner cannot reach is a
+dead end, and copy that promises a terminal "later" is not something a learner should read. So M5a
+puts the whole flow behind a new flag, `system_flags.hosted_labs_open`, seeded `false`. While it is
+false, learners see exactly what they see today (the 3.9 "Hosted labs are coming soon" copy in the
+CLI, O3 and O5), `POST /v1/labs` answers `403 hosted_closed`, and nothing starts. Integration tests
+and developers turn it on with the migration role (`make flag KEY=hosted_labs_open VALUE=true` on the
+dev stack, PR 22). M5b opens it through A3 once the terminal works, so the first learner who sees a
+ready machine can also use it. The ready state is drawn and tested in M5a, so M5b only adds the
+terminal next to it.
+
+**Rulings.** Each one is a decision of this section, with its reason.
+
+| # | Ruling | Why |
+|---|---|---|
+| R1 | The API orchestrates; the runner executes. The API holds every machine's state in `machines`, decides the pool size, admits the queue and calls the runner one step at a time. The runner keeps no state across restarts and never calls the API. | One source of truth for who owns what (the database), and ADR 0001.4 (the API drives the runner, the runner never reads our database). A runner restart loses nothing. Section 1.1's "pool kept by the runner" now means the runner hosts the pool; the API sizes it. |
+| R2 | The runner API is synchronous, one call per step (create, assign, setup, keys, destroy), each idempotent by machine id. The API writes the step to the row between calls. | Real progress for H1 without a second channel, mTLS stays one-way (API to runner), and a crashed API task is recovered by the next lease holder. |
+| R3 | An assignment interrupted during `setup` or `key`, or hit by a runner error at any step, is never resumed: the worker destroys the instance, then gives the row a new `runner_id` and starts again from step `machine` (the restart sequence below). Interrupted `machine` or `boot` steps are resumed (create is idempotent by `runner_id`). | `setup.sh` is not idempotent, and a half-broken machine is worse than a slower start. |
+| R4 | The CLI sends no lab events for a hosted lab. The API writes `ticket.started` (lab `hosted`), `lab.started`, `lab.failed` and `lab.stopped` itself with server-made ids, through the 3.8 projection. | A web start and a CLI start give the same progress, L3 and Today work unchanged, and the API is the only party that knows the machine's state. |
+| R5 | One active hosted lab per learner. A start for the same ticket returns the active lab; a different ticket is `409 lab_open`. | Same model as the single local lab, and it bounds what one account can hold. |
+| R6 | Every lab machine has a hard lifetime of 90 minutes from `ready_at` in M5a, on every plan. | The free session cap of 1.3; plans do not exist before M8, which may lengthen it for Supporters. Idle stop needs terminal activity and is M5b. |
+| R7 | The runner enforces its own backstop: it destroys any lab instance created more than 3 hours ago, whatever the API says. The invariant is warm lifetime (1 h) + preparing cap (10 min) + lab cap (90 min) + margin (20 min) = 3 h, and the API claims only a warm machine whose `expires_at` is still ahead. | The hard cap of 1.3 must hold when the API or the database is down, and the oldest legal lab (a warm machine claimed at 59 minutes) must never be reaped while its learner is inside. The runner cannot know assignment time (Docker labels are immutable), so it keys on creation and the warm lifetime is short instead. A unit test asserts the sum against the constants, and a reaper test with an injected clock keeps a 2 h 39 min instance and destroys a 3 h 1 min one. |
+| R8 | `max_free_lab_machines` applies to every lab machine in M5a. | Every learner is on the free plan until M8, which makes the ceiling free-only. Exam slots (M6a) are reserved outside it. |
+| R9 | The setup step sends `setup.sh` only (bytes read by the API from the verified bundle), piped to `bash -s` as root, like a local lab. `files/` is not copied, as in a local lab today. | Hosted and local labs run a ticket the same way; whichever later PR copies `files/` into local labs does it for hosted ones too. The runner needs no object store access. |
+| R10 | The learner's key comes from the CLI on `dojo start`, is stored on the calling CLI token, and a web start uses the newest token's key. No key on file is not an error: the `key` step is `skipped`. | The web has no key; the browser terminal (M5b) does not need one; `cli_tokens.ssh_public_key` was planned anyway (3.3) and moves here from the exam milestone. |
+| R11 | Each machine container gets its own internal Docker network, shared only with the runner. | One shared internal network would let machines reach each other; `enable_icc=false` would also cut the runner off. |
+| R12 | Machine SSH host keys are derived per machine from a runner secret (HKDF-SHA256 over the machine id to an Ed25519 seed) and pinned by the runner. | No trust on first use, nothing to store, and a runner restart still verifies every machine. A learner who reads their own machine's host key learns nothing about another. |
+| R13 | The container backend talks to the Docker Engine API through a small client of our own over the Unix socket, limited to the calls listed below, with every request body built by our code from validated values. | The official client pulls dozens of modules for about ten endpoints (1.2 supply chain), and an allowlist in code is the only way to keep the socket's power narrow. |
+| R14 | Machine containers and their networks and volumes carry the label `dojo.scope=<compose project>`; the runner lists and reaps only its own scope, and `make test-integration` and `make down` remove what carries their scope. | Containers made through the socket are not part of the compose project, so `compose down -v` would leave them behind, and parallel lanes (`IT_PROJECT=dojo-it-<lane>`) must not touch each other's machines. |
+| R15 | Start rate limits stay in memory per API task, like every other budget. | The ceilings, the queue and the one-lab rule are global (Postgres) and are what protects the pool; the per-task limits only slow a single client. This answers the "revisit at M5a" of 3.8: shared counters come only when the API runs more than one task (M0b sizing). |
+| R16 | Admission and pool sizing take the new advisory lock class 4, `(4, 0)`; the reconciler takes `(4, 1)`. No transaction holds class 4 and class 1 together. | One serialization point makes the ceiling count exact; keeping it apart from the progress lock rules out a deadlock with the events projection. |
+| R17 | `hosted_sessions` and `machines.last_activity_at` are created in M5b, `machines.attempt_id` in M6a. | Columns arrive with the milestone that first writes them (3.3). Section 8 listed `hosted_sessions` under M5a; it opens when the terminal first opens (1.3), which is M5b. |
+| R18 | systemd runs with `SecurityOpt: ["writable-cgroups=true"]` on top of the reduced capability set, with no `SYS_ADMIN` and never privileged. The runner re-applies each machine's memory and pids limits every 10 s. This is a local, development-only design. | The spike below: without the option the cgroup2 mount is read-only and systemd exits; with it systemd reaches `running`. The cost is that root inside can lift its own container's limits on a host whose cgroup2 has no `nsdelegate` (Docker Desktop has none); the re-apply is a repeating mitigation, not a bound (root can lift them again after each pass), acceptable only because this stack never holds real learners (`DOJO_ENV=local`, `hosted_labs_open` false). |
+| R19 | A learner's lab row is never a pool row. A pool machine is a separate row; admission moves its instance into the learner's row (`runner_id`, `instance_id`, `private_ip`) and ends the pool row as `destroyed` (`absorbed`). | `lab.id` stays the same from `POST` to the end (H1 follows one id), a queued row turns into the running lab in place, and the R5 unique index never sees two rows for one learner. |
+| R20 | A machine reaches `failed` or `destroyed` only after its instance is gone, except a pool row ending `absorbed` (R19), whose ids move to the learner's row in the same transaction. Every ending goes through `stopping` with its `end_reason` set; the destroy then writes the final state. | `stopping` counts against the ceiling, so a failed machine whose destroy did not run yet can never let the pool exceed `max_concurrent_machines`. |
+| R21 | The runner's mTLS listener binds only to its address on the compose `runner` network, found at start, never a wildcard. | The runner joins every machine network; the spike showed a machine reaching a wildcard listener through its own network. |
+| R22 | Machine networks take explicit `/29` subnets from a dedicated pool, `10.213.0.0/16`. | Docker's default address pools hold a few dozen networks per daemon; parallel integration lanes would run out. A `/29` holds the gateway, the runner and the machine. |
+
+**Pieces.**
+
+| Piece | Where | What it does |
+|---|---|---|
+| Runner binary | `cmd/dojo-runner` | `dojo-runner serve` (the mTLS API, the reaper), `dojo-runner certs -dir D` (the one-off local CA job), `dojo-runner healthcheck`. |
+| Backend interface | `internal/runner/backend` | The interface below and its types; no Docker or AWS import. |
+| Container backend | `internal/runner/container` | The Engine API client and the `Backend` implementation for compose. Refuses to start unless `DOJO_ENV=local`. |
+| Control SSH | `internal/runner/control` | SSH exec with the runner's key and the pinned host key, used by every backend's `Exec`. |
+| Runner server | `internal/runner` | Routes, validation, the reaper. |
+| Wire types and mTLS | `internal/runnerapi` | Request and answer types, the TLS configs of both sides, the API's client. Imported by the runner and by `internal/server`. |
+| API side | `internal/server` (`labs.go`, `machineworker.go`), `internal/server/repo` | The `/v1/labs` routes, the machine worker, the queries. The runner sits behind a `Runner` interface (1.2 adapter rule). |
+| Lab image | `images/lab/Dockerfile` | The machine image, the container stand-in for the AMI. |
+
+**The `Backend` interface.** The seam of 1.3, so the `ec2` backend (M0b) slots in unchanged.
+`List` is added to the list of 1.3 for the reconciler.
+
+```go
+type Backend interface {
+	Name() string // "container", later "ec2"
+	// Create starts the machine for spec.ID, or returns the one that already exists for it, and returns
+	// once the control SSH answers with the pinned host key.
+	Create(ctx context.Context, spec Spec) (Instance, error)
+	// Assign tags the instance with its owner for operators and cost tracking. Container: a no-op
+	// (Docker labels are immutable and the database already holds the owner).
+	Assign(ctx context.Context, inst Instance, owner Owner) error
+	// Exec runs a script as root over the control SSH and returns its exit code and output tail.
+	Exec(ctx context.Context, inst Instance, req ExecRequest) (ExecResult, error)
+	Stop(ctx context.Context, inst Instance) error                        // M6b; ErrNotSupported until then
+	DetachDisk(ctx context.Context, inst Instance) (Disk, error)          // M6b
+	CheckDisk(ctx context.Context, d Disk, req CheckRequest) (CheckResult, error) // M6b
+	// Destroy removes the instance and everything made for it; nil when nothing is left.
+	Destroy(ctx context.Context, inst Instance) error
+	// List returns every instance of this runner's scope, for the reconciler and the reaper.
+	List(ctx context.Context) ([]Instance, error)
+}
+```
+
+`Spec` is `{ID uuid, Kind "lab"}`; `Instance` is `{MachineID, InstanceID, PrivateIP, Kind,
+CreatedAt}`; `Owner` is `{LearnerID, ItemID}`; `ExecRequest` is `{Script []byte, Stdin []byte,
+Timeout}`; `ExecResult` is `{ExitCode int, Output []byte (the last 16 KiB), Duration}`.
+
+**The container backend.** Engine API version pinned (`/v1.44`, Docker 25 or later), over
+`/var/run/docker.sock`. The only calls: image inspect, network create, inspect and remove, volume
+create and remove, container create, start, inspect, archive upload (`PUT /containers/{id}/archive`,
+before start only), remove (`force`), and list with a label filter. Names are `dojo-m-<machine id>`
+for the container and network and `dojo-m-<machine id>-state` for the volume; every object carries
+`dojo.scope`, `dojo.machine` and `dojo.kind` labels. `Create`, in order:
+
+1. Network `dojo-m-<id>`, `internal: true` (no route out), with an explicit subnet: the lowest
+   `/29` of `10.213.0.0/16` that no network on the daemon uses (any scope, read from the network
+   list); an overlap error from Docker (a parallel lane took it first) moves to the next free one, at
+   most 5 tries. Then the runner's own container is connected to it.
+2. Volume `dojo-m-<id>-state`, mounted at `/etc` (filled from the image on first mount). Support L1
+   checks read file state (configs, enabled units, rotation rules), which lives under `/etc`; the M6b
+   spike decides whether more paths move onto state volumes, and keeps exam volumes as evidence.
+   In M5a the volume is removed with the machine.
+3. Container from `DOJO_LAB_IMAGE` (`dojo-lab:local`), never privileged: `CapDrop: ["ALL"]` and
+   `CapAdd` exactly `CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP,
+   NET_BIND_SERVICE, SYS_CHROOT, AUDIT_WRITE, SETFCAP` (Docker's default set without `NET_RAW` and
+   `MKNOD`; no `SYS_ADMIN`), `CgroupnsMode: private`, `SecurityOpt: ["writable-cgroups=true"]`
+   (R18), tmpfs on `/run`, `/run/lock` and `/tmp`, the default seccomp profile (and AppArmor where
+   the host has it; Docker Desktop has none), `PidsLimit` 512, 1 GiB memory with swap equal to it, 1 CPU, no bind mounts, no
+   published ports, no `--add-host`, environment `container=docker` only, `StopSignal` `SIGRTMIN+3`.
+   Learners are root inside, so `no-new-privileges` is not set (tickets use `sudo` and `su`).
+4. Archive upload of `/usr/local/lib/dojo/`: `host_ed25519` (the derived host key, 0600),
+   `control.pub` (the runner's control key) and an empty `learner.pub`.
+5. Start, then poll the control SSH every 500 ms until it answers with the pinned host key, 120 s at
+   most; then `systemctl is-system-running --wait` must report `running` or `degraded` (10 s).
+
+`Destroy` removes the container (`force`), the volume and the network (the runner disconnects
+itself first), each "not found" counting as done, and answers only once all three are gone. `List`
+filters on `dojo.scope`. The calls above add container update (`POST /containers/{id}/update`) for
+the limit re-apply of R18. At start the runner creates a probe container with the same options and
+refuses to start unless its `/sys/fs/cgroup` mount reads `rw`, so a daemon that ignores
+`writable-cgroups` fails loudly instead of booting machines without systemd. The `dojo.machine`
+label holds the machine's `runner_id` (below), not the row id.
+
+**Spike, 2026-11-30 (Docker Desktop, Engine 29.9.2, linux/arm64, cgroup v2, cgroupfs driver,
+kernel 7.0.14-linuxkit).** A throwaway Ubuntu 24.04 image with systemd and sshd, built outside the
+repo; containers named `dojo-spike-*`, all removed after. The reduced capability set and private
+cgroup namespace as above in every run.
+
+| Run | Extra options | Result |
+|---|---|---|
+| A | none | Exits 255 within seconds with no output. `/proc/self/mountinfo` shows `/sys/fs/cgroup ro,... - cgroup2`: systemd cannot create its cgroups. |
+| B | `--security-opt writable-cgroups=true` | Up. Mount reads `rw`; `systemctl is-system-running` prints `running`; `systemctl is-active ssh` prints `active`. |
+| E | as B, plus a named volume at `/etc` | Same as B: `running`, `active`; `/etc` is the volume. |
+
+What root inside can then do (run C, as B with `--memory 1g --cpus 1 --pids-limit 512`):
+
+- **Its own limits: yes, a finding.** `/proc/self/cgroup` is `0::/init.scope`; the namespace root is
+  the container's own cgroup, so `echo max > /sys/fs/cgroup/memory.max` and the same for `pids.max`
+  succeed, and `docker stats` then shows the limit as the VM's 7.7 GiB. `docker update --memory 1g
+  --memory-swap 1g --pids-limit 512` puts both back (`memory.max=1073741824 pids.max=512`). Hence
+  the 10 s re-apply of R18 (a mitigation, not a bound). A host whose cgroup2 is mounted with `nsdelegate` (systemd hosts such as
+  the CI runners) should refuse that write; PR 8 records which behavior it saw rather than assume it.
+- **Other cgroups: no.** Only its own subtree is visible; creating a child cgroup works (that is what
+  systemd needs) and stays inside it.
+- **Mounts and namespaces: no.** `mount -t tmpfs none /mnt` and remounting `/proc/sys` are "permission
+  denied"; `unshare -m` and `unshare -U -r` are "Operation not permitted". `CapEff` is
+  `00000000a00405fb` (the twelve capabilities listed).
+- **Networks:** on its own internal `/29`, the internet (`1.1.1.1:443`), a second machine on another
+  `/29`, and the runner's address on the `runner` network were all unreachable;
+  `host.docker.internal` did not resolve. It **did** reach a listener on the runner's address on the
+  machine's own network, and resolve the runner's container name there. With the listener bound to
+  the runner-network address only (R21), the same probe was refused while a container on the
+  `runner` network still connected.
+
+What this does not prove, and who must: real isolation (security groups, IMDS, no instance role) and
+the kernel-mount questions are the EC2 isolation test in M0b; the checker's read of the state volume
+is the M6b spike. The container stand-in is for development and tests only: no real learner ever
+reaches it, and the runner refuses the container backend outside `DOJO_ENV=local`.
+
+**The lab image.** `images/lab/Dockerfile`, `FROM ubuntu:24.04` pinned by digest, the same Ubuntu LTS
+as the local Lima labs so a ticket behaves the same: systemd as PID 1, `openssh-server`, `sudo`,
+`logrotate`, `cron`, `rsyslog`, `vim-tiny`, `less`, `nano`, `procps`, `iproute2`. `sshd_config.d/dojo.conf`:
+`PermitRootLogin prohibit-password`, `PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
+`HostKey /usr/local/lib/dojo/host_ed25519`, `AuthorizedKeysFile /usr/local/lib/dojo/control.pub
+/usr/local/lib/dojo/learner.pub`, `AllowTcpForwarding no`, `X11Forwarding no`, `PermitTunnel no`.
+The image's own host keys are deleted at build. Compose builds it through a `lab-image` service
+(`image: dojo-lab:local`, `entrypoint: ["/bin/true"]`, `network_mode: none`), which the runner
+waits on, so `docker compose up` always has it. The CI job that builds it allows the Ubuntu archive
+hosts in Harden Runner's egress list.
+
+**Control access.** `internal/runner/control` dials `<private ip>:22` as `root` with the runner's
+Ed25519 control key and checks the host key against the derived one; anything else aborts. A script
+goes on stdin to `bash -s`; output is cut to the last 16 KiB on a UTF-8 boundary, NUL bytes become
+U+FFFD, and it is never logged. Every call has a timeout (setup 120 s, keys 15 s). Nothing that comes
+back from a machine is trusted: it is data returned to the API, never parsed as instructions.
+
+**mTLS between the API and the runner.** Production path, local CA:
+
+- **The `runner-certs` job:** a one-off compose service running `dojo-runner certs -dir /out` (our Go
+  code, `crypto/x509`, no OpenSSL image). It makes an ECDSA P-256 CA, signs a server certificate
+  (CN `dojo-runner`, DNS SAN `runner`, `ExtKeyUsage` server auth) and a client certificate (CN
+  `dojo-api`, client auth), all valid 90 days, then **throws the CA key away**. It also writes the
+  runner's Ed25519 control key and the 32-byte host-key seed. Two volumes keep the halves apart:
+  `runner-tls-api` gets `ca.pem`, `api.pem`, `api-key.pem` (mounted read-only into the API);
+  `runner-secrets` gets `ca.pem`, `runner.pem`, `runner-key.pem`, `control_ed25519`, `host-seed`
+  (mounted read-only into the runner). It does nothing when every file exists and no certificate
+  expires within 7 days; otherwise it regenerates all of it and prints "Runner certificates renewed:
+  run docker compose restart api runner".
+- **Ownership.** The job runs as `user: "0:0"` (it must write fresh root-owned volumes). The API
+  image is `scratch` with `USER 65532:65532`, so `runner-tls-api` is owned `65532:65532`: the
+  directory 0500, `api-key.pem` 0400, `ca.pem` and `api.pem` 0444. The runner runs as root locally
+  (the socket, below), so `runner-secrets` is owned `0:0`: directory 0500, `runner-key.pem`,
+  `control_ed25519` and `host-seed` 0400, certificates 0444. The reader uids are job flags
+  (`-api-uid 65532 -runner-uid 0`), so the `ec2` runner, which runs as 65532, needs no code change.
+  PR 5's integration test reads each file as the service's own uid.
+- **Read at start.** The API and the runner load the files once, at start, and log the expiry;
+  `GET /v1/health` on the runner adds `cert_expires_at`. With 90-day certificates, a dev stack kept up
+  for months needs that restart after a renewal; integration runs start from empty volumes.
+- **Runner:** TLS 1.3 only, `RequireAndVerifyClientCert` against `ca.pem`, and refuses a client whose
+  leaf CN is not `dojo-api`. It listens on port `DOJO_RUNNER_PORT` (8443) at **one** address (R21):
+  at start it inspects its own container through the socket and takes its IPv4 address on the network
+  labeled `dojo.network=runner-api` (the compose `runner` network carries that label); none, or more
+  than one, refuses to start. A wildcard listen address is never used.
+- **API:** `DOJO_RUNNER_URL` (`https://runner:8443`), `DOJO_RUNNER_CA`, `DOJO_RUNNER_CERT`,
+  `DOJO_RUNNER_KEY`; TLS 1.3, verifies the server against `ca.pem` and the name `runner`. The API
+  refuses to start with an `http://` runner URL, and in `pre` and `pro` refuses a missing one. With
+  no runner configured locally, the `/v1/labs` routes are absent and `hosted_open` is false, like
+  the other optional pieces of `server.New`.
+- **Networks:** a new compose network `runner` joins only the API and the runner. The runner is on
+  no other compose network (not `default`, so the edge cannot reach it; not `operator`), has no
+  published port, and never holds database or object store credentials. Only the runner mounts
+  `/var/run/docker.sock`; the API never does. Locally the runner runs as root because the socket
+  needs it; that privilege is local only (the `ec2` backend has no socket).
+- **Image:** PR 1 adds the `dojo-runner` target to the repo `Dockerfile` (`scratch`, the binary and
+  the CA bundle, `USER 65532:65532` like the others); compose overrides `user: "0:0"` for the
+  `runner` and `runner-certs` services only, with a comment saying why.
+
+**Runner API.** JSON, `Content-Type: application/json`, bodies at most 2 MiB, unknown fields refused,
+`{id}` a canonical lower-case UUID (anything else is `400`). Errors are `{"error": "<code>"}`:
+`400 bad_request`, `404 not_found` (no such machine), `502 backend_error` (Docker or the control SSH
+failed; the detail is logged by the runner, never returned), `504 timeout`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /v1/health` | | `200 {"backend": "container", "scope": "<scope>"}` |
+| `GET /v1/machines` | | `200 {"machines": [{"id", "instance_id", "kind", "created_at"}]}`, this scope only |
+| `PUT /v1/machines/{id}` | `{"kind": "lab"}` | `200 {"id", "instance_id", "private_ip", "created_at"}` once the control SSH answers; the same answer for a machine that already exists. Up to 150 s. |
+| `POST /v1/machines/{id}/assign` | `{"learner_id", "item_id"}` (`item_id` 3 to 64 characters of the 3.8 id rule) | `204` |
+| `POST /v1/machines/{id}/setup` | `{"script": "<base64>"}`, decoded at most 1 MiB | `200 {"exit_code", "output", "duration_ms"}`; a non-zero exit is a `200`, not an error. 120 s timeout, then `504`. |
+| `PUT /v1/machines/{id}/keys` | `{"keys": []}` or one key | `204`. Each key is parsed (`ssh.ParseAuthorizedKey`), options refused, re-marshaled in canonical form without its comment, and written atomically as `learner.pub`; an empty list empties it. |
+| `DELETE /v1/machines/{id}` | | `204`, also when nothing exists |
+
+The `{id}` of these routes is the row's `runner_id`, not its `id` (R19).
+
+**The reaper.** Every 60 s the runner lists its scope and destroys any `lab` instance created more
+than 3 hours ago (R7), logging the machine id. Every 10 s it re-applies the memory and pids limits
+of every other one (R18). It needs nothing from the API.
+
+**Table `machines` (migration 00032).** The 3.3 row, made exact. Learner-facing words come from
+`state` and `step`; the rest is for the worker and operators.
+
+| Column | Rule |
+|---|---|
+| `id` | uuid, `uuidv7()`. The lab's id for H1 and the CLI; it never changes. |
+| `runner_id` | uuid, the machine id the runner knows (its `dojo.machine` label and the `{id}` of its routes). Null on a `queued` row and on an ended one; set to a fresh `uuidv7()` before each create; moved from a pool row on absorption (R19). Unique where not null. |
+| `org_id`, `learner_id` | Both null while the machine is in the pool (`creating`, `warm`) and set together on assignment; CHECK `(org_id IS NULL) = (learner_id IS NULL)`. `learner_id` cascades on delete (the reconciler then destroys the orphan instance, below). |
+| `kind` | `lab` or `exam` (exam rows from M6a). |
+| `item_id` | The ticket or practice item; no foreign key (like `ticket_reports`), so retiring an item never blocks a load. CHECK: a `lab` row with a learner has one. |
+| `state` | `creating`, `warm`, `queued`, `preparing`, `ready`, `running`, `paused`, `stopping`, `checking`, `destroyed`, `failed`. M5a writes all but `running`, `paused` and `checking` (M5b, M6a, M6b). `creating` is new to 3.3: a pool machine being made. |
+| `step`, `step_at` | The H1 step reached: `machine`, `boot`, `setup`, `key`, or null. |
+| `from_pool` | true when a warm machine was taken. |
+| `key_authorized` | true when the `key` step wrote a learner key. |
+| `tries` | 0 to 2: fresh machines tried for this start (R3). |
+| `lease_until` | The worker's lease. |
+| `queued_at`, `assigned_at` | When the start was queued, when it got a machine. |
+| `instance_id`, `private_ip` | From the runner; `instance_id` unique where not null. |
+| `ready_at`, `expires_at` | `expires_at` is the hard lifetime: `ready_at` plus 90 minutes for a lab (R6), plus 1 hour for a warm machine (pool rotation, R7), `assigned_at` plus 10 minutes while preparing, `queued_at` plus 30 minutes while queued. |
+| `ended_at`, `end_reason` | `stopped`, `canceled` (stopped while queued), `expired`, `setup` (the ticket's `setup.sh` failed), `start_failed`, `queue_timeout`, `lost` (the instance vanished), `suspended`, `rotated` (pool rotation), `absorbed` (a pool row whose instance moved to a learner's row, R19). `end_reason` is set when a row enters `stopping` and kept; `ended_at` when it reaches `destroyed` or `failed` (R20). `failed` is the final state for `setup`, `start_failed`, `queue_timeout` and `lost`; every other reason ends `destroyed`. |
+| `failure_detail` | At most 16,384 characters: the setup output tail or the runner's error code. Never served to a learner; `dojo_admin` reads it for a broken-ticket report. |
+
+Indexes: a partial unique index on `learner_id` where `kind = 'lab' AND state IN ('queued',
+'preparing', 'ready', 'running', 'paused')` (R5; `stopping` is left out so the next start does not
+wait for a teardown); `(queued_at)` where `state = 'queued'`; `(lease_until)` where `state IN
+('creating', 'preparing', 'stopping')`; `(state, expires_at)` where `state = 'warm'`; a unique one on
+`runner_id` where it is not null; `(learner_id, created_at DESC)`; `(ended_at)` where
+`ended_at IS NOT NULL`. `prune_machines()` deletes rows ended more than 30 days ago (fixed, one
+`DELETE`, `EXECUTE` revoked from everyone), called from `db/jobs/nightly.sql`.
+
+**Flags (seeded by 00032).** Values are JSON; the API reads them inside the admission transaction
+(fresh), except `hosted_labs_open`, cached 30 s like `ai_reviews_enabled`. A missing or malformed
+value reads as closed or 0, so a bad flag stops starts and never lifts a ceiling.
+
+| Key | Seed | Meaning |
+|---|---|---|
+| `hosted_labs_open` | `false` | Learners may start hosted labs (opened by A3 in M5b). |
+| `max_concurrent_machines` | `10` | Every machine holding an instance (`creating`, `warm`, `preparing`, `ready`, `running`, `paused`, `stopping`, `checking`). |
+| `max_free_lab_machines` | `8` | Lab machines held by learners (`preparing`, `ready`, `running`, `paused`, `stopping`); every learner in M5a (R8). |
+| `warm_pool_size` | `1` | Spare machines kept warm (1.1 sizes it at 1, 3, 10; set per environment by A3). |
+
+**Admission.** `POST /v1/labs` and the worker's admission step each run one transaction under
+`pg_advisory_xact_lock(4, 0)`. Counts, read inside it: *held* is the rows in `creating`, `warm`,
+`preparing`, `ready`, `running`, `paused`, `stopping` or `checking`; *labs held* is the `lab` rows with a
+learner in `preparing`, `ready`, `running`, `paused` or `stopping`; a *usable warm row* is a `warm` row
+whose `expires_at` is after now (R7).
+
+- **Room for one start** means: labs held < `max_free_lab_machines`, and either a usable warm row
+  exists or held < `max_concurrent_machines`.
+- **A new start (`POST`)** is admitted only when no `queued` lab row exists and there is room;
+  otherwise it is inserted as `queued` (`queued_at` now, `expires_at` now plus 30 minutes,
+  `runner_id` null). Nobody jumps the line.
+- **The head of the line (worker).** The head is the `queued` row with the smallest `(queued_at,
+  id)`. While the head exists and there is room, the head is admitted; the first time there is no
+  room, the step stops. A row behind the head is never admitted before it, even if it would fit.
+- **Admitting a row** (a new one or the head, R19): the row itself becomes `preparing`, with
+  `assigned_at` now and `expires_at` now plus 10 minutes; `queued_at`, `id` and the `ticket.started`
+  written when it was accepted stay as they are, so admission writes no event. If a usable warm row
+  exists, the oldest one (`ORDER BY ready_at, id ... FOR UPDATE SKIP LOCKED`) is absorbed in the same
+  transaction: the learner's row takes its `runner_id`, `instance_id` and `private_ip`, `from_pool`
+  true and `step` `boot` (the first two steps done); the pool row is set to `destroyed`, `end_reason`
+  `absorbed`, `ended_at` now, with `runner_id`, `instance_id` and `private_ip` cleared first (the
+  unique indexes then never see the instance twice, and no `DELETE` is needed). With no usable warm
+  row the learner's row gets a fresh `runner_id` and `step` null. Held is unchanged by an absorption
+  (one row leaves the count, one enters).
+- **Queue position** is the row's rank by `(queued_at, id)` among `queued` lab rows (1 is next).
+  Every admission from the queue notifies each learner still queued, because their position moved.
+- **Pool refill (worker only):** while `warm` rows plus `creating` rows are fewer than
+  `warm_pool_size` and held is below `max_concurrent_machines`, insert a `creating` row with a fresh
+  `runner_id`. The pool never holds capacity the ceiling does not allow.
+
+**The machine worker.** In every API task, like the review worker (3.10): every
+`DOJO_MACHINE_INTERVAL_SECONDS` (default 1) it claims up to `DOJO_MACHINE_BATCH` (default 4) due rows
+with one `UPDATE ... SET lease_until = now() + interval '3 minutes' WHERE id IN (SELECT ... FOR
+UPDATE SKIP LOCKED) RETURNING ...`, works each one outside any transaction (a runner call has its own
+timeout, at most 150 s), and writes each result with a guard on the state and `runner_id` it read, so
+a stop that landed meanwhile is never overwritten. Then it runs the admission step and the timers.
+Each write that changes a learner's row sends `event: machine` in the same transaction.
+
+| Row | Work |
+|---|---|
+| `creating` | `PUT` the machine; on success `warm`, `instance_id`, `private_ip`, `ready_at`, `expires_at` (+1 h). A runner error moves it to `stopping` with `end_reason` `start_failed`; the refill makes another. |
+| `preparing`, step null | Step `machine` (reserved). |
+| `preparing`, step `machine` | `PUT` the machine; step `boot`, `instance_id`, `private_ip` when it answers. |
+| `preparing`, step `boot` | `assign`, then the setup call: the API reads the item's bundle from the object store, checks size and sha256 against `catalog_items`, takes `setup.sh` from it in memory (`catalog.ReadBundle`, the same checks as the CLI's extraction) and calls `setup`. Exit 0: step `setup`. Non-zero: `stopping` with `end_reason` `setup` and the output tail in `failure_detail`; no restart (it is the ticket's fault). |
+| `preparing`, step `setup` | `keys` with the learner's key (R10), or an empty list; step `key`, `key_authorized` set, then `ready`, `ready_at`, `expires_at` (+90 min), and the server-made `lab.started` event. |
+| `stopping` | `DELETE` the machine (by `runner_id`; skipped when it is null). After the `204`, one guarded update clears `runner_id`, `instance_id` and `private_ip` and sets `ended_at` and the final state of R20 (`failed` with `lab.failed`, or `destroyed` with `lab.stopped` for a lab that had a learner). A failed `DELETE` leaves the row in `stopping`, still held, for the next lease. |
+
+**The restart sequence (R3).** It applies to a `preparing` row whose lease ran out in step `setup` or
+`key`, or whose runner call failed at any step:
+
+1. `DELETE` the old `runner_id` and wait for its `204` (the runner answers only once the container,
+   volume and network are gone). A failure here ends the attempt; the next lease starts again at 1.
+2. One guarded update: `tries` plus one, a fresh `runner_id`, `instance_id` and `private_ip` cleared,
+   `step` `machine`, `from_pool` false. The row stays `preparing` and so stays held: the ceiling never
+   sees a free slot it does not have.
+3. The next tick runs step `machine` with the new `runner_id`.
+
+When `tries` would reach 2, step 2 instead sets `stopping` with `end_reason` `start_failed`, which ends
+`failed` once the (already empty) destroy is confirmed. Between steps 1 and 2 the reconciler can see
+only the old instance, already destroyed, or, if the `DELETE` half-failed, an instance whose
+`runner_id` no row holds any more after step 2: an orphan it destroys.
+
+Timers, each a guarded update in the same tick, and each only moves a row to `stopping` with its
+reason (R20): `ready` past `expires_at` (`expired`); `warm` past `expires_at` (`rotated`); `preparing`
+past `expires_at` (`start_failed`); a learner's row whose learner is suspended (`suspended`). A
+`queued` row past `expires_at` holds no instance, so it goes straight to `failed` (`queue_timeout`).
+
+**Events the API writes for hosted labs (R4).** Through the 3.8 projection, with server-made UUIDv7
+ids and `client_at` equal to the server time, each in its own short transaction after the machine
+write (class 1 only, never inside class 4, R16):
+
+| When | Event |
+|---|---|
+| A new start is accepted (`202`, queued or admitted); never on a `200` repeat | `ticket.started` with `lab` `hosted` and the item's `catalog_version` |
+| The row reaches `ready` | `lab.started` |
+| The row ends `failed` | `lab.failed`, `reason` `setup` for `setup`, `vm` for `start_failed` and `lost`, `other` with `detail` `queue_timeout` for a queue timeout |
+| A lab with a learner ends `destroyed`, including a canceled queued start | `lab.stopped` |
+
+**The reconciler.** Every `DOJO_RUNNER_RECONCILE_SECONDS` (default 60), one API task at a time
+(`pg_try_advisory_xact_lock(4, 1)`): it calls `GET /v1/machines`, then destroys every instance whose
+machine id matches no row's `runner_id` (an orphan: a deleted learner's machine, a crash between a
+create and its write, the old instance of a half-failed restart). It moves to `failed` (`lost`, with
+`lab.failed`) every held row that has an `instance_id`, was last updated over 2 minutes ago and is
+missing from the list (its instance is already gone, so no destroy is owed). It never touches a row
+whose lease is live. Its transaction holds only the advisory lock while it calls the runner, never
+a row lock; row updates run in their own short transactions.
+
+**Learner key.** Migration 00033 adds `cli_tokens.ssh_public_key` (text, at most 16 KiB, null).
+`internal/sshkey` validates it, in the API and in the runner alike: one line, `ssh.ParseAuthorizedKey`
+succeeds with no options and nothing after the comment; allowed types are `ssh-ed25519`,
+`sk-ssh-ed25519@openssh.com`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`,
+`sk-ecdsa-sha2-nistp256@openssh.com`, and `ssh-rsa` of at least 3,072 bits; it is stored re-marshaled
+without the comment. A CLI start stores it on the calling token (`UPDATE cli_tokens SET
+ssh_public_key = ...` on that row only) inside the admission transaction, and only when the answer is
+`202`: a refused start (any error) and a `200` repeat change nothing, the key included. A web start
+uses the key of the learner's newest non-revoked token that has one, read when the `key` step runs. The key is authorized on that one machine only and on no other.
+
+**API routes.**
+
+| Route | Credential | Budget | Answer | New errors |
+|---|---|---|---|---|
+| `POST /v1/labs` | cookie or bearer | labs (below) | `202 {"lab"}` for a new start, `200 {"lab"}` when the same item's lab is already active | `400 bad_request`, `400 invalid_key`, `403 hosted_closed`, `404 not_found`, `409 lab_open` |
+| `GET /v1/labs/current` | cookie or bearer | reads (120) | `200 {"lab"}`, `lab` null when there is none | |
+| `DELETE /v1/labs/current` | cookie or bearer | writes (10) | `202 {"lab"}` (now `stopping`; a queued start, which holds no instance, ends `destroyed` with `canceled` at once), `204` when nothing is active | |
+
+- **`POST /v1/labs` body:** `{"item_id", "ssh_public_key"?}`, at most 32 KB, unknown fields
+  refused. `item_id` must be a `ticket` or `practice` item with a bundle (`404 not_found` otherwise).
+  `ssh_public_key` is taken from a bearer call only (a cookie call that sends it is `400
+  bad_request`); a key that fails `internal/sshkey` is `400 invalid_key`. `403 hosted_closed` when
+  `hosted_labs_open` is not true. `409 lab_open` carries the active lab's `item_id`:
+  `{"error": "lab_open", "item_id": "..."}`. Order of checks: authentication, the labs budget, the
+  body, the flag, the item, then the admission transaction. The route never calls the runner.
+- **A repeat for the same item** (`200`) returns the active lab as it is: no new row, no
+  `ticket.started`, no key change. It still spends one start from the labs budget.
+- **The labs budget:** 5 starts per learner, refilled one every 2 minutes, and 30 per client IP an
+  hour (a school class behind one NAT, like sign-in), both taken after authentication and before the
+  body is read; a refused start changes nothing.
+- **The `lab` object** (the same on all three routes and what H1 draws):
+
+```json
+{"id": "0194f0f2-...", "item_id": "support-l1/perms-03", "item_title": "Fix the permissions",
+ "state": "preparing", "queue_position": null, "from_pool": true,
+ "steps": [{"id": "machine", "state": "done"}, {"id": "boot", "state": "done"},
+           {"id": "setup", "state": "active"}, {"id": "key", "state": "waiting"}],
+ "created_at": "...", "ready_at": null, "expires_at": null, "ended_at": null, "end_reason": null}
+```
+
+  `state` is the learner's view: `queued`, `preparing`, `ready`, `stopping`, `ended`, `failed` (a
+  `destroyed` row is `ended`; `creating` and `warm` never belong to a learner; M5b adds `running`).
+  `queue_position` is set only while queued. Each step is `waiting`, `active`, `done`, `failed` or
+  `skipped` (the `key` step with no key on file). `expires_at` is shown only once ready. `end_reason`
+  is the column's value. "Current" is the learner's active row, or else their newest ended or failed
+  row from the last 10 minutes (so H1 can draw the outcome), else null.
+- **`GET /v1/me`** adds `hosted_open` (boolean): `hosted_labs_open` is true and a runner is
+  configured. The CLI and the app use it to choose between the hosted flow and the coming-soon copy.
+
+**SSE event added.** Sent with `pg_notify` on the learner's channel at commit, like 3.10's.
+
+| Event | Data | Sent when | The page |
+|---|---|---|---|
+| `machine` | `{"id", "state"}` (the learner's view) | the learner's row changes state or step, or their queue position moves | refetches `GET /v1/labs/current` (debounced 500 ms) |
+
+The `progress` event of 3.8 fires as usual from the server-made lab events, so L3 and Today follow.
+
+**CLI.** `dojo start` with `hosted_default` true or `--hosted`:
+
+- It reads `/v1/me` first (as today). `hosted_open` false: the 3.9 coming-soon message, exit 1, before
+  any bundle fetch or event. Offline or logged out: "Hosted labs need a connection and dojo login."
+  exit 1. `DOJO_KATAS` and a hosted start do not mix: refused with that message.
+- It resolves the key as a local start does (`--key`, a key that cannot be used stops it), then
+  `POST /v1/labs` with the public half. It fetches no bundle, runs nothing and sends no lab event
+  (R4); it writes the mentor files into the repo clone as a local start does.
+- It polls `GET /v1/labs/current` every 3 s (or after `Retry-After`) and prints each change once:
+  queued as "All hosted machines are busy. You are number N in line; we will start yours as soon as
+  one frees up." (1.3), then one line per step done ("Found a machine", "Machine started", "Server
+  broken on purpose", "Your key is on it", or "No SSH key on file, so none was added"). `from_pool`
+  false adds "Starting a new machine, this can take up to a minute and a half." Ready prints "Your
+  hosted machine is ready. It stops at 14:32." and exits 0 (M5b adds the `ssh dojo` entry and
+  `dojo ssh`). Failed prints the reason in plain words and exits 1; `setup` adds "This ticket's setup
+  failed on our side. Use dojo report to tell us, or try another ticket." Ctrl-C stops the waiting
+  only, and says the machine keeps starting and `dojo stop` ends it. `409 lab_open` says which ticket
+  holds the hosted lab and to run `dojo stop` first.
+- The state file keeps `hosted_lab` (`id`, `item_id`) from a successful start. `dojo stop` with it
+  calls `DELETE /v1/labs/current` and prints "Stopping your hosted machine. Your work in the repo is
+  safe."; `dojo status` reads `GET /v1/labs/current` and prints the state, the ticket and the stop
+  time. The `hosted_lab` entry is dropped once the API says the lab ended.
+
+**Web.** H1 for a hosted lab is `/lab` (served at `/app/lab`; one lab at a time, so no id in the
+route). The exam's `/exam/:role/machine` reuses the component in M6a. It reads `GET /v1/labs/current`
+and follows `event: machine`, with the 10 s polling fallback of 1.1.
+
+| State | H1 shows |
+|---|---|
+| none | "No hosted machine running." and a link to Today. |
+| queued | "All hosted machines are busy. You are number N in line; we will start yours as soon as one frees up." and Cancel (the `DELETE`). |
+| preparing | The four steps with their state: "Finding a machine", "Starting it", "Breaking the server on purpose", "Adding your key" (the canvas H1 board's words win where they differ; the ids stay). "Started from your terminal? This page and dojo start show the same progress." `from_pool` false adds "A new machine takes up to a minute and a half." |
+| ready | "Your machine is ready." with the ticket title, "Stops at 14:32" and Stop. The terminal slot is M5b's; learners do not reach this state before it (the flag). |
+| stopping, ended | "Your machine has stopped. Your work in the repo is safe." and Start again. `expired`: "It reached its 90 minute limit." |
+| failed | `setup`: "This ticket's setup failed on our side." with Report (the 3.9 form, `broken_ticket`) and Try again. `start_failed` and `lost`: "The machine did not start." and Try again. `queue_timeout`: "No machine freed up in 30 minutes." and Try again. |
+
+L3 for a learner with `hosted_default` and `hosted_open` gets "Start on a hosted machine" next to the
+copy box, which sends the `POST` and opens H1; while `hosted_open` is false L3, O3 and O5 keep the 3.9
+copy. A `lab_open` answer opens H1 on the lab that is running. Phone: H1 renders (it is a progress
+page); the terminal stays desktop only (2.10).
+
+**Deleting an account and suspension.** `machines.learner_id` cascades, so `delete_learner` needs no
+change: the row goes, the reconciler destroys the orphan instance within a minute. The
+`teardown_jobs` path of 3.5 arrives with M6a. A suspended learner's lab is stopped by the worker's
+timer pass; their start is `403 account_suspended`.
+
+**Tables and migrations.** Each migration states its grants (3.7). The numbers are the plan; the
+renumbering rule of 3.10 applies.
+
+| Migration | Change | `dojo_api` | `dojo_admin` |
+|---|---|---|---|
+| 00032 (PR 9) | `machines` with the columns, CHECKs and indexes above; `system_flags` rows `hosted_labs_open`, `max_concurrent_machines`, `max_free_lab_machines`, `warm_pool_size`; `prune_machines()`, called from `db/jobs/nightly.sql` | `SELECT`; `INSERT (org_id, learner_id, kind, item_id, state, runner_id, step, step_at, from_pool, queued_at, assigned_at, expires_at)`; `UPDATE (updated_at, org_id, learner_id, item_id, state, runner_id, step, step_at, from_pool, key_authorized, tries, lease_until, assigned_at, instance_id, private_ip, ready_at, expires_at, ended_at, end_reason, failure_detail)`; no `DELETE` | `SELECT` (A2 shows a learner's machine; A3 in M5b) |
+| 00033 (PR 11) | `cli_tokens.ssh_public_key` (text, CHECK at most 16,384 characters, null) | `UPDATE (updated_at, ssh_public_key)` added | none (it has no grant on `cli_tokens`) |
+
+No migration changes `events_type_check`: the hosted lab events are existing types. The grants test
+covers both migrations, including the refused `DELETE` on `machines` (absorption and endings are updates, R19 and R20). Section 3.3 carries the column
+lists.
+
+**Build order.** Small PRs, one concern each, under about 300 lines of code where possible, tests and
+docs in each; one open PR per lane, as in M4. Integration runs in parallel lanes pass
+`IT_PROJECT=dojo-it-<lane>`, which also scopes their machines (R14). The API tests of PRs 14 to 21
+open `hosted_labs_open` (and set the ceilings they need) with a direct `UPDATE system_flags` on the
+migration-role connection, as the review tests flip `ai_reviews_enabled`; `make flag` (PR 22) is only
+the developer's shortcut.
+
+| PR | Lane | Concern | Needs |
+|---|---|---|---|
+| 1 | runner | `internal/runner/backend` (interface, types, `ErrNotSupported`), `cmd/dojo-runner` skeleton (`serve` with `/v1/health`, `healthcheck`, config, the local-only container guard), the `dojo-runner` target in the repo `Dockerfile` | |
+| 2 | runner | The Docker Engine API client: the allowlisted calls over the socket (including container update and self-inspect), integration test against the real daemon | 1 |
+| 3 | tls | `dojo-runner certs` (CA, both certificates, control key, host seed, owner and mode flags, idempotence and renewal) and the `internal/runnerapi` TLS configs, unit tests | 1 |
+| 4 | runner | `images/lab/Dockerfile` and the `lab-image` compose service; the CI egress allowlist for the Ubuntu archive | |
+| 5 | tls | Compose: `runner-certs`, `runner` (socket, the labeled `runner` network, `runner-secrets`), the API's `runner-tls-api` and `DOJO_RUNNER_*`; the listener bound by self-inspect (R21); scope cleanup in `make test-integration` and `make down`; integration tests: health over mTLS, a wrong or missing client certificate refused, each key file readable by its service's uid only | 2, 3, 4 |
+| 6 | runner | `internal/runner/control`: SSH exec, output tail, timeouts, host key derivation (R12) and pinning; unit tests against an in-process SSH server | 1 |
+| 7 | runner | Container `Create`, `Destroy`, `List`: subnet from the pool (R22), network, `/etc` volume, container options, uploads, waiting for SSH and systemd, the startup cgroup probe; integration test: a machine boots to `running` and is destroyed without leftovers. This test is the first check of `writable-cgroups` on the Linux CI runner (systemd cgroup driver); if it fails there, the PR records the error and stops for a ruling; it never adds `SYS_ADMIN` or privileged mode to make it pass | 5, 6 |
+| 8 | runner | Isolation integration tests: the capability set, no egress (internet, `api`, `db`, another machine, the runner's listener), scope isolation, the limit lift and its re-apply (recording whether the host refuses the write) | 7 |
+| 9 | api | Migration 00032 (`machines`, the four flags, `prune_machines()`), the grants test | |
+| 10 | catalog | `catalog.ReadBundle` (in memory, the same checks; `ExtractBundle` uses it) and `storage` `Get` for the API | |
+| 11 | api | Migration 00033 and `internal/sshkey` | |
+| 12 | runner | The runner routes (validation, `setup`, `keys`, `assign`) and the reaper (R7 with its invariant test, the limit re-apply) | 7, 11 |
+| 13 | api | The `Runner` adapter over `internal/runnerapi` and the API config (`http://` refused, required in `pre` and `pro`); `hosted_open` on `GET /v1/me` | 5, 9 |
+| 14 | api | `POST /v1/labs`: the labs budget, validation, admission under class 4 with absorption (R19), the queue insert, key storage, `ticket.started` | 11, 13 |
+| 15 | api | `GET /v1/labs/current`, the `lab` object, `event: machine` | 14 |
+| 16 | api | `DELETE /v1/labs/current` (cancel while queued, `stopping`) | 15 |
+| 17 | api | The machine worker, happy path: lease, `creating` to `warm`, the four steps to `ready`, `stopping` to `destroyed`, `lab.started` and `lab.stopped`; integration test from start to ready on the real runner | 10, 12, 16 |
+| 18 | api | Failure paths: the restart sequence (R3), `tries`, setup failure, the final states of R20, `lab.failed` | 17 |
+| 19 | api | Pool refill and head-of-line admission from the queue, queue notifications | 17 |
+| 20 | api | The timers: expiry, rotation, preparing and queue timeouts, suspension | 18 |
+| 21 | api | The reconciler (orphans, `lost`) | 18 |
+| 22 | cli | `dojo start` hosted flow, `dojo stop` and `dojo status` for a hosted lab, `hosted_open` in the gate; `make flag` | 15 (the contract), 19 (its integration test) |
+| 23 | web | H1 at `/lab`, all states, `event: machine` | 15 |
+| 24 | web | L3 "Start on a hosted machine", O3 and O5 copy keyed on `hosted_open` | 23 |
+| 25 | api | End-to-end integration test: CLI hosted start through the queue at a ceiling, the pool refill, stop, expiry, the reconciler and the reaper | 19, 20, 21, 22 |
+
+Lanes start in parallel at once: runner (1, 4), api (9, 11), catalog (10); tls starts after PR 1.
+Migration order is 00032 (PR 9) then 00033 (PR 11); if PR 11 merges first it takes 00032 and PR 9
+renumbers (3.10 rule). Size watch: PRs 7, 14, 17 and 18 are the largest; a builder who finds one over
+about 300 lines splits it again along the same seams (for example the uploads out of PR 7) and
+records the split here.
+
 ## 4. Accessibility carried into the build
 
 - Dialogs (palette, install sheet, danger zone) trap focus, restore it on close, close on Escape.
@@ -2606,6 +3143,31 @@ not designed here.
 | O0 and O3 nav | Signed-in nav before sign-in | | O0 is signed out and shows the public nav. |
 | Supporter price | | Pricing research says EUR 7 and 70; brief says EUR 9 and 90 | Brief. |
 | Accessibility statement | None | a11y review | Add a page and a footer link. |
+
+**Inside this document, resolved by the M5a contracts (section 3.11, 2026-11-30).**
+
+- Section 1.1 says the runner keeps the warm pool, while 3.3, 3.4 and ADR 0001 say the API writes
+  `machines` and the runner reads nothing of ours. The API decides the pool size and admits starts;
+  the runner hosts the machines (R1).
+- Section 8 listed the Packer AMI, the `ec2` backend, the first EC2 isolation test and
+  `hosted_sessions` under M5a, against the order note of 2026-11-20 and 1.3 (a session opens with the
+  terminal). The first three are M0b, `hosted_sessions` is M5b (R17); section 8 and `docs/plan.md`
+  now say so.
+- Section 3.3's `machines.state` had no state for a pool machine being made: `creating` is added.
+- Section 1.3 lists seven `Backend` methods; the reconciler needs an eighth, `List`.
+- Section 1.7 put every local machine on one internal network, which lets machines reach each other:
+  each gets its own, shared only with the runner (R11).
+- Section 1.3 bakes the runner's public key into the AMI; the container stand-in uploads it, with a
+  derived host key, before the container starts (R12).
+- `cli_tokens.ssh_public_key` was planned for the exam milestone; hosted labs need it first, so it
+  arrives in M5a (R10).
+- Section 3.8 asked to revisit the per-task stream caps at M5a: they stay per task, and so do the
+  start limits, until the API runs more than one task (R15).
+- `files/` in a bundle is not copied into a local lab today; a hosted lab does the same, so both
+  change together (R9).
+- The first draft of 3.11 ran systemd with the reduced capability set alone; the spike showed the
+  cgroup2 mount is then read-only and systemd exits. `writable-cgroups=true` fixes it without
+  `SYS_ADMIN`, at the cost recorded in R18.
 
 ## 7. Open questions
 
@@ -2696,11 +3258,14 @@ parallel (section 5).
   story moments and the simulated feedback round with the AI review adapter (deterministic stand-in
   locally), practice catalog, inbox and Web Push, belt marks, settings S3 and S4, PWA W1 to W5
   (migrations 00025 to 00031).
-- **M5a: Runner and pool.** Packer AMI and the lab image, runner, mTLS to the API, `Backend`
-  with `ec2` and the container backend, warm pool, machine lifecycle, `hosted_sessions`, machine
-  ceilings and the queue, machine-start rate limits, H1. First real isolation test on EC2.
+- **M5a: Runner and pool.** The contracts and the PR order are in section 3.11. The lab image (a
+  Dockerfile), the runner, mTLS to the API, the `Backend` interface with the container backend only,
+  warm pool, machine lifecycle and lifetime cap, machine ceilings and the queue, machine-start rate
+  limits, H1 on the web and in the CLI (migrations 00032 and 00033). Hosted labs stay closed to
+  learners (`hosted_labs_open` false) until M5b. The `ec2` backend, the Packer AMI and the first
+  isolation test on EC2 are M0b.
 - **M5b: Gateway and browser terminal.** SSH gateway, the browser terminal, `dojo ssh` and
-  `dojo check` on hosted labs, free hours, Supporter fair-use caps in the quota, `dojo status
+  `dojo check` on hosted labs, `hosted_sessions` and idle stop, opening `hosted_labs_open`, free hours, Supporter fair-use caps in the quota, `dojo status
   --quota` and E4. Operator A3 system switches (the machine ceilings and caps start here).
 - **M6a: Exam clock and results.** Exam definition and items, preflight, work-day screens and
   states, server clock and sweeper, answer autosave, submit, defend, results published
@@ -2724,8 +3289,8 @@ parallel (section 5).
 M7 and M8 can swap; M5a and M5b must precede M6b.
 
 **Order decided 2026-11-20:** everything is built and tested on the local stack first. M0b and
-every AWS step that hangs off it (ECS, RDS, `pre`, the CLI installer on S3, the EC2 backend and
-its first isolation test in M5a, the exam spend alarm in M6b, Bedrock and SES region checks) run
+every AWS step that hangs off it (ECS, RDS, `pre`, the CLI installer on S3, the Packer AMI, the EC2
+backend and its first isolation test (moved out of M5a), the exam spend alarm in M6b, Bedrock and SES region checks) run
 after M8 and before M9. Until then M5a and M6b use the container backend, M7 uses the local AI
 stand-in and M3 sends email through Mailpit. The order is M0a, M1 to M8 on the local stack, M0b,
 M9.

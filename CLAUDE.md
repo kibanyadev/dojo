@@ -7,7 +7,7 @@ project:
   waiting: "the first learner (FP ASIR/SMR students)"
   monthly_cost: 0
   board: "https://github.com/orgs/kibanyadev/projects/3"
-  next_gate: "M5a: runner and pool on the local container backend, queue, H1; M4 between tickets done 2026-11-29"
+  next_gate: "M5a: contracts done (3.11), build per 3.11 order"
   close_if: "no learner passes Support L1 by 2027-03-31, or local labs fail on typical student PCs and hosted machines cost more than the budget allows"
   merge: manual
 ---
