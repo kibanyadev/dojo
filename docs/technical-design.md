@@ -2710,9 +2710,18 @@ as the local Lima labs so a ticket behaves the same: systemd as PID 1, `openssh-
 `PermitRootLogin prohibit-password`, `PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
 `HostKey /usr/local/lib/dojo/host_ed25519`, `AuthorizedKeysFile /usr/local/lib/dojo/control.pub
 /usr/local/lib/dojo/learner.pub`, `AllowTcpForwarding no`, `X11Forwarding no`, `PermitTunnel no`.
-The image's own host keys are deleted at build. Compose builds it through a `lab-image` service
-(`image: dojo-lab:local`, `entrypoint: ["/bin/true"]`, `network_mode: none`), which the runner
-waits on, so `docker compose up` always has it. The CI job that builds it allows the Ubuntu archive
+The image's own host keys are deleted at build. For a clean boot under the R18 options the image
+disables `ssh.socket` (sshd runs as `ssh.service`, so it sees the uploaded host key at start), turns off
+rsyslog's `imklog`, and masks the udev units, `systemd-remount-fs` and the gettys; a machine then
+reaches `running` with no failed unit. sshd's `StrictModes` refuses keys not owned by root: every file
+the runner uploads under `/usr/local/lib/dojo` is `0:0` (`host_ed25519` 0600, the `.pub` files 0644)
+and the directory stays 0755. Compose builds the image through a `lab-image` service
+(`image: dojo-lab:local`, `entrypoint: ["/bin/true"]`, `network_mode: none`). Until the runner exists
+it sits behind the `lab` profile, because an exited one-shot with no dependent fails
+`docker compose up --wait`, and `make test-integration` builds it with `--profile lab build lab-image`.
+PR 5 drops the profile (Compose refuses a `depends_on` on a service in an inactive profile) and the
+runner declares `depends_on: lab-image: condition: service_completed_successfully`, so
+`docker compose up --wait` builds and runs it with the stack. The CI job that builds it allows the Ubuntu archive
 hosts in Harden Runner's egress list.
 
 **Control access.** `internal/runner/control` dials `<private ip>:22` as `root` with the runner's
