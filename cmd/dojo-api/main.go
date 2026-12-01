@@ -127,6 +127,11 @@ func run(args []string) error {
 		hostedOpen = server.NewHostedOpen(store.Queries(), flagTTL)
 		labs = &server.Labs{Starter: store, Reader: store, Canceler: store, Open: hostedOpen}
 		go logRunnerHealth(ctx, runner)
+		machineEvery, machineBatch, err := server.ParseMachine(os.Getenv)
+		if err != nil {
+			return err
+		}
+		go server.RunMachineWorker(ctx, &server.MachineWorker{Store: store, Runner: runner, Bundles: objects, Batch: machineBatch}, machineEvery)
 	}
 
 	pushCfg, err := server.ParsePush(os.Getenv)

@@ -18,6 +18,7 @@ import (
 // hostedLabs opens the flag and sets the ceilings with the migration role, and puts everything back at the end.
 func hostedLabs(t *testing.T, maxConcurrent, maxFree int) {
 	t.Helper()
+	quietMachines(t)
 	set := func(open string, c, f int) {
 		asOwner(t, "DELETE FROM machines")
 		asOwner(t, "UPDATE system_flags SET value = '"+open+"'::jsonb WHERE key = 'hosted_labs_open'")
