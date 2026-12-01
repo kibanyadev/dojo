@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ type seen struct{ method, uri, ctype, body string }
 func fake(t *testing.T, status int, reply string) (*Client, *[]seen) {
 	t.Helper()
 	var got []seen
-	dir, err := os.MkdirTemp("/tmp", "dk")
+	dir, err := os.MkdirTemp(sockDir(), "dk")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +301,7 @@ func TestBoundedBodyAndTimeout(t *testing.T) {
 		t.Errorf("oversized error body = %v", err)
 	}
 
-	dir, _ := os.MkdirTemp("/tmp", "dk")
+	dir, _ := os.MkdirTemp(sockDir(), "dk")
 	defer os.RemoveAll(dir)
 	l, _ := net.Listen("unix", filepath.Join(dir, "d.sock"))
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
@@ -317,7 +318,7 @@ func TestBoundedBodyAndTimeout(t *testing.T) {
 
 func TestRedirectsAreNotFollowed(t *testing.T) {
 	var hits int
-	dir, _ := os.MkdirTemp("/tmp", "dk")
+	dir, _ := os.MkdirTemp(sockDir(), "dk")
 	defer os.RemoveAll(dir)
 	l, _ := net.Listen("unix", filepath.Join(dir, "d.sock"))
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -332,4 +333,12 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 	if !errors.As(err, &ae) || ae.Status != 307 || hits != 1 {
 		t.Errorf("err = %v, hits = %d", err, hits)
 	}
+}
+
+// sockDir keeps unix socket paths short (macOS caps them near 104 bytes); Windows has no /tmp.
+func sockDir() string {
+	if runtime.GOOS == "windows" {
+		return os.TempDir()
+	}
+	return "/tmp"
 }
