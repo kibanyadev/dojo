@@ -62,3 +62,13 @@ SELECT m.id, m.item_id, coalesce(i.title, '')::text AS item_title, m.state, m.st
 FROM machines m
 LEFT JOIN catalog_items i ON i.id = m.item_id
 WHERE m.id = $1;
+
+-- The learner's current lab (design 3.11): the active row, a stopping one while nothing is active, else
+-- the newest ended or failed row of the last 10 minutes, so H1 can draw the outcome.
+-- name: GetCurrentLabID :one
+SELECT id FROM machines
+WHERE learner_id = $1 AND kind = 'lab'
+  AND (state IN ('queued', 'preparing', 'ready', 'running', 'paused', 'stopping', 'checking')
+       OR ended_at > clock_timestamp() - interval '10 minutes')
+ORDER BY (ended_at IS NULL) DESC, (state = 'stopping') ASC, created_at DESC, id DESC
+LIMIT 1;

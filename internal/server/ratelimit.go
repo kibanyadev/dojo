@@ -318,7 +318,7 @@ func isInboxWrite(pattern string) bool {
 func isLearnerRead(pattern string) bool {
 	return pattern == "GET /v1/catalog" || pattern == "GET /v1/path" || pattern == "GET /v1/today" ||
 		pattern == "GET /v1/activity" || pattern == "GET /v1/practice" || pattern == "GET /v1/checks" || pattern == "GET /v1/belt" || pattern == "GET "+onboardingPath ||
-		pattern == "GET "+pushKeyPath || pattern == "GET "+pushSubsPath || pattern == "GET "+notificationsPath
+		pattern == "GET "+labsPath+"/current" || pattern == "GET "+pushKeyPath || pattern == "GET "+pushSubsPath || pattern == "GET "+notificationsPath
 }
 
 // isLearnerWrite reports the routed patterns that take the per-learner write budget.

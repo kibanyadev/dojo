@@ -9,6 +9,8 @@ import (
 	"mime"
 	"net/http"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/kibanyadev/dojo/internal/server/repo"
 	"github.com/kibanyadev/dojo/internal/sshkey"
 )
@@ -23,9 +25,15 @@ type LabStarter interface {
 	StartLab(ctx context.Context, p repo.StartLabParams) (repo.StartLabResult, error)
 }
 
+// LabReader reads a learner's current lab.
+type LabReader interface {
+	CurrentLab(ctx context.Context, learner pgtype.UUID) (repo.GetLabViewRow, bool, error)
+}
+
 // Labs serves the hosted lab routes (design 3.11). Open reports hosted_labs_open.
 type Labs struct {
 	Starter LabStarter
+	Reader  LabReader
 	Open    func(context.Context) bool
 }
 
@@ -79,5 +87,21 @@ func (l *Labs) start(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]any{"lab": labObject(res.Lab)})
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{"lab": labObject(res.Lab)})
+	}
+}
+
+// current serves GET /v1/labs/current: the caller's own lab or null. The learner comes from the session, never the URL.
+func (l *Labs) current(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	p, _ := principalOf(r.Context())
+	row, found, err := l.Reader.CurrentLab(r.Context(), p.learner)
+	switch {
+	case err != nil:
+		slog.Error("current lab failed", "route", r.Pattern, "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+	case !found:
+		writeJSON(w, http.StatusOK, map[string]any{"lab": nil})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"lab": labObject(row)})
 	}
 }

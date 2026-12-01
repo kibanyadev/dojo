@@ -91,6 +91,24 @@ func (q *Queries) GetActiveLab(ctx context.Context, learnerID pgtype.UUID) (GetA
 	return i, err
 }
 
+const getCurrentLabID = `-- name: GetCurrentLabID :one
+SELECT id FROM machines
+WHERE learner_id = $1 AND kind = 'lab'
+  AND (state IN ('queued', 'preparing', 'ready', 'running', 'paused', 'stopping', 'checking')
+       OR ended_at > clock_timestamp() - interval '10 minutes')
+ORDER BY (ended_at IS NULL) DESC, (state = 'stopping') ASC, created_at DESC, id DESC
+LIMIT 1
+`
+
+// The learner's current lab (design 3.11): the active row, a stopping one while nothing is active, else
+// the newest ended or failed row of the last 10 minutes, so H1 can draw the outcome.
+func (q *Queries) GetCurrentLabID(ctx context.Context, learnerID pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getCurrentLabID, learnerID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getLabItem = `-- name: GetLabItem :one
 
 SELECT id, title, catalog_version
