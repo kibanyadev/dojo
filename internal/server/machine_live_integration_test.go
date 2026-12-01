@@ -40,8 +40,23 @@ func liveLabs(t *testing.T) {
 	asOwner(t, "UPDATE system_flags SET value = 'true'::jsonb WHERE key = 'hosted_labs_open'")
 	t.Cleanup(func() {
 		asOwner(t, "UPDATE system_flags SET value = 'false'::jsonb WHERE key = 'hosted_labs_open'")
+		endLiveMachines(t)
 		asOwner(t, "DELETE FROM machines")
 	})
+}
+
+// endLiveMachines has the worker destroy every machine a live test left holding an instance, so a test that
+// failed halfway never leaks a container into the next test or package (deleting the row would orphan it).
+func endLiveMachines(t *testing.T) {
+	t.Helper()
+	asOwner(t, "UPDATE machines SET state = 'stopping', end_reason = 'stopped', lease_until = NULL "+
+		"WHERE kind = 'lab' AND state IN ('creating', 'warm', 'preparing', 'ready') AND runner_id IS NOT NULL")
+	for end := time.Now().Add(90 * time.Second); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
+		if strings.TrimSpace(asOwner(t, "SELECT count(*) FROM machines WHERE state = 'stopping'")) == "0" {
+			return
+		}
+	}
+	t.Errorf("machines still stopping after 90 s: %s", asOwner(t, "SELECT id, state FROM machines WHERE state = 'stopping'"))
 }
 
 func scopeObjects(t *testing.T, kind string) []string {
@@ -119,9 +134,8 @@ func TestMachineWorkerStartToReadyToDestroyed(t *testing.T) {
 		last, seen[cur] = idx, true
 		time.Sleep(100 * time.Millisecond)
 	}
-	if !seen["preparing/boot"] {
-		t.Fatalf("never saw the boot step: %v", seen)
-	}
+	// The boot step lasts one setup exec, shorter than a poll through psql, so the stream below is what proves
+	// every step ran: it carries one event per step change.
 	row := strings.TrimSpace(asOwner(t, "SELECT key_authorized || '/' || (expires_at - ready_at) || '/' || runner_id FROM machines WHERE id = '"+id+"'"))
 	parts := strings.Split(row, "/")
 	if len(parts) != 3 || parts[0] != "true" || parts[1] != "01:30:00" {
