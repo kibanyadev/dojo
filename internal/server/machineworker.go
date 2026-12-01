@@ -79,6 +79,7 @@ func RunMachineWorker(ctx context.Context, w *MachineWorker, every time.Duration
 // call on one row (up to 150 s) never runs the lease of the next one out. It returns how many rows it moved.
 // A row whose step failed keeps its lease and is taken again when it runs out (failure paths arrive in PR 18).
 func (w *MachineWorker) Tick(ctx context.Context) (int, error) {
+	w.balancePool(ctx)
 	moved := 0
 	for i := 0; i < w.Batch; i++ {
 		if ctx.Err() != nil {
