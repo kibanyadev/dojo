@@ -44,6 +44,15 @@ func TestMachineBoots(t *testing.T) {
 	if os.Getenv(insideEnv) != "" {
 		t.Skip("runs inside the throwaway runner container")
 	}
+	runInsideRunner(t, "TestInsideRunner", 10*time.Minute)
+}
+
+// runInsideRunner compiles this package's tests for the daemon's platform and runs the named test in a
+// throwaway container that holds the socket and carries dojo.scope=<project>. extraScopes name other scopes
+// the test makes machines in: they are reaped here too, because `make test-integration` only knows its own.
+// The run is bounded by limit; the container is always removed.
+func runInsideRunner(t *testing.T, test string, limit time.Duration, extraScopes ...string) string {
+	t.Helper()
 	proj := os.Getenv("DOJO_COMPOSE_PROJECT")
 	if proj == "" {
 		t.Fatal("DOJO_COMPOSE_PROJECT is required (make test-integration sets it)")
@@ -64,14 +73,40 @@ func TestMachineBoots(t *testing.T) {
 	}
 	name := proj + "-it-container-" + uuid.NewString()[:8]
 	sh(t, "docker", "create", "--name", name, "--label", "dojo.scope="+proj, "--entrypoint", "/container.test",
-		"-e", insideEnv+"=1", "-e", "DOJO_SCOPE="+proj, "-v", sock+":/var/run/docker.sock", "dojo-lab:local",
-		"-test.run", "^TestInsideRunner$", "-test.v", "-test.count=1")
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() }) //nolint:gosec // test cleanup of our own container
+		"-e", insideEnv+"=1", "-e", "DOJO_SCOPE="+proj, "-e", "DOJO_COMPOSE_PROJECT="+proj, "-v", sock+":/var/run/docker.sock", "dojo-lab:local",
+		"-test.run", "^"+test+"$", "-test.v", "-test.count=1", "-test.timeout="+(limit-2*time.Minute).String())
+	t.Cleanup(func() {
+		_ = exec.Command("docker", "rm", "-f", name).Run() //nolint:gosec // test cleanup of our own container
+		for _, sc := range extraScopes {
+			reapScope(sc)
+		}
+	})
 	sh(t, "docker", "cp", bin, name+":/container.test")
-	out, err := exec.Command("docker", "start", "-a", name).CombinedOutput() //nolint:gosec // our own container
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", "start", "-a", name).CombinedOutput() //nolint:gosec // our own container
 	t.Logf("inside the runner container:\n%s", out)
-	if err != nil || !strings.Contains(string(out), "--- PASS: TestInsideRunner") {
-		t.Fatalf("the machine did not boot and tear down cleanly: %v", err)
+	if err != nil || !strings.Contains(string(out), "--- PASS: "+test+" ") {
+		t.Fatalf("%s did not pass inside the runner container: %v", test, err)
+	}
+	return string(out)
+}
+
+// reapScope removes the containers, networks and volumes that carry dojo.scope=scope, as the Makefile's REAP does.
+func reapScope(scope string) {
+	lbl := "label=dojo.scope=" + scope
+	list := func(args ...string) []string {
+		out, _ := exec.Command("docker", args...).Output() //nolint:gosec // fixed docker CLI, test cleanup
+		return strings.Fields(string(out))
+	}
+	for _, c := range list("ps", "-aq", "--filter", lbl) {
+		_ = exec.Command("docker", "rm", "-f", c).Run() //nolint:gosec // test cleanup of our own scope
+	}
+	for _, n := range list("network", "ls", "-q", "--filter", lbl) {
+		_ = exec.Command("docker", "network", "rm", n).Run() //nolint:gosec // test cleanup of our own scope
+	}
+	for _, v := range list("volume", "ls", "-q", "--filter", lbl) {
+		_ = exec.Command("docker", "volume", "rm", v).Run() //nolint:gosec // test cleanup of our own scope
 	}
 }
 
