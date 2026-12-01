@@ -76,6 +76,8 @@ type Auth struct {
 	Push *Push
 	// Notifications backs /v1/me/notifications; nil leaves the routes out.
 	Notifications *Notifications
+	// Labs backs POST /v1/labs; nil (no runner configured) leaves the route out.
+	Labs *Labs
 	// HostedOpen reports hosted_labs_open for GET /v1/me; nil (no runner configured) is always false.
 	HostedOpen func(context.Context) bool
 }

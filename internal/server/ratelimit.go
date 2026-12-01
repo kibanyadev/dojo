@@ -42,6 +42,13 @@ const (
 	betweenBurst = 60
 	betweenPer   = time.Minute
 
+	// Hosted lab starts (design 3.11, R15): 5 per learner, one back every 2 minutes, and 30 per client IP an
+	// hour (a school class behind one NAT). A repeat for the active lab spends one too.
+	labsBurst   = 5
+	labsPer     = 10 * time.Minute
+	labsIPBurst = 30
+	labsIPPer   = time.Hour
+
 	maxKeys    = 50_000
 	sweepEvery = 30 * time.Second
 	// capSweepEvery bounds how often a full table is swept before evicting.
@@ -147,6 +154,8 @@ type RateLimits struct {
 	Bundle Limiter
 	// Between is keyed by learner id and covers the between-tickets writes (POST /v1/items/{id}/{action}).
 	Between Limiter
+	// Labs is keyed by learner id and LabsIP by client IP; both cover POST /v1/labs, taken before the body is read.
+	Labs, LabsIP Limiter
 	// Stream is keyed by learner id and covers connections to GET /v1/stream; nil disables it.
 	Stream Limiter
 	// Callback is taken inside the sign-in callback, after the state cookie checks out and before any GitHub call.
@@ -165,6 +174,8 @@ func NewRateLimits(hops int) *RateLimits {
 		Read:          newMemLimiter(readBurst, readPer, maxKeys, time.Now),
 		Bundle:        newMemLimiter(bundleBurst, bundlePer, maxKeys, time.Now),
 		Between:       newMemLimiter(betweenBurst, betweenPer, maxKeys, time.Now),
+		Labs:          newMemLimiter(labsBurst, labsPer, maxKeys, time.Now),
+		LabsIP:        newMemLimiter(labsIPBurst, labsIPPer, maxKeys, time.Now),
 		Stream:        newMemLimiter(streamBurst, readPer, maxKeys, time.Now),
 		Callback:      newMemLimiter(authBurst, authPer, maxKeys, time.Now),
 		Hops:          hops,
@@ -194,6 +205,10 @@ func (rl *RateLimits) wrap(mux *http.ServeMux, next http.Handler) http.Handler {
 		var betweenKey string
 		if p, authed := principalOf(r.Context()); authed && rl.Between != nil && (((pattern == "POST "+itemsPrefix || pattern == "PUT "+itemsPrefix) && isItemWrite(r)) || isInboxWrite(pattern)) {
 			betweenKey = "learner:" + p.learner.String()
+		}
+		var labsKey string
+		if p, authed := principalOf(r.Context()); authed && rl.Labs != nil && pattern == "POST "+labsPath {
+			labsKey = "learner:" + p.learner.String()
 		}
 		isStart := pattern == "POST "+startPath && r.URL.Path == startPath
 		switch {
@@ -240,6 +255,18 @@ func (rl *RateLimits) wrap(mux *http.ServeMux, next http.Handler) http.Handler {
 				key = clientKey(r, rl.Hops)
 			}
 			if ok, retry := lim.Allow(key); !ok {
+				refuse(retry)
+				return
+			}
+		}
+		if labsKey != "" {
+			if rl.LabsIP != nil {
+				if ok, retry := rl.LabsIP.Allow(clientKey(r, rl.Hops)); !ok {
+					refuse(retry)
+					return
+				}
+			}
+			if ok, retry := rl.Labs.Allow(labsKey); !ok {
 				refuse(retry)
 				return
 			}
