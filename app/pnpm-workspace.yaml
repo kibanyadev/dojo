@@ -1,3 +1,7 @@
 # Dependency install scripts stay off: nothing here needs one. Add an entry only with a reason.
 strictDepBuilds: true
 allowBuilds: {}
+
+# GHSA-ghv9-86vm-4v8m (critical) in cross-spawn 7.0.6, pulled only by eslint (dev). Drop once eslint requires >= 7.1.0.
+overrides:
+  cross-spawn: 7.1.0
