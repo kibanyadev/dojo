@@ -12,6 +12,7 @@ const machinesGH = "9032"
 // machinesLearner inserts one learner for machine rows and removes it (and so its machines) at the end.
 func machinesLearner(t *testing.T) string {
 	t.Helper()
+	quietMachines(t)
 	clean := func() {
 		asOwner(t, "DELETE FROM machines")
 		asOwner(t, "DELETE FROM learners WHERE github_id = "+machinesGH)
