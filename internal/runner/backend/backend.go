@@ -40,7 +40,6 @@ type Owner struct {
 // ExecRequest is a script run as root over the control SSH.
 type ExecRequest struct {
 	Script  []byte
-	Stdin   []byte
 	Timeout time.Duration
 }
 

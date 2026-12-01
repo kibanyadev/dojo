@@ -2579,7 +2579,7 @@ terminal next to it.
 | R9 | The setup step sends `setup.sh` only (bytes read by the API from the verified bundle), piped to `bash -s` as root, like a local lab. `files/` is not copied, as in a local lab today. | Hosted and local labs run a ticket the same way; whichever later PR copies `files/` into local labs does it for hosted ones too. The runner needs no object store access. |
 | R10 | The learner's key comes from the CLI on `dojo start`, is stored on the calling CLI token, and a web start uses the newest token's key. No key on file is not an error: the `key` step is `skipped`. | The web has no key; the browser terminal (M5b) does not need one; `cli_tokens.ssh_public_key` was planned anyway (3.3) and moves here from the exam milestone. |
 | R11 | Each machine container gets its own internal Docker network, shared only with the runner. | One shared internal network would let machines reach each other; `enable_icc=false` would also cut the runner off. |
-| R12 | Machine SSH host keys are derived per machine from a runner secret (HKDF-SHA256 over the machine id to an Ed25519 seed) and pinned by the runner. | No trust on first use, nothing to store, and a runner restart still verifies every machine. A learner who reads their own machine's host key learns nothing about another. |
+| R12 | Machine SSH host keys are derived per machine from a runner secret (HKDF-SHA256 to an Ed25519 seed: secret = the 32-byte runner seed, no salt, info = `"dojo machine ssh host key v1:" + runner_id`, 32 bytes out) and pinned by the runner. | No trust on first use, nothing to store, and a runner restart still verifies every machine. A learner who reads their own machine's host key learns nothing about another. |
 | R13 | The container backend talks to the Docker Engine API through a small client of our own over the Unix socket, limited to the calls listed below, with every request body built by our code from validated values. | The official client pulls dozens of modules for about ten endpoints (1.2 supply chain), and an allowlist in code is the only way to keep the socket's power narrow. |
 | R14 | Machine containers and their networks and volumes carry the label `dojo.scope=<compose project>`; the runner lists and reaps only its own scope, and `make test-integration` and `make down` remove what carries their scope. | Containers made through the socket are not part of the compose project, so `compose down -v` would leave them behind, and parallel lanes (`IT_PROJECT=dojo-it-<lane>`) must not touch each other's machines. |
 | R15 | Start rate limits stay in memory per API task, like every other budget. | The ceilings, the queue and the one-lab rule are global (Postgres) and are what protects the pool; the per-task limits only slow a single client. This answers the "revisit at M5a" of 3.8: shared counters come only when the API runs more than one task (M0b sizing). |
@@ -2629,8 +2629,9 @@ type Backend interface {
 ```
 
 `Spec` is `{ID uuid, Kind "lab"}`; `Instance` is `{MachineID, InstanceID, PrivateIP, Kind,
-CreatedAt}`; `Owner` is `{LearnerID, ItemID}`; `ExecRequest` is `{Script []byte, Stdin []byte,
-Timeout}`; `ExecResult` is `{ExitCode int, Output []byte (the last 16 KiB), Duration}`.
+CreatedAt}`; `Owner` is `{LearnerID, ItemID}`; `ExecRequest` is
+`{Script []byte, Timeout}`; `ExecResult` is
+`{ExitCode int, Output []byte (the last 16 KiB), Duration}`.
 
 **The container backend.** Engine API version pinned (`/v1.44`, Docker 25 or later), over
 `/var/run/docker.sock`. The only calls: image inspect, network create, list, inspect, connect, disconnect
@@ -2728,7 +2729,11 @@ hosts in Harden Runner's egress list.
 **Control access.** `internal/runner/control` dials `<private ip>:22` as `root` with the runner's
 Ed25519 control key and checks the host key against the derived one; anything else aborts. A script
 goes on stdin to `bash -s`; output is cut to the last 16 KiB on a UTF-8 boundary, NUL bytes become
-U+FFFD, and it is never logged. Every call has a timeout (setup 120 s, keys 15 s). Nothing that comes
+U+FFFD, and it is never logged. Every call has a timeout (setup 120 s, keys 15 s). Output is stdout and stderr
+merged into one tail. The runner also writes `learner.pub` through `control.WriteFile`: the data goes on
+stdin to a fixed command (path from an allowlist, mode from a fixed set, at most 16 KiB) that writes a
+temp file in the same directory as `root:root` and renames it over the target. Learner keys never travel
+inside a script. The end of the timeout closes the socket, so no server can hold a call open. Nothing that comes
 back from a machine is trusted: it is data returned to the API, never parsed as instructions.
 
 **mTLS between the API and the runner.** Production path, local CA:
