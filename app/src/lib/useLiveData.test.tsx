@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACTIVITY_KEY, CHECKS_KEY, fetchToday, itemKey, PATH_KEY, PRACTICE_KEY, resetReadBlock, TODAY_KEY, ticketKey, type Ticket } from './read';
 import { INBOX_KEY } from './inbox';
+import { LAB_KEY } from './lab';
 import { PROGRESS_DEBOUNCE_MS, useLiveData } from './stream';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -157,7 +158,7 @@ describe('useLiveData', () => {
       sources[0]!.emit('ready');
       vi.advanceTimersByTime(0);
     });
-    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([PATH_KEY, TODAY_KEY, ACTIVITY_KEY, CHECKS_KEY, PRACTICE_KEY, ['ticket'], ['item'], INBOX_KEY]);
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([PATH_KEY, TODAY_KEY, ACTIVITY_KEY, CHECKS_KEY, PRACTICE_KEY, ['ticket'], ['item'], INBOX_KEY, LAB_KEY]);
   });
 
   it('refetches today, path and that item when an item completes', async () => {
@@ -190,6 +191,19 @@ describe('useLiveData', () => {
       vi.advanceTimersByTime(PROGRESS_DEBOUNCE_MS);
     });
     expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('refetches the current lab once for a burst of machine events, 500 ms later', async () => {
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    await act(async () => {
+      sources[0]!.emit('machine', '{"id":"l1","state":"preparing"}');
+      sources[0]!.emit('machine', '{"id":"l1","state":"ready"}');
+    });
+    expect(invalidate).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(PROGRESS_DEBOUNCE_MS);
+    });
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([LAB_KEY]);
   });
 
   it('refetches the inbox queries once for a burst of inbox events, 500 ms later', async () => {

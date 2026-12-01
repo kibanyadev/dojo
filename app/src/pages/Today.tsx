@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode, type Ref } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { AppFrame } from '../components/AppFrame';
@@ -45,12 +45,12 @@ export const ticketHref = (id: string) => `/t/${id.split('/').map(encodeURICompo
 const shortId = (id: string) => id.slice(id.indexOf('/') + 1);
 
 /** The title with its last two words picked out by the accent gradient, as the board does. */
-export function Headline({ text }: { text: string }) {
+export function Headline({ text, headingRef }: { text: string; headingRef?: Ref<HTMLHeadingElement> }) {
   const words = text.split(' ');
   const head = words.length > 3 ? words.slice(0, -2).join(' ') + ' ' : '';
   const tail = words.length > 3 ? words.slice(-2).join(' ') : text;
   return (
-    <h1 className="m-0 text-[32px] leading-[1.08] font-extrabold tracking-[-1px] md:text-[44px] md:leading-[1.05] md:tracking-[-1.4px]">
+    <h1 ref={headingRef} tabIndex={headingRef ? -1 : undefined} className="m-0 text-[32px] leading-[1.08] font-extrabold tracking-[-1px] md:text-[44px] md:leading-[1.05] md:tracking-[-1.4px]">
       {head}
       <span style={{ background: 'var(--hlbg)', WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }}>{tail}</span>
     </h1>
