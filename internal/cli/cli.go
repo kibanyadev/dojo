@@ -33,7 +33,7 @@ Usage:
                           create a fresh lab and break it for the ticket; also lets your
                           SSH key into the lab and sets up "ssh dojo" (--key picks the
                           key, a private or .pub path, from now on; --hosted asks for a
-                          hosted lab, which is coming soon)
+                          hosted lab, which needs hosted labs to be open)
   dojo status             show the current ticket, lab, login and waiting events
   dojo ssh                open a terminal inside the lab (or: ssh dojo)
   dojo hint               show the next hint for the current ticket
@@ -88,6 +88,8 @@ type App struct {
 	Getenv func(string) string
 	// pushTried is set once a command has pushed (or tried to), so it is not retried at its end.
 	pushTried bool
+	// hostedCap replaces hostedFollowMax in tests; zero keeps the default.
+	hostedCap time.Duration
 }
 
 // commands are the names usage stats may record; anything else (help, a typo) is never counted.
@@ -204,7 +206,16 @@ func (a *App) run(ctx context.Context, args []string) error {
 		return a.logout(ctx, lf)
 	}
 	if cmd == "start" {
-		if err := a.hostedGate(ctx, *hosted); err != nil {
+		isHosted, err := a.hostedGate(ctx, *hosted)
+		if err != nil {
+			return err
+		}
+		if isHosted {
+			return a.startHosted(ctx, positional[0], *key)
+		}
+	}
+	if cmd == "stop" {
+		if done, err := a.stopHosted(ctx); done {
 			return err
 		}
 	}
