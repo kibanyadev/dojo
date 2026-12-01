@@ -12,6 +12,8 @@ export interface Me {
   analytics_consent: boolean | null;
   /** Hosted labs are open and a runner is configured (3.11); absent on an older API, read as false. */
   hosted_open?: boolean;
+  /** The learner chose hosted labs (O3 or Settings); absent on an older API, read as false. */
+  hosted_default?: boolean;
 }
 
 export const ME_KEY = ['me'] as const;

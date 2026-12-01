@@ -1,10 +1,13 @@
 import { useState, type ReactNode } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
+import { HostedStart } from '../components/HostedStart';
 import { Mentor } from '../components/Mentor';
 import { OnboardingFrame } from '../components/OnboardingFrame';
 import { firstView, useFirstTicketLive, type FirstView } from '../lib/firstTicket';
+import { fetchLab, LAB_KEY } from '../lib/lab';
 import { Markdown } from '../lib/markdown';
+import { useMe } from '../lib/me';
 import { useOnboarding, type CommitState, type Onboarding } from '../lib/onboarding';
 import { leaveStep } from '../lib/onboardingLive';
 import { useTicket } from '../lib/read';
@@ -20,6 +23,8 @@ const MENTOR: Record<FirstView, string> = {
   passed: 'First ticket done. That is a real commit on your own repo.',
 };
 
+const HOSTED_OPEN_MENTOR = 'Your key and repo are ready. Start your first ticket on a hosted machine, then read the ticket while it boots.';
+
 const STATUS: Record<FirstView, string> = {
   hosted: 'Hosted labs are coming soon.',
   start: 'Waiting for dojo start on your computer...',
@@ -29,6 +34,14 @@ const STATUS: Record<FirstView, string> = {
   lost: 'The lab stopped. Start it again.',
   passed: 'Passed.',
 };
+
+/** The O5 status line for a hosted-default learner: a running hosted lab is never "not started". */
+function hostedStatus(state: string | undefined): string {
+  if (state === 'ready') return 'Your hosted machine is ready.';
+  if (state === 'queued' || state === 'preparing') return 'Your hosted lab is getting ready.';
+  if (state === 'stopping') return 'Your hosted lab is stopping.';
+  return 'Your hosted lab is not started yet.';
+}
 
 function CommitLine({ state, url }: { state: CommitState | null; url: string | null | undefined }) {
   switch (state) {
@@ -79,6 +92,8 @@ function Ticket({ first, state }: { first: NonNullable<Onboarding['first_ticket'
   const ticket = useTicket(id);
   const [busy, setBusy] = useState(false);
   const progress = ticket.data?.progress;
+  const hostedOpen = useMe().data?.hosted_open === true;
+  const hostedLab = useQuery({ queryKey: LAB_KEY, queryFn: fetchLab, retry: false, enabled: hostedOpen }).data;
   const view = firstView(state.hosted_default === true, first.state ?? null, progress);
   const started = view !== 'start' && view !== 'hosted' && view !== 'lost';
   const commit = first.commit_state ?? progress?.passed_commit_state ?? null;
@@ -95,7 +110,7 @@ function Ticket({ first, state }: { first: NonNullable<Onboarding['first_ticket'
     <div className="grid grid-cols-1 gap-6 md:grid-cols-[1fr_1.15fr] md:gap-10">
       <div className="flex flex-col gap-4 md:gap-5">
         <Headline text="Your first ticket" />
-        <Mentor>{MENTOR[view]}</Mentor>
+        <Mentor>{view === 'hosted' && hostedOpen ? HOSTED_OPEN_MENTOR : MENTOR[view]}</Mentor>
         <section aria-label="Ticket" className="flex flex-col gap-2.5 rounded-2xl border border-line bg-surface p-4 md:p-5">
           <span className="font-mono text-xs text-muted">{id}</span>
           <h2 className="m-0 text-[17px] font-extrabold">{ticket.data?.title ?? title}</h2>
@@ -116,15 +131,30 @@ function Ticket({ first, state }: { first: NonNullable<Onboarding['first_ticket'
       </div>
       <div className="flex flex-col gap-[18px] rounded-[20px] border border-line bg-surface p-4 md:p-7">
         {view === 'hosted' ? (
-          <section aria-label="Hosted lab" className="flex flex-col gap-2.5">
-            <h2 className="m-0 text-[17px] font-extrabold">Hosted labs are coming soon</h2>
-            <p className="m-0 text-sm leading-[1.5] text-fg2">
-              You chose a hosted lab, and <span className="font-mono">dojo start</span> will say the same. Turn the hosted default off in Settings to start a local lab.
-            </p>
-            <Link to="/settings" className="self-start text-[15px] font-bold text-accentink">
-              Open settings
-            </Link>
-          </section>
+          hostedOpen ? (
+            <section aria-label="Hosted lab" className="flex flex-col gap-2.5">
+              <h2 className="m-0 text-[17px] font-extrabold">Start on a hosted machine</h2>
+              <p className="m-0 text-sm leading-[1.5] text-fg2">
+                You chose a hosted lab. Start it here, or run <span className="font-mono">dojo start</span> in your terminal. Turn the hosted default off in Settings to start a local lab.
+              </p>
+              <div className="flex flex-wrap items-start gap-3">
+                <HostedStart itemId={id} />
+                <Link to="/settings" className="inline-flex h-11 items-center text-[15px] font-bold text-accentink">
+                  Open settings
+                </Link>
+              </div>
+            </section>
+          ) : (
+            <section aria-label="Hosted lab" className="flex flex-col gap-2.5">
+              <h2 className="m-0 text-[17px] font-extrabold">Hosted labs are coming soon</h2>
+              <p className="m-0 text-sm leading-[1.5] text-fg2">
+                You chose a hosted lab, and <span className="font-mono">dojo start</span> will say the same. Turn the hosted default off in Settings to start a local lab.
+              </p>
+              <Link to="/settings" className="self-start text-[15px] font-bold text-accentink">
+                Open settings
+              </Link>
+            </section>
+          )
         ) : (
           <ol className="m-0 flex list-none flex-col gap-4 p-0">
             <Step n={1} done={started} title="Start the lab">
@@ -145,7 +175,7 @@ function Ticket({ first, state }: { first: NonNullable<Onboarding['first_ticket'
         )}
         <p role="status" className={`m-0 flex items-center gap-2.5 rounded-xl px-3.5 py-3 text-sm font-bold ${view === 'passed' ? 'bg-oksoft text-ok' : 'bg-surface2 text-fg2'}`}>
           {view === 'passed' ? <span aria-hidden="true">✓</span> : <span aria-hidden="true" className="size-2.5 animate-pulse rounded-full bg-accent" />}
-          {STATUS[view]}
+          {view === 'hosted' && hostedOpen ? hostedStatus(hostedLab?.state) : STATUS[view]}
         </p>
         {view === 'passed' && <CommitLine state={commit} url={progress?.passed_commit_url} />}
         <button
