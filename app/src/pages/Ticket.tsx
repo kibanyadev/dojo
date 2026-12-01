@@ -2,10 +2,11 @@ import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
 import { AppFrame } from '../components/AppFrame';
+import { HostedStart } from '../components/HostedStart';
 import { ReportDialog } from '../components/ReportDialog';
 import { Inline, Markdown } from '../lib/markdown';
 import { useMobile } from '../lib/phone';
-import { ME_KEY, type Me } from '../lib/me';
+import { ME_KEY, useMe, type Me } from '../lib/me';
 import { openHint, READ_MESSAGES, ReadError, ticketKey, useTicket, type Hint, type ReadFailure, type Ticket, type TicketProgress } from '../lib/read';
 import { OFFLINE_WRITE_NOTE, useOffline } from '../lib/offline';
 import { useLiveData } from '../lib/stream';
@@ -125,7 +126,19 @@ function Stat({ value, label }: { value: string; label: string }) {
 
 /** The state card: what the lab is doing and the one next step. */
 function LabCard({ ticket, view, progress }: { ticket: Ticket; view: View; progress: TicketProgress | null }) {
+  const me = useMe().data;
+  // 3.11: the button is for a learner who chose hosted labs; a lab that did not start is the rescue path, so it shows there on `hosted_open` alone.
+  const hosted = me?.hosted_open === true && (me.hosted_default === true || view === 'failed');
   const start = `dojo start ${ticket.id}`;
+  // The copy box, with "Start on a hosted machine" beside it while hosted labs are open (3.11).
+  const startRow = hosted ? (
+    <div className="flex flex-wrap items-start gap-2.5">
+      <CopyCommand command={start} />
+      <HostedStart itemId={ticket.id} />
+    </div>
+  ) : (
+    <CopyCommand command={start} />
+  );
   const doctor = (
     <p className="m-0 text-[13px] text-muted">
       If the CLI seems stuck, run <Cmd>dojo doctor</Cmd>.
@@ -137,7 +150,7 @@ function LabCard({ ticket, view, progress }: { ticket: Ticket; view: View; progr
         <section aria-label="Your lab" className={card}>
           <h2 className={cardTitle}>Start this ticket</h2>
           <p className="m-0 text-sm leading-normal text-fg2">Run this in your terminal. It boots your lab and sets up the ticket in ~/dojo.</p>
-          <CopyCommand command={start} />
+          {startRow}
         </section>
       );
     case 'starting':
@@ -157,8 +170,8 @@ function LabCard({ ticket, view, progress }: { ticket: Ticket; view: View; progr
           <p className="m-0 text-sm leading-normal text-fg2">
             Run <Cmd>dojo doctor</Cmd> to see what is in the way, then start again.
           </p>
-          <CopyCommand command={start} />
-          <p className="m-0 text-[13px] text-muted">An online lab is not available yet.</p>
+          {startRow}
+          {!hosted && <p className="m-0 text-[13px] text-muted">An online lab is not available yet.</p>}
         </section>
       );
     case 'expired':
@@ -171,7 +184,7 @@ function LabCard({ ticket, view, progress }: { ticket: Ticket; view: View; progr
           <p className="m-0 text-sm leading-normal text-fg2">
             Your lab was marked expired after 7 days without a report from the CLI. Run <Cmd>dojo start</Cmd> again.
           </p>
-          <CopyCommand command={start} />
+          {startRow}
           {doctor}
         </section>
       );
@@ -180,7 +193,7 @@ function LabCard({ ticket, view, progress }: { ticket: Ticket; view: View; progr
         <section aria-label="Your lab" className={card}>
           <h2 className={cardTitle}>Your lab is stopped</h2>
           <p className="m-0 text-sm leading-normal text-fg2">Work stays in your repo. Start it again and continue where the ticket is.</p>
-          <CopyCommand command={start} />
+          {startRow}
         </section>
       );
     case 'passed': {
@@ -223,7 +236,7 @@ function LabCard({ ticket, view, progress }: { ticket: Ticket; view: View; progr
               {Array.from({ length: ticket.hint_count }, (_, i) => `hint ${i + 1}`).join(' · ')} open
             </p>
           )}
-          <CopyCommand command={start} />
+          {startRow}
           <p className="m-0 text-[13px] text-muted">Running it again restarts the same ticket from the broken state. It doesn&apos;t change your progress.</p>
         </section>
       );

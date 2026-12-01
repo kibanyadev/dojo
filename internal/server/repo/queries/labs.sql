@@ -76,12 +76,13 @@ LIMIT 1;
 -- DELETE /v1/labs/current (design 3.11). One guarded update on the caller's own active row (the one-active index
 -- allows one): a queued row holds no instance and ends at once, destroyed with its ended_at (R20); any other
 -- active row goes to stopping and the worker destroys it. Takes no class 4 lock: it only moves one row out of
--- the counted states or from queued to ended, never into one.
+-- the counted states or from queued to ended, never into one. It frees the lease, so a worker that holds the
+-- row for a step does not delay the destroy by the rest of its 3 minutes.
 -- name: CancelActiveLab :one
 UPDATE machines SET
     state = CASE WHEN state = 'queued' THEN 'destroyed' ELSE 'stopping' END,
     ended_at = CASE WHEN state = 'queued' THEN clock_timestamp() END,
-    end_reason = 'canceled', updated_at = now()
+    end_reason = 'canceled', lease_until = NULL, updated_at = now()
 WHERE learner_id = $1 AND kind = 'lab' AND state IN ('queued', 'preparing', 'ready', 'running', 'paused')
 RETURNING id, item_id, state, queued_at;
 
