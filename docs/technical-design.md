@@ -2660,7 +2660,7 @@ for the container and network and `dojo-m-<machine id>-state` for the volume; ev
 4. Archive upload of `/usr/local/lib/dojo/`: `host_ed25519` (the derived host key, 0600),
    `control.pub` (the runner's control key) and an empty `learner.pub`.
 5. Start, then poll the control SSH every 500 ms until it answers with the pinned host key, 120 s at
-   most; then `systemctl is-system-running --wait` must report `running` or `degraded` (10 s).
+   most; then `systemctl is-system-running --wait` must report `running` or `degraded` (60 s).
 
 `Destroy` removes the container (`force`), the volume and the network (the runner disconnects
 itself first), each "not found" counting as done, and answers only once all three are gone. `List`

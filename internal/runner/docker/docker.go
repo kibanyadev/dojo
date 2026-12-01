@@ -328,7 +328,7 @@ type MachineSpec struct {
 	PidsLimit   int64
 	NanoCPUs    int64
 	Labels      map[string]string // must carry dojo.scope
-	Cmd         []string          // tests only: machines run the image's own entrypoint
+	Cmd         []string          // the startup cgroup probe and tests only: machines run the image's own entrypoint
 }
 
 var machineCaps = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETPCAP",
@@ -384,8 +384,9 @@ type ContainerInfo struct {
 	ID      string `json:"Id"`
 	Created string
 	State   struct {
-		Running bool
-		Status  string
+		Running  bool
+		Status   string
+		ExitCode int
 	}
 	Config     struct{ Labels map[string]string }
 	HostConfig struct {
@@ -440,6 +441,10 @@ type ListedContainer struct {
 	Created int64
 	State   string
 	Labels  map[string]string
+	// NetworkSettings carries each attached network's address, as the list answers it.
+	NetworkSettings struct {
+		Networks map[string]struct{ IPAddress, NetworkID string }
+	}
 }
 
 // ContainerList lists all containers carrying every given label filter ("k" or "k=v"); at least one

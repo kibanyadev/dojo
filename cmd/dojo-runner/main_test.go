@@ -19,9 +19,9 @@ func TestLoadConfig(t *testing.T) {
 		wantErr string
 	}{
 		{"local defaults", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo"},
-			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:8444", Port: "8443", Socket: "/var/run/docker.sock", SecretsDir: "/run/dojo-runner"}, ""},
+			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:8444", Port: "8443", Socket: "/var/run/docker.sock", SecretsDir: "/run/dojo-runner", LabImage: "dojo-lab:local"}, ""},
 		{"health port override", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "9000"},
-			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:9000", Port: "8443", Socket: "/var/run/docker.sock", SecretsDir: "/run/dojo-runner"}, ""},
+			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:9000", Port: "8443", Socket: "/var/run/docker.sock", SecretsDir: "/run/dojo-runner", LabImage: "dojo-lab:local"}, ""},
 		{"container outside local", map[string]string{"DOJO_ENV": "pro", "DOJO_SCOPE": "dojo"}, config{}, "DOJO_ENV=local"},
 		{"local in capitals", map[string]string{"DOJO_ENV": "LOCAL", "DOJO_SCOPE": "dojo"}, config{}, "DOJO_ENV=local"},
 		{"env unset", map[string]string{"DOJO_SCOPE": "dojo"}, config{}, "DOJO_ENV=local"},
@@ -32,7 +32,7 @@ func TestLoadConfig(t *testing.T) {
 		{"bad api port", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_PORT": "0"}, config{}, "DOJO_RUNNER_PORT"},
 		{"api port clash", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_PORT": "8444"}, config{}, "same port"},
 		{"overrides", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_PORT": "9443", "DOJO_DOCKER_SOCKET": "/s.sock", "DOJO_RUNNER_SECRETS_DIR": "/x"},
-			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:8444", Port: "9443", Socket: "/s.sock", SecretsDir: "/x"}, ""},
+			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:8444", Port: "9443", Socket: "/s.sock", SecretsDir: "/x", LabImage: "dojo-lab:local"}, ""},
 		{"signed port", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "+8444"}, config{}, "DOJO_RUNNER_HEALTH_PORT"},
 	}
 	for _, tt := range tests {
