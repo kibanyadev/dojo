@@ -21,6 +21,7 @@ import { QuizPage } from './pages/Quiz';
 import { WritingPage } from './pages/Writing';
 import { InboxPage } from './pages/Inbox';
 import { CelebratePage } from './pages/Celebrate';
+import { LabPage } from './pages/Lab';
 
 function Loading() {
   return (
@@ -174,6 +175,15 @@ export function TicketRoute() {
   if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
   if (me.data === null) return <Navigate to="/signin" replace />;
   return <TicketPage me={me.data} />;
+}
+
+// /app/lab (H1): the learner's hosted lab, same guard as /app.
+export function LabRoute() {
+  const me = useMe();
+  if (me.isPending) return <Loading />;
+  if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
+  if (me.data === null) return <Navigate to="/signin" replace />;
+  return <LabPage me={me.data} />;
 }
 
 // /app/story/<role>/<item>: same guard as /app.

@@ -10,6 +10,8 @@ export interface Me {
   language: string;
   usage_stats: boolean;
   analytics_consent: boolean | null;
+  /** Hosted labs are open and a runner is configured (3.11); absent on an older API, read as false. */
+  hosted_open?: boolean;
 }
 
 export const ME_KEY = ['me'] as const;

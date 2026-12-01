@@ -48,6 +48,14 @@ const evt: ProgressEvent = {
 };
 
 describe('openStream', () => {
+  it('passes the machine event on and ignores malformed data', () => {
+    const onMachine = vi.fn();
+    openStream({ ...handlers(), onMachine });
+    FakeES.all[0]!.emit('machine', '{"id":"l1","state":"preparing"}');
+    FakeES.all[0]!.emit('machine', 'not json');
+    expect(onMachine).toHaveBeenCalledOnce();
+  });
+
   it('connects to /v1/stream and syncs on ready and resync', () => {
     const h = handlers();
     openStream(h);
