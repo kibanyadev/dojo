@@ -2993,6 +2993,9 @@ uses the key of the learner's newest non-revoked token that has one, read when t
   `{"error": "lab_open", "item_id": "..."}`. Order of checks: authentication, the labs budget, the
   body, the flag, the item, then the admission transaction. Hosted labs run `ticket` and `practice`
   items alike: an event for a practice id projects into `ticket_progress` like a ticket's (3.8). The route never calls the runner.
+- **`GET /v1/labs/current`** answers whatever `hosted_labs_open` says (it only reads) and is registered with
+  `POST /v1/labs`, so without a configured runner both are `404`. For "current", `stopping` and `checking`
+  rows count as active, and an active row wins over a `stopping` one.
 - **A repeat for the same item** (`200`) returns the active lab as it is: no new row, no
   `ticket.started`, no key change. It still spends one start from the labs budget.
 - **The labs budget:** 5 starts per learner, refilled one every 2 minutes, and 30 per client IP an

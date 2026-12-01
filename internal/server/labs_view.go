@@ -28,18 +28,6 @@ type labView struct {
 
 var labStepIDs = []string{"machine", "boot", "setup", "key"}
 
-// labState is the learner's view of a machine state (design 3.11): destroyed is ended, and the
-// pool states never belong to a learner.
-func labState(s string) string {
-	switch s {
-	case "destroyed":
-		return "ended"
-	case "running", "paused", "checking":
-		return "running"
-	}
-	return s
-}
-
 // labSteps draws the four steps from the step reached: done up to it, the next one active while the
 // machine is being prepared (failed when the row failed), the rest waiting; a ready lab with no key
 // on file skips the last.
@@ -72,7 +60,7 @@ func labSteps(state string, step string, keyed bool) []labStep {
 }
 
 func labObject(m repo.GetLabViewRow) labView {
-	state := labState(m.State)
+	state := repo.LabState(m.State)
 	v := labView{
 		ID: uuidText(m.ID), ItemID: m.ItemID.String, ItemTitle: m.ItemTitle, State: state, FromPool: m.FromPool,
 		Steps: labSteps(state, m.Step.String, m.KeyAuthorized), CreatedAt: m.CreatedAt.Time.UTC().Format(time.RFC3339),

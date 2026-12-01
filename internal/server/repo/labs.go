@@ -156,6 +156,9 @@ func (s *Store) startLab(ctx context.Context, p StartLabParams) (StartLabResult,
 	if err != nil {
 		return StartLabResult{}, fmt.Errorf("read lab: %w", err)
 	}
+	if err := notifyMachine(ctx, tx, l.ID, id, in.State); err != nil {
+		return StartLabResult{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return StartLabResult{}, fmt.Errorf("commit: %w", err)
 	}
