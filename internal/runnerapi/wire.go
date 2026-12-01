@@ -1,0 +1,39 @@
+package runnerapi
+
+import "time"
+
+// Health is the answer of GET /v1/health.
+type Health struct {
+	Backend       string     `json:"backend"`
+	Scope         string     `json:"scope"`
+	CertExpiresAt *time.Time `json:"cert_expires_at,omitempty"`
+}
+
+// Machine is one entry of GET /v1/machines.
+type Machine struct {
+	ID         string    `json:"id"`
+	InstanceID string    `json:"instance_id"`
+	Kind       string    `json:"kind"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// Instance is the answer of PUT /v1/machines/{id}.
+type Instance struct {
+	ID         string    `json:"id"`
+	InstanceID string    `json:"instance_id"`
+	PrivateIP  string    `json:"private_ip"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// Owner is the body of POST /v1/machines/{id}/assign.
+type Owner struct {
+	LearnerID string `json:"learner_id"`
+	ItemID    string `json:"item_id"`
+}
+
+// ExecResult is the answer of POST /v1/machines/{id}/setup. Output is the last 16 KiB, never parsed.
+type ExecResult struct {
+	ExitCode   int    `json:"exit_code"`
+	Output     string `json:"output"`
+	DurationMS int64  `json:"duration_ms"`
+}
