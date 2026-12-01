@@ -155,7 +155,7 @@ func TestBuildBundleIsDeterministic(t *testing.T) {
 	}
 }
 
-func TestBuildBundleNormalisesCRLFScripts(t *testing.T) {
+func TestBuildBundleNormalizesCRLFScripts(t *testing.T) {
 	m := fixtureTree()
 	m["support-l1/perms-01/setup.sh"] = &fstest.MapFile{Data: []byte("a\r\nb\r\n")}
 	crlf, err := catalog.BuildBundle(m, fixtureID)
@@ -172,7 +172,7 @@ func TestBuildBundleNormalisesCRLFScripts(t *testing.T) {
 	}
 }
 
-func TestBuildBundleNormalisesCRLFTicketYAML(t *testing.T) {
+func TestBuildBundleNormalizesCRLFTicketYAML(t *testing.T) {
 	m := fixtureTree()
 	lf, err := catalog.BuildBundle(m, fixtureID)
 	if err != nil {

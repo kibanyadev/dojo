@@ -95,7 +95,7 @@ func TestFindKeyNeedsBothHalves(t *testing.T) {
 	}
 }
 
-func TestResolveKeyHonoursChoice(t *testing.T) {
+func TestResolveKeyHonorsChoice(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"id_ed25519", "work_key"} {
 		os.WriteFile(filepath.Join(dir, name), []byte("private"), 0o600)
@@ -208,7 +208,7 @@ func TestInstallPermissions(t *testing.T) {
 	}
 }
 
-func TestDirHonoursOverride(t *testing.T) {
+func TestDirHonorsOverride(t *testing.T) {
 	t.Setenv("DOJO_SSH_DIR", "/x/ssh")
 	if got, err := Dir(); err != nil || got != "/x/ssh" {
 		t.Errorf("Dir = %q, %v", got, err)

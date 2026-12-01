@@ -140,7 +140,7 @@ func TestCLICommandsLoginUnknownAccountAndDenied(t *testing.T) {
 	if _, err := state.LoadToken(); !errors.Is(err, state.ErrNoToken) {
 		t.Fatalf("a refused login stored a token: %v", err)
 	}
-	if _, err := runCLI(t, "deny", "login"); err == nil || !strings.Contains(err.Error(), "cancelled on GitHub") {
+	if _, err := runCLI(t, "deny", "login"); err == nil || !strings.Contains(err.Error(), "canceled on GitHub") {
 		t.Fatalf("denied: %v", err)
 	}
 }

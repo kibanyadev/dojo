@@ -29,7 +29,7 @@ const capitalize = (s: string) => s.slice(0, 1).toUpperCase() + s.slice(1);
 const beltName = (slug: string) => `${capitalize(slug)} belt`;
 const countWord = (n: number) => NUMBER_WORD[n] ?? String(n);
 
-/** The belt as the boards draw it: a strip with one bar per mark, held ones solid. Colour is never the only signal: the label names the count. */
+/** The belt as the boards draw it: a strip with one bar per mark, held ones solid. Color is never the only signal: the label names the count. */
 function BeltStrip({ belt, held, total }: { belt: string; held: number; total: number }) {
   const bar = belt === 'black' ? '#FFFFFF' : '#0E0F14';
   return (

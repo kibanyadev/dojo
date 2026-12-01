@@ -270,7 +270,7 @@ configuration and the adapter implementation chosen, never in the code that call
 | Database | RDS Postgres | Postgres in a container, same major version, migrations run by a one-off service | RDS backups, failover |
 | Installer, binaries, ticket bundles | S3 over CloudFront | RustFS in the `s3` compose service (S3 API, so the same `internal/storage` adapter and presigned URLs), private bucket `dojo-catalog` created by the one-off `s3-init`. MinIO was the first choice, but its community repo is archived and its images are no longer published. Presigned URLs carry `DOJO_S3_PUBLIC_ENDPOINT` (`http://localhost:9000`, the loopback port the CLI reaches), while the API connects as `s3:9000`. `Put` stages under `staging/`, verifies size and sha256, then copies to the final key and never overwrites (`ErrExists`); production expires `staging/` with a lifecycle rule and `SweepStaging` covers the stand-in. Confirm presigned URLs on a real bucket before pre: minio-go signs for the dualstack S3 host | CloudFront signing |
 | Email (E1 to E8) | SES over SMTP | Mailpit (SMTP in, web inbox to read) | Deliverability, DKIM, SNS bounce delivery (tests post a signed bounce payload to the endpoint) |
-| Payments | Stripe | `stripe-mock` (Stripe's own mock API) for Checkout and Portal calls. Webhooks are sent by a small test helper that signs them with a local signing secret, so the handler verifies signatures exactly as in production. The Stripe CLI forwarder is not used: it needs a Stripe account and the network | Real Stripe behaviour, Tax, 3-D Secure |
+| Payments | Stripe | `stripe-mock` (Stripe's own mock API) for Checkout and Portal calls. Webhooks are sent by a small test helper that signs them with a local signing secret, so the handler verifies signatures exactly as in production. The Stripe CLI forwarder is not used: it needs a Stripe account and the network | Real Stripe behavior, Tax, 3-D Secure |
 | AI hints and reviews | Bedrock | The same adapter pointed at a deterministic stand-in (fixed replies keyed on the ticket and the hint number, used by every test). An optional compose profile points it at Ollama with a small local model to try real wording | Real model quality, quotas, Bedrock spend |
 | Web analytics | PostHog Cloud EU | A browser-side analytics adapter (PostHog runs in the browser) whose local sink logs each event to the browser console, so nothing leaves the machine. The SPA module `app/src/lib/measure/` (not `analytics/`: ad blockers block `/analytics/events` paths in dev, which blanks the app) has one interface (`page`, `track`, `identify`, `reset`, `setConsent`, `setAccountConsent`) over a sink picked by `VITE_ANALYTICS_SINK` (`console` or `noop`; unset means `console` in dev builds, `noop` in production builds). Nothing reaches a sink until consent is granted; `track` takes only events declared in `events.ts`, each with an allowlist of prop keys and value kinds (anything undeclared is dropped), page views send the route pattern (never the raw URL) and none for unmatched routes, and the learner is known only through `identify(id)`. The PostHog sink plugs in later behind the same interface | PostHog itself |
 | CLI telemetry | Our endpoint | The same endpoint and table | none |
@@ -494,7 +494,7 @@ stateDiagram-v2
   Whatever is autosaved at the deadline is what is graded, and the page says so.
 - **Exam screen states** (all components of the on-call header): extra time applied ("Extra time
   on, 4:30"), running, paused with "Pause used" and a Resume button, warnings at 30, 10 and 5
-  minutes as a text banner (never colour or sound alone), expired (autosaved answers submitted),
+  minutes as a text banner (never color or sound alone), expired (autosaved answers submitted),
   clock hidden on request (the warnings stay), saved or saving, a submit confirmation that lists
   the parts done and not started, and a Leave dialog that says what happens to the clock and the
   work (the clock keeps running; leaving does not pause it). Pause is one control with one name.
@@ -1386,7 +1386,7 @@ written to a log, a trace or an error report.
   `Retry-After`; an `EventSource` does not reconnect after a non-`200`, so the page recreates it
   after 30 s when it sees that one. Both caps are per API task in M2, with no
   shared counter; revisited at M5a (section 3.11, R15), they stay per task until the API runs more than one task.
-- **Edge:** Caddy proxies `/v1/stream` with `flush_interval -1`; in AWS the `/v1/*` behaviour has
+- **Edge:** Caddy proxies `/v1/stream` with `flush_interval -1`; in AWS the `/v1/*` behavior has
   caching disabled and forwards the cookie, and CloudFront and the ALB pass the stream through.
   An edge integration test opens the stream through Caddy, posts an event with the bearer and
   reads `ready`, then the `progress` message, then a `heartbeat`; a second test kills the
@@ -3108,7 +3108,7 @@ records the split here.
 - The command palette is a combobox with `aria-activedescendant`.
 - Live regions for check results, quiz feedback and exam milestones (30, 10 and 5 minutes); polite
   unless the exam is about to end.
-- Status marks (pass, fail, warning) always carry text, never colour alone.
+- Status marks (pass, fail, warning) always carry text, never color alone.
 - `prefers-reduced-motion` turns off celebration motion and carousel animation.
 - Viewport allows zoom; 44 px touch targets on phone; `lang` per page.
 - Extra time (1.5x) is a setting the learner turns on, no proof asked.
@@ -3140,7 +3140,7 @@ records the split here.
 - Carousels (P2, landing) have a button alternative; no horizontal scroll at 320 px or 200% zoom
   except those.
 - The accessibility statement page (`/accessibility`) is linked from the footer. RD 1112/2018
-  applies if public FP centres deploy Dojo; the target is EN 301 549 with WCAG 2.2 AA, and the
+  applies if public FP centers deploy Dojo; the target is EN 301 549 with WCAG 2.2 AA, and the
   paid plan and checkout may fall under the EAA.
 
 ## 5. Delivery notes

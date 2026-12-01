@@ -9,7 +9,7 @@ export const START_PATH = '/v1/auth/github/start';
 const MESSAGES: Record<string, string> = {
   state_check: 'That sign-in attempt expired or did not match. Please try again.',
   rate_limited: 'Too many attempts. Wait a minute and try again.',
-  access_denied: 'GitHub sign-in was cancelled. You can try again when you are ready.',
+  access_denied: 'GitHub sign-in was canceled. You can try again when you are ready.',
   github_refused: 'GitHub did not accept the sign-in. Please try again.',
   github_unavailable: 'GitHub is not answering right now. Please try again in a moment.',
   suspended: 'This account is suspended.',

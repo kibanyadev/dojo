@@ -92,7 +92,7 @@ describe('bootstrap routing', () => {
     expect(container.querySelector('[role=status]')?.textContent).toContain('Confirm both boxes');
     await act(async () => router.navigate('/signin?error=access_denied'));
     await settle();
-    expect(container.querySelector('[role=status]')?.textContent).toContain('cancelled');
+    expect(container.querySelector('[role=status]')?.textContent).toContain('canceled');
   });
 
   it.each(['/', '/today', '/path', '/settings', '/settings/machines', '/t/foundations/terminal-01'])('sends a suspended account at %s to O1 with the suspended notice', async (path) => {

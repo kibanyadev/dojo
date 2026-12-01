@@ -359,7 +359,7 @@ func (a *App) deviceFlow(ctx context.Context, gh, clientID string) (string, erro
 	failures := 0
 	for {
 		if err := a.sleep(ctx, interval); err != nil {
-			return "", errors.New("login cancelled")
+			return "", errors.New("login canceled")
 		}
 		if !a.Now().Before(deadline) {
 			return "", errors.New("the code expired before it was approved; run dojo login again")
@@ -373,7 +373,7 @@ func (a *App) deviceFlow(ctx context.Context, gh, clientID string) (string, erro
 			"device_code": {dc.DeviceCode}, "grant_type": {deviceGrant}}, &tr)
 		if err != nil {
 			if ctx.Err() != nil {
-				return "", errors.New("login cancelled")
+				return "", errors.New("login canceled")
 			}
 			if failures++; failures >= maxPollErrors {
 				return "", netErr("lost contact with GitHub", err)
@@ -394,7 +394,7 @@ func (a *App) deviceFlow(ctx context.Context, gh, clientID string) (string, erro
 		case tr.Error == "expired_token" || tr.Error == "token_expired":
 			return "", errors.New("the code expired before it was approved; run dojo login again")
 		case tr.Error == "access_denied":
-			return "", errors.New("the sign-in was cancelled on GitHub; run dojo login to try again")
+			return "", errors.New("the sign-in was canceled on GitHub; run dojo login to try again")
 		default:
 			return "", fmt.Errorf("GitHub stopped the sign-in (%s); run dojo login again", firstNonEmpty(tr.Error, "unexpected answer"))
 		}
