@@ -76,6 +76,8 @@ type Auth struct {
 	Push *Push
 	// Notifications backs /v1/me/notifications; nil leaves the routes out.
 	Notifications *Notifications
+	// HostedOpen reports hosted_labs_open for GET /v1/me; nil (no runner configured) is always false.
+	HostedOpen func(context.Context) bool
 }
 
 // ParseOrigin validates PUBLIC_ORIGIN for the environment (local, pre or pro) and reports
@@ -262,6 +264,7 @@ type meResponse struct {
 	UsageStats       bool    `json:"usage_stats"`
 	AnalyticsConsent *bool   `json:"analytics_consent"`
 	HostedDefault    bool    `json:"hosted_default"`
+	HostedOpen       *bool   `json:"hosted_open,omitempty"` // GET only (design 3.11)
 }
 
 func (a Auth) me(w http.ResponseWriter, r *http.Request) {
@@ -276,7 +279,10 @@ func (a Auth) me(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthenticated")
 		return
 	}
-	writeJSON(w, http.StatusOK, newMeResponse(l))
+	out := newMeResponse(l)
+	open := a.HostedOpen != nil && a.HostedOpen(r.Context())
+	out.HostedOpen = &open
+	writeJSON(w, http.StatusOK, out)
 }
 
 func newMeResponse(l repo.Learner) meResponse {

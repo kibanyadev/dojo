@@ -203,15 +203,25 @@ services:
       # guard make an exception for (the API refuses to start in pre and pro with the origins set).
       DOJO_VAPID_PRIVATE_KEY: ${DOJO_VAPID_PRIVATE_KEY:?copy .env.example to .env}
       DOJO_PUSH_ALLOWED_ORIGINS: http://fake-push:8080
+      # The machine runner over mutual TLS (design 3.11): the API's half of the local CA, read-only.
+      DOJO_RUNNER_URL: https://runner:8443
+      DOJO_RUNNER_CA: /run/dojo-runner-tls/ca.pem
+      DOJO_RUNNER_CERT: /run/dojo-runner-tls/api.pem
+      DOJO_RUNNER_KEY: /run/dojo-runner-tls/api-key.pem
       TERMS_VERSION: ${TERMS_VERSION:?copy .env.example to .env}
       AUTH_STATE_KEY: ${AUTH_STATE_KEY:-local-dev-state-key-not-a-secret-0123456789}
       DATABASE_URL: postgres://dojo_api:${DOJO_API_DB_PASSWORD:?copy .env.example to .env}@db:5432/dojo?sslmode=disable&application_name=dojo-api
     ports:
       - "127.0.0.1:${API_PORT:-}:8080"
+    volumes:
+      - runner-tls-api:/run/dojo-runner-tls:ro
+    networks: [default, runner]
     depends_on:
       db-roles:
         condition: service_completed_successfully
       s3-init:
+        condition: service_completed_successfully
+      runner-certs:
         condition: service_completed_successfully
       mailpit:
         condition: service_healthy
@@ -372,7 +382,7 @@ services:
 
 networks:
   operator:
-  # The runner alone until PR 13 joins the API; the runner opens its mTLS listener on its address here (R21, found by the label).
+  # The runner and the API only (the API from PR 13); the runner opens its mTLS listener on its address here (R21, found by the label).
   runner:
     internal: true
     labels:

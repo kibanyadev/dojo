@@ -2781,7 +2781,8 @@ back from a machine is trusted: it is data returned to the API, never parsed as 
   `runner-secrets` mounted at `/run/dojo-runner` (`DOJO_RUNNER_SECRETS_DIR`) and the daemon socket at
   `DOJO_DOCKER_SOCKET` (default `/var/run/docker.sock`); compose takes the host side from `DOCKER_SOCKET`.
   The `runner` network is `internal: true`. PR 5 does not give the API the `runner-tls-api` mount, the
-  `DOJO_RUNNER_*` variables or the `runner` network: PR 13, the first PR whose code reads them, adds all three.
+  `DOJO_RUNNER_*` variables or the `runner` network: PR 13, the first PR whose code reads them, adds all three
+  (the mount at `/run/dojo-runner-tls`; the API waits for `runner-certs` to finish, not for the runner, so it starts without hosted labs).
   The integration tests reach the runner from a throwaway container on `<project>_runner`.
 - **Networks:** a new compose network `runner` joins only the API (from PR 13) and the runner. The runner is on
   no other compose network (not `default`, so the edge cannot reach it; not `operator`), has no
@@ -2799,7 +2800,7 @@ failed; the detail is logged by the runner, never returned), `504 timeout`.
 
 | Route | Body | Answer |
 |---|---|---|
-| `GET /v1/health` | | `200 {"backend": "container", "scope": "<scope>"}` |
+| `GET /v1/health` | | `200 {"backend": "container", "scope": "<scope>", "cert_expires_at": "<RFC 3339>"}` |
 | `GET /v1/machines` | | `200 {"machines": [{"id", "instance_id", "kind", "created_at"}]}`, this scope only |
 | `PUT /v1/machines/{id}` | `{"kind": "lab"}` | `200 {"id", "instance_id", "private_ip", "created_at"}` once the control SSH answers; the same answer for a machine that already exists. Up to 150 s. |
 | `POST /v1/machines/{id}/assign` | `{"learner_id", "item_id"}` (`item_id` 3 to 64 characters of the 3.8 id rule) | `204` |
@@ -2808,6 +2809,17 @@ failed; the detail is logged by the runner, never returned), `504 timeout`.
 | `DELETE /v1/machines/{id}` | | `204`, also when nothing exists |
 
 The `{id}` of these routes is the row's `runner_id`, not its `id` (R19).
+
+**The API's adapter** (PR 13). `server.Runner` has one method per route above and none more;
+`runnerapi.Client` implements it over mTLS (TLS 1.3, https only, no proxy, redirects not followed).
+Ids are checked as canonical lower-case UUIDs before a path is built, a script over 1 MiB and more than
+one key are refused before sending, and every answer is read up to 1 MiB. The runner's errors map to
+`runnerapi.ErrBadRequest`, `ErrNotFound`, `ErrBackend` and `ErrTimeout` (its `504` or our own deadline);
+a failed connection, any other status or an undecodable answer is `ErrUnavailable`; the runner's
+detail is never copied into an error. Client deadlines sit above the runner's own so its `504` arrives
+first: create 160 s, setup 130 s, keys 20 s; the design gives none for the others, so health 5 s,
+list 15 s, assign 15 s and destroy 60 s. At start the API calls `GET /v1/health` once and logs the
+result, retrying for up to a minute while the runner starts (a failure is a warning).
 
 **The reaper.** Every 60 s the runner lists its scope and destroys any `lab` instance created more
 than 3 hours ago (R7), logging the machine id. Every 10 s it re-applies the memory and pids limits

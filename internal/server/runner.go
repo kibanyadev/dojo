@@ -1,0 +1,88 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/kibanyadev/dojo/internal/runnerapi"
+)
+
+// Runner is the API's view of the machine runner (design 3.11, the 1.2 adapter rule): one method per
+// route of the runner API, errors typed as runnerapi.Err*. The machine worker and the labs routes
+// depend on this interface, never on the HTTP client.
+type Runner interface {
+	Health(ctx context.Context) (runnerapi.Health, error)
+	List(ctx context.Context) ([]runnerapi.Machine, error)
+	Create(ctx context.Context, id string) (runnerapi.Instance, error)
+	Assign(ctx context.Context, id string, o runnerapi.Owner) error
+	Setup(ctx context.Context, id string, script []byte) (runnerapi.ExecResult, error)
+	SetKeys(ctx context.Context, id string, keys []string) error
+	Destroy(ctx context.Context, id string) error
+}
+
+var _ Runner = (*runnerapi.Client)(nil)
+
+// ParseRunner builds the runner adapter from DOJO_RUNNER_URL, DOJO_RUNNER_CA, DOJO_RUNNER_CERT and
+// DOJO_RUNNER_KEY. An http:// URL is refused; pre and pro require a runner; locally an unset URL
+// returns nil, which leaves the hosted routes out and hosted_open false.
+func ParseRunner(get func(string) string) (Runner, error) {
+	url := strings.TrimSpace(get("DOJO_RUNNER_URL"))
+	if url == "" {
+		if env := get("DOJO_ENV"); env == "pre" || env == "pro" {
+			return nil, fmt.Errorf("DOJO_RUNNER_URL is required in %s", env)
+		}
+		return nil, nil
+	}
+	if !strings.HasPrefix(url, "https://") {
+		return nil, fmt.Errorf("DOJO_RUNNER_URL must be an https:// URL, got %q", url)
+	}
+	ca, cert, key := get("DOJO_RUNNER_CA"), get("DOJO_RUNNER_CERT"), get("DOJO_RUNNER_KEY")
+	if ca == "" || cert == "" || key == "" {
+		return nil, errors.New("DOJO_RUNNER_CA, DOJO_RUNNER_CERT and DOJO_RUNNER_KEY are required with DOJO_RUNNER_URL")
+	}
+	cfg, exp, err := runnerapi.ClientConfig(ca, cert, key)
+	if err != nil {
+		return nil, fmt.Errorf("runner TLS: %w", err)
+	}
+	c, err := runnerapi.NewClient(url, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("DOJO_RUNNER_URL: %w", err)
+	}
+	slog.Info("runner configured", "url", url, "cert_expires_at", exp.UTC().Format(time.RFC3339))
+	return c, nil
+}
+
+// NewHostedOpen reads system_flags.hosted_labs_open through a cache of ttl. Anything but a stored true
+// reads as closed: a missing row, a malformed value or a database error stops starts and never opens them.
+func NewHostedOpen(r SystemFlagReader, ttl time.Duration) func(context.Context) bool {
+	c := &flagCache{ttl: ttl}
+	load := func(ctx context.Context) (bool, error) {
+		raw, err := r.GetSystemFlag(ctx, "hosted_labs_open")
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		var open bool
+		if err := json.Unmarshal(raw, &open); err != nil {
+			slog.Warn("hosted_labs_open is malformed: reading it as closed")
+			return false, nil
+		}
+		return open, nil
+	}
+	return func(ctx context.Context) bool {
+		open, err := c.enabled(ctx, load)
+		if err != nil {
+			slog.Warn("reading hosted_labs_open failed: reading it as closed", "error", err)
+			return false
+		}
+		return open
+	}
+}

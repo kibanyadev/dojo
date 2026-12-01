@@ -15,6 +15,7 @@ import (
 
 	"github.com/kibanyadev/dojo/internal/github"
 	"github.com/kibanyadev/dojo/internal/mail"
+	"github.com/kibanyadev/dojo/internal/runnerapi"
 	"github.com/kibanyadev/dojo/internal/server"
 	"github.com/kibanyadev/dojo/internal/server/repo"
 	"github.com/kibanyadev/dojo/internal/storage"
@@ -116,6 +117,16 @@ func run(args []string) error {
 	go server.RunReviewWorker(ctx, &server.ReviewWorker{Store: store, Adapter: adapter,
 		Enabled: server.NewReviewsEnabled(store.Queries(), flagTTL), Batch: reviewBatch}, reviewEvery)
 
+	runner, err := server.ParseRunner(os.Getenv)
+	if err != nil {
+		return err
+	}
+	var hostedOpen func(context.Context) bool
+	if runner != nil {
+		hostedOpen = server.NewHostedOpen(store.Queries(), flagTTL)
+		go logRunnerHealth(ctx, runner)
+	}
+
 	pushCfg, err := server.ParsePush(os.Getenv)
 	if err != nil {
 		return err
@@ -138,7 +149,7 @@ func run(args []string) error {
 	auth := server.Auth{Store: store.Queries(), Catalog: store.Queries(),
 		Bundles: &server.Bundles{Store: store.Queries(), Signer: objects}, Secure: secure, Events: store,
 		Stream: hub, StreamHeartbeat: heartbeat,
-		Tickets: &server.Tickets{Reader: store.Queries(), Opener: store}, Items: &server.Items{Reader: store.Queries(), Answerer: store, Chooser: store, Drafter: store, Submitter: store, FlagTTL: flagTTL}, Inbox: &server.Inbox{Store: store}, Notifications: &server.Notifications{Store: store}, Reports: store,
+		Tickets: &server.Tickets{Reader: store.Queries(), Opener: store}, Items: &server.Items{Reader: store.Queries(), Answerer: store, Chooser: store, Drafter: store, Submitter: store, FlagTTL: flagTTL}, Inbox: &server.Inbox{Store: store}, Notifications: &server.Notifications{Store: store}, Reports: store, HostedOpen: hostedOpen,
 		Push: &server.Push{Store: store, Policy: pushCfg.Policy, VAPID: pushCfg.VAPID},
 		Onboarding: &server.Onboarding{Facts: store.Queries(), Doctor: store, Confirmer: store,
 			Env: os.Getenv("DOJO_ENV"), PublicOrigin: strings.TrimRight(os.Getenv("PUBLIC_ORIGIN"), "/")}}
@@ -164,6 +175,28 @@ func run(args []string) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// logRunnerHealth calls the runner at start, retrying for up to a minute while it comes up, so the log says
+// whether the mTLS path works. Failure is a warning: hosted labs are optional and the API starts without them.
+func logRunnerHealth(ctx context.Context, r server.Runner) {
+	var err error
+	for i := 0; i < 20; i++ {
+		var h runnerapi.Health
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		h, err = r.Health(cctx)
+		cancel()
+		if err == nil {
+			slog.Info("runner health ok", "backend", h.Backend, "scope", h.Scope)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+	}
+	slog.Warn("runner health failed", "error", err)
 }
 
 // healthcheck probes the local server; the scratch image has no curl for the compose check.
