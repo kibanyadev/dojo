@@ -1,0 +1,181 @@
+//go:build integration
+
+package container
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/kibanyadev/dojo/internal/runner/backend"
+	"github.com/kibanyadev/dojo/internal/runner/control"
+	"github.com/kibanyadev/dojo/internal/runner/docker"
+)
+
+// The backend runs inside the runner, because only a container on a machine's network reaches its SSH and
+// only the socket makes the machine. There is no route in the runner to drive it yet (the API calls come
+// in PR 9), and production code gets no test-only one, so TestMachineBoots compiles this package's tests
+// for the daemon's platform and runs TestInsideRunner in a throwaway container that holds the socket, the
+// same way PR 5 reaches the runner with a throwaway curl container. That container carries
+// dojo.scope=<project>, so `make test-integration` reaps it, and every machine it makes, with the stack.
+
+const insideEnv = "DOJO_IT_INSIDE"
+
+func sh(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command(name, args...).CombinedOutput() //nolint:gosec // fixed docker and go CLIs, test only
+	if err != nil {
+		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestMachineBoots(t *testing.T) {
+	if os.Getenv(insideEnv) != "" {
+		t.Skip("runs inside the throwaway runner container")
+	}
+	proj := os.Getenv("DOJO_COMPOSE_PROJECT")
+	if proj == "" {
+		t.Fatal("DOJO_COMPOSE_PROJECT is required (make test-integration sets it)")
+	}
+	arch := map[string]string{"x86_64": "amd64", "aarch64": "arm64"}[sh(t, "docker", "info", "--format", "{{.Architecture}}")]
+	if arch == "" {
+		t.Fatal("unsupported daemon architecture")
+	}
+	bin := filepath.Join(t.TempDir(), "container.test")
+	build := exec.Command("go", "test", "-c", "-tags", "integration", "-o", bin, ".") //nolint:gosec // fixed go CLI, test only
+	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the test binary: %v\n%s", err, out)
+	}
+	sock := os.Getenv("DOCKER_SOCKET")
+	if sock == "" {
+		sock = "/var/run/docker.sock"
+	}
+	name := proj + "-it-container-" + uuid.NewString()[:8]
+	sh(t, "docker", "create", "--name", name, "--label", "dojo.scope="+proj, "--entrypoint", "/container.test",
+		"-e", insideEnv+"=1", "-e", "DOJO_SCOPE="+proj, "-v", sock+":/var/run/docker.sock", "dojo-lab:local",
+		"-test.run", "^TestInsideRunner$", "-test.v", "-test.count=1")
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() }) //nolint:gosec // test cleanup of our own container
+	sh(t, "docker", "cp", bin, name+":/container.test")
+	out, err := exec.Command("docker", "start", "-a", name).CombinedOutput() //nolint:gosec // our own container
+	t.Logf("inside the runner container:\n%s", out)
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestInsideRunner") {
+		t.Fatalf("the machine did not boot and tear down cleanly: %v", err)
+	}
+}
+
+// TestInsideRunner is the real check: boot a machine on the daemon, use it, destroy it, find nothing left.
+func TestInsideRunner(t *testing.T) {
+	if os.Getenv(insideEnv) == "" {
+		t.Skip("runs only inside TestMachineBoots' container")
+	}
+	scope := os.Getenv("DOJO_SCOPE")
+	self, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := make([]byte, control.SeedSize)
+	if _, err := rand.Read(seed); err != nil {
+		t.Fatal(err)
+	}
+	dc := docker.New("/var/run/docker.sock")
+	be, err := NewDocker(dc, Config{Scope: scope, Image: "dojo-lab:local", Self: self, ControlKey: key, HostSeed: seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	if err := be.Probe(ctx); err != nil {
+		t.Fatalf("startup probe: %v", err)
+	}
+	id := uuid.New()
+	inst := backend.Instance{MachineID: id}
+	t.Cleanup(func() { _ = be.Destroy(context.Background(), inst) })
+	inst, err = be.Create(ctx, backend.Spec{ID: id, Kind: backend.KindLab})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Logf("machine %s at %s", inst.InstanceID[:12], inst.PrivateIP)
+
+	script := `set -e
+echo "state=$(systemctl is-system-running)"
+echo "cgroup=$(grep -c ' /sys/fs/cgroup rw' /proc/self/mountinfo)"
+echo "etc=$(grep -c ' /etc ' /proc/self/mountinfo)"
+stat -c '%n %a %u:%g' /usr/local/lib/dojo /usr/local/lib/dojo/host_ed25519 /usr/local/lib/dojo/control.pub /usr/local/lib/dojo/learner.pub`
+	res, err := be.Exec(ctx, inst, backend.ExecRequest{Script: []byte(script), Timeout: 15 * time.Second})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("Exec: %+v, %v", res, err)
+	}
+	out := string(res.Output)
+	t.Logf("inside the machine:\n%s", out)
+	for _, want := range []string{"cgroup=1", "etc=1", "/usr/local/lib/dojo 755 0:0", "host_ed25519 600 0:0", "control.pub 644 0:0", "learner.pub 644 0:0"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q", want)
+		}
+	}
+	if !strings.Contains(out, "state=running") && !strings.Contains(out, "state=degraded") {
+		t.Errorf("systemd state: %q", out)
+	}
+
+	if l, err := be.List(ctx); err != nil || len(l) != 1 || l[0].MachineID != id || l[0].PrivateIP != inst.PrivateIP {
+		t.Fatalf("List = %+v, %v", l, err)
+	}
+	if again, err := be.Create(ctx, backend.Spec{ID: id, Kind: backend.KindLab}); err != nil || again.InstanceID != inst.InstanceID {
+		t.Fatalf("second Create = %+v, %v", again, err)
+	}
+
+	if err := be.Destroy(ctx, inst); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	if err := be.Destroy(ctx, inst); err != nil {
+		t.Fatalf("second Destroy: %v", err)
+	}
+	name := machineName(id)
+	if _, err := dc.ContainerInspect(ctx, name); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("container left: %v", err)
+	}
+	nets, err := dc.NetworkList(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range nets {
+		if n.Name == name {
+			t.Errorf("network %s left", n.Name)
+		}
+	}
+	if vols, err := dc.VolumeList(ctx, "dojo.machine="+id.String()); err != nil || len(vols) != 0 {
+		t.Errorf("volumes left: %v, %v", vols, err)
+	}
+	if l, err := be.List(ctx); err != nil || len(l) != 0 {
+		t.Errorf("List after Destroy = %+v, %v", l, err)
+	}
+	if left, err := dc.ContainerList(ctx, "dojo.machine"); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, c := range left {
+			if c.Labels["dojo.scope"] == scope && strings.HasPrefix(strings.TrimPrefix(c.Names[0], "/"), "dojo-m-") {
+				t.Errorf("machine container %v left (a probe?)", c.Names)
+			}
+		}
+	}
+}

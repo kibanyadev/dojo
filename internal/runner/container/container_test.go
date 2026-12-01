@@ -1,0 +1,585 @@
+package container
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/kibanyadev/dojo/internal/runner/backend"
+	"github.com/kibanyadev/dojo/internal/runner/control"
+	"github.com/kibanyadev/dojo/internal/runner/docker"
+)
+
+var running = ok("running\n")
+
+func okCtl() *fakeCtl {
+	return &fakeCtl{steps: []func(execCall) (control.Result, error){ok(""), running}}
+}
+
+func overlap() error {
+	return &docker.APIError{Status: http.StatusForbidden, Message: "invalid pool request: Pool overlaps with other one on this address space"}
+}
+
+func TestCreateOrderAndOptions(t *testing.T) {
+	e, c := newFake(), okCtl()
+	b := newTestBackend(t, e, c)
+	id := uuid.New()
+	inst, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindLab})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "dojo-m-" + id.String()
+	want := []string{"net list", "net create " + name + " 10.213.0.0/29",
+		"net connect " + name + " runnerself", "vol create " + name + "-state", "ctr create " + name, "ctr archive cid-" + name + " /usr/local/lib/dojo",
+		"ctr start cid-" + name}
+	prev := -1
+	for _, w := range want {
+		i := e.index(w)
+		if i <= prev {
+			t.Fatalf("call %q out of order or missing at %d (prev %d): %v", w, i, prev, e.calls)
+		}
+		prev = i
+	}
+	if inst.MachineID != id || inst.PrivateIP != "10.213.0.3" || inst.InstanceID != "cid-"+name || inst.Kind != backend.KindLab || inst.CreatedAt.IsZero() {
+		t.Fatalf("instance = %+v", inst)
+	}
+	s := e.specs[0]
+	if s.Name != name || s.Network != name || s.Volume != name+"-state" || s.Image != "dojo-lab:local" || s.Memory != 1<<30 || s.PidsLimit != 512 || s.NanoCPUs != 1e9 || s.Cmd != nil {
+		t.Fatalf("spec = %+v", s)
+	}
+	if s.Labels["dojo.scope"] != "dojo-it" || s.Labels["dojo.machine"] != id.String() || s.Labels["dojo.kind"] != "lab" {
+		t.Fatalf("labels = %v", s.Labels)
+	}
+	if len(c.calls) != 2 || c.calls[0].addr != "10.213.0.3:22" || c.calls[0].id != id.String() || !strings.Contains(c.calls[1].script, "is-system-running --wait") {
+		t.Fatalf("control calls = %+v", c.calls)
+	}
+}
+
+func TestCreateUploadsKeysByTar(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	id := uuid.New()
+	if _, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindLab}); err != nil {
+		t.Fatal(err)
+	}
+	wantHost, _ := control.DeriveHostKey(b.cfg.HostSeed, id.String())
+	wantPub := ssh.MarshalAuthorizedKey(b.cfg.ControlKey.PublicKey())
+	type f struct {
+		mode     int64
+		data     string
+		uid, gid int
+	}
+	got := map[string]f{}
+	tr := tar.NewReader(bytes.NewReader(e.archives["cid-dojo-m-"+id.String()]))
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, _ := io.ReadAll(tr)
+		got[h.Name] = f{h.Mode, string(d), h.Uid, h.Gid}
+	}
+	want := map[string]f{
+		"host_ed25519": {0o600, got["host_ed25519"].data, 0, 0}, // the PEM carries a random check word: compared by key below
+		"control.pub":  {0o644, string(wantPub), 0, 0},
+		"learner.pub":  {0o644, "", 0, 0},
+	}
+	signer, err := ssh.ParsePrivateKey([]byte(got["host_ed25519"].data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSigner, _ := ssh.NewSignerFromKey(wantHost)
+	if !bytes.Equal(signer.PublicKey().Marshal(), wantSigner.PublicKey().Marshal()) {
+		t.Fatal("the uploaded host key is not the derived one")
+	}
+	if len(got) != len(want) {
+		t.Fatalf("archive entries = %v", got)
+	}
+	for n, w := range want {
+		if got[n] != w {
+			t.Fatalf("%s = %+v, want %+v", n, got[n], w)
+		}
+	}
+}
+
+func TestCreateRetriesOnOverlap(t *testing.T) {
+	e := newFake()
+	e.failNet = []error{overlap(), overlap()}
+	b := newTestBackend(t, e, okCtl())
+	if _, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: backend.KindLab}); err != nil {
+		t.Fatal(err)
+	}
+	var subnets []string
+	for _, c := range e.calls {
+		if strings.HasPrefix(c, "net create") {
+			subnets = append(subnets, strings.Fields(c)[3])
+		}
+	}
+	if strings.Join(subnets, " ") != "10.213.0.0/29 10.213.0.8/29 10.213.0.16/29" {
+		t.Fatalf("subnets tried = %v", subnets)
+	}
+}
+
+func TestCreateGivesUpAfterFiveOverlaps(t *testing.T) {
+	e := newFake()
+	e.failNet = []error{overlap(), overlap(), overlap(), overlap(), overlap(), overlap()}
+	b := newTestBackend(t, e, okCtl())
+	_, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: backend.KindLab})
+	if !docker.IsPoolOverlap(err) {
+		t.Fatalf("err = %v, want the overlap error", err)
+	}
+	n := 0
+	for _, c := range e.calls {
+		if strings.HasPrefix(c, "net create") {
+			n++
+		}
+	}
+	if n != 5 {
+		t.Fatalf("net create calls = %d, want 5", n)
+	}
+}
+
+func TestCreateOtherNetworkErrorIsNotRetried(t *testing.T) {
+	e := newFake()
+	boom := errors.New("boom")
+	e.failNet = []error{boom}
+	b := newTestBackend(t, e, okCtl())
+	if _, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: backend.KindLab}); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestCreateFailureLeavesNothing(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*fakeEngine, *fakeCtl)
+	}{
+		{"start fails", func(e *fakeEngine, _ *fakeCtl) { e.failStart = errors.New("no start") }},
+		{"ssh never answers", func(_ *fakeEngine, c *fakeCtl) {
+			c.steps = []func(execCall) (control.Result, error){fail(errors.New("refused"))}
+		}},
+		{"systemd failed", func(_ *fakeEngine, c *fakeCtl) {
+			c.steps = []func(execCall) (control.Result, error){ok(""), ok("stopping\n")}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, c := newFake(), okCtl()
+			tt.setup(e, c)
+			b := newTestBackend(t, e, c)
+			if _, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: backend.KindLab}); err == nil {
+				t.Fatal("Create succeeded")
+			}
+			if len(e.nets) != 0 || len(e.vols) != 0 || len(e.ctrs) != 0 {
+				t.Fatalf("leftovers: nets=%v vols=%v ctrs=%v", e.nets, e.vols, e.ctrs)
+			}
+		})
+	}
+}
+
+func TestCreateReturnsTheRunningMachine(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	spec := backend.Spec{ID: uuid.New(), Kind: backend.KindLab}
+	first, err := b.Create(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.calls = nil
+	again, err := b.Create(context.Background(), spec)
+	if err != nil || again != first {
+		t.Fatalf("again = %+v, %v; want %+v", again, err, first)
+	}
+	if e.has("net create") || e.has("ctr create") {
+		t.Fatalf("a second Create built objects: %v", e.calls)
+	}
+}
+
+func TestCreateRejectsWhatItCannotRun(t *testing.T) {
+	b := newTestBackend(t, newFake(), okCtl())
+	if _, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: "exam"}); err == nil {
+		t.Fatal("kind exam accepted")
+	}
+	if _, err := b.Create(context.Background(), backend.Spec{Kind: backend.KindLab}); err == nil {
+		t.Fatal("nil id accepted")
+	}
+}
+
+func TestDestroy(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	id := uuid.New()
+	inst, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindLab})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "dojo-m-" + id.String()
+	e.calls = nil
+	if err := b.Destroy(context.Background(), inst); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ctr inspect " + name, "net disconnect " + name + " runnerself", "ctr remove " + name, "net remove " + name, "vol remove " + name + "-state"}
+	if strings.Join(e.calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %v", e.calls)
+	}
+	if len(e.nets) != 0 || len(e.vols) != 0 || len(e.ctrs) != 0 {
+		t.Fatalf("leftovers after Destroy: %v %v %v", e.nets, e.vols, e.ctrs)
+	}
+	if err := b.Destroy(context.Background(), inst); err != nil {
+		t.Fatalf("second Destroy = %v, want nil", err)
+	}
+}
+
+func TestDestroyReportsARealFailure(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	inst, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: backend.KindLab})
+	if err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("active endpoints")
+	e.removeErr["net"] = boom
+	if err := b.Destroy(context.Background(), inst); !errors.Is(err, boom) {
+		t.Fatalf("Destroy = %v, want %v", err, boom)
+	}
+	if len(e.vols) != 0 {
+		t.Fatal("the volume was skipped after a network failure")
+	}
+}
+
+func TestList(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	id := uuid.New()
+	if _, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindLab}); err != nil {
+		t.Fatal(err)
+	}
+	e.ctrs["dojo-m-probe-x"] = &docker.ContainerInfo{ID: "p"}
+	e.ctrs["dojo-m-probe-x"].Config.Labels = map[string]string{"dojo.scope": "dojo-it", "dojo.kind": "probe", "dojo.machine": uuid.NewString()} // a valid id: only the kind label rules it out
+	e.ctrs["dojo-m-bad"] = &docker.ContainerInfo{ID: "b"}
+	e.ctrs["dojo-m-bad"].Config.Labels = map[string]string{"dojo.scope": "dojo-it", "dojo.kind": "lab", "dojo.machine": "not-a-uuid"}
+	got, err := b.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].MachineID != id || got[0].PrivateIP != "10.213.0.3" || got[0].Kind != backend.KindLab || got[0].InstanceID != "cid-dojo-m-"+id.String() {
+		t.Fatalf("List = %+v", got)
+	}
+	if !e.has("ctr list dojo.scope=dojo-it") {
+		t.Fatalf("list was not filtered by scope: %v", e.calls)
+	}
+}
+
+func TestExecGoesOverTheControlSSH(t *testing.T) {
+	c := &fakeCtl{steps: []func(execCall) (control.Result, error){ok("hi")}}
+	b := newTestBackend(t, newFake(), c)
+	id := uuid.New()
+	res, err := b.Exec(context.Background(), backend.Instance{MachineID: id, PrivateIP: "10.213.0.3"}, backend.ExecRequest{Script: []byte("echo hi"), Timeout: 7e9})
+	if err != nil || string(res.Output) != "hi" {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	if got := c.calls[0]; got.addr != "10.213.0.3:22" || got.id != id.String() || got.script != "echo hi" || got.timeout != 7e9 {
+		t.Fatalf("call = %+v", got)
+	}
+}
+
+func TestUnsupportedCalls(t *testing.T) {
+	b := newTestBackend(t, newFake(), okCtl())
+	ctx := context.Background()
+	if b.Name() != "container" || b.Assign(ctx, backend.Instance{}, backend.Owner{}) != nil || !errors.Is(b.Stop(ctx, backend.Instance{}), backend.ErrNotSupported) {
+		t.Fatal("Name, Assign or Stop wrong")
+	}
+	if _, err := b.DetachDisk(ctx, backend.Instance{}); !errors.Is(err, backend.ErrNotSupported) {
+		t.Fatalf("DetachDisk = %v", err)
+	}
+	if _, err := b.CheckDisk(ctx, backend.Disk{}, backend.CheckRequest{}); !errors.Is(err, backend.ErrNotSupported) {
+		t.Fatalf("CheckDisk = %v", err)
+	}
+}
+
+func TestProbe(t *testing.T) {
+	tests := []struct {
+		name    string
+		exit    int
+		wantErr string
+	}{{"cgroup2 writable", 0, ""}, {"cgroup2 read-only", 1, "writable-cgroups"}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newFake()
+			e.exitCode = tt.exit
+			b := newTestBackend(t, e, okCtl())
+			err := b.Probe(context.Background())
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("Probe = %v, want %q", err, tt.wantErr)
+			}
+			if len(e.nets) != 0 || len(e.vols) != 0 || len(e.ctrs) != 0 {
+				t.Fatalf("the probe left objects: %v %v %v", e.nets, e.vols, e.ctrs)
+			}
+			s := e.specs[0]
+			if s.Image != "dojo-lab:local" || s.Memory != 1<<30 || len(s.Cmd) == 0 || s.Labels["dojo.kind"] != "probe" || s.Labels["dojo.scope"] != "dojo-it" {
+				t.Fatalf("probe spec = %+v", s)
+			}
+		})
+	}
+}
+
+func foreign(running bool) *docker.ContainerInfo {
+	ci := &docker.ContainerInfo{ID: "other"}
+	ci.State.Running = running
+	ci.Config.Labels = map[string]string{"dojo.scope": "another-lane"}
+	return ci
+}
+
+func noRemoves(t *testing.T, e *fakeEngine) {
+	t.Helper()
+	for _, p := range []string{"ctr remove", "net remove", "vol remove", "net disconnect"} {
+		if e.has(p) {
+			t.Fatalf("%q ran against another scope's machine: %v", p, e.calls)
+		}
+	}
+}
+
+func TestCreateRefusesAnotherScope(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		e := newFake()
+		id := uuid.New()
+		e.ctrs[machineName(id)] = foreign(running)
+		b := newTestBackend(t, e, okCtl())
+		inst, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindLab})
+		if err == nil || !strings.Contains(err.Error(), "another scope") || inst != (backend.Instance{}) {
+			t.Fatalf("running=%v: Create = %+v, %v", running, inst, err)
+		}
+		noRemoves(t, e)
+		if e.has("net create") || e.has("ctr create") {
+			t.Fatalf("running=%v: built objects: %v", running, e.calls)
+		}
+	}
+}
+
+func TestDestroyChecksTheScope(t *testing.T) {
+	e := newFake()
+	id := uuid.New()
+	e.ctrs[machineName(id)] = foreign(true)
+	b := newTestBackend(t, e, okCtl())
+	if err := b.Destroy(context.Background(), backend.Instance{MachineID: id}); err == nil || !strings.Contains(err.Error(), "another scope") {
+		t.Fatalf("Destroy = %v", err)
+	}
+	noRemoves(t, e)
+	if len(e.ctrs) != 1 {
+		t.Fatal("the foreign container was removed")
+	}
+	// Not found is done, and still clears a network and volume an earlier attempt left.
+	id2 := uuid.New()
+	e.vols[machineName(id2)+"-state"] = true
+	if err := b.Destroy(context.Background(), backend.Instance{MachineID: id2}); err != nil || len(e.vols) != 0 {
+		t.Fatalf("Destroy of a missing container = %v, vols %v", err, e.vols)
+	}
+}
+
+func TestConcurrentCreatesShareOneMachine(t *testing.T) {
+	e := newFake()
+	e.delay = 30 * time.Millisecond
+	b := newTestBackend(t, e, okCtl())
+	spec := backend.Spec{ID: uuid.New(), Kind: backend.KindLab}
+	var wg sync.WaitGroup
+	insts, errs := make([]backend.Instance, 2), make([]error, 2)
+	for i := range insts {
+		wg.Add(1)
+		go func() { defer wg.Done(); insts[i], errs[i] = b.Create(context.Background(), spec) }()
+	}
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil || insts[0] != insts[1] {
+		t.Fatalf("results = %+v %v / %+v %v", insts[0], errs[0], insts[1], errs[1])
+	}
+	if e.count("ctr create") != 1 || len(e.ctrs) != 1 || len(e.nets) != 1 || len(e.vols) != 1 {
+		t.Fatalf("the loser disturbed the winner: creates=%d ctrs=%d nets=%d vols=%d", e.count("ctr create"), len(e.ctrs), len(e.nets), len(e.vols))
+	}
+}
+
+func TestCleanupSurvivesACancelledCall(t *testing.T) {
+	e := newFake()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.onStart = cancel // the caller gives up while the machine boots
+	c := &fakeCtl{steps: []func(execCall) (control.Result, error){fail(errors.New("refused"))}}
+	b := newTestBackend(t, e, c)
+	if _, err := b.Create(ctx, backend.Spec{ID: uuid.New(), Kind: backend.KindLab}); err == nil {
+		t.Fatal("Create succeeded")
+	}
+	if len(e.nets) != 0 || len(e.vols) != 0 || len(e.ctrs) != 0 {
+		t.Fatalf("a cancelled Create left objects: %v %v %v", e.nets, e.vols, e.ctrs)
+	}
+}
+
+func TestProbeCleanupSurvivesACancelledCall(t *testing.T) {
+	e := newFake()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.onStart = cancel
+	e.exitCode = 1 // the probe fails after its caller is gone: the cleanup must still run
+	b := newTestBackend(t, e, okCtl())
+	if err := b.Probe(ctx); err == nil {
+		t.Fatal("Probe succeeded")
+	}
+	if len(e.nets) != 0 || len(e.vols) != 0 || len(e.ctrs) != 0 {
+		t.Fatalf("a cancelled Probe left objects: %v %v %v", e.nets, e.vols, e.ctrs)
+	}
+}
+
+func TestSystemdStates(t *testing.T) {
+	tests := []struct {
+		out     string
+		wantErr bool
+	}{{"running\n", false}, {"degraded\n", false}, {"some warning\ndegraded\n", false}, {"starting\n", true}, {"maintenance\n", true}, {"", true}}
+	for _, tt := range tests {
+		c := &fakeCtl{steps: []func(execCall) (control.Result, error){ok(""), ok(tt.out)}}
+		b := newTestBackend(t, newFake(), c)
+		_, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: backend.KindLab})
+		if (err != nil) != tt.wantErr {
+			t.Fatalf("output %q: err = %v", tt.out, err)
+		}
+	}
+}
+
+func TestWritableCgroupPattern(t *testing.T) {
+	re := regexp.MustCompile(cgroupPattern)
+	tests := []struct {
+		name, line string
+		want       bool
+	}{
+		{"rw cgroup2", "35 30 0:28 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw", true},
+		{"rw with options after", "35 30 0:28 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:5 - cgroup2 cgroup rw,nsdelegate,memory_recursiveprot", true},
+		{"bare rw options", "35 30 0:28 / /sys/fs/cgroup rw - cgroup2 cgroup rw", true},
+		{"bare rw with optional fields", "35 30 0:28 / /sys/fs/cgroup rw shared:5 master:2 - cgroup2 cgroup rw", true},
+		{"rw-prefixed word", "35 30 0:28 / /sys/fs/cgroup rwx - cgroup2 cgroup rw", false},
+		{"ro cgroup2", "35 30 0:28 / /sys/fs/cgroup ro,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw", false},
+		{"ro superblock", "35 30 0:28 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup ro", false},
+		{"cgroup v1 type", "35 30 0:28 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - cgroup cgroup rw,cpu", false},
+		{"tmpfs on the path", "35 30 0:28 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw", false},
+		{"sub-path mount", "36 35 0:29 / /sys/fs/cgroup/unified rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw", false},
+		{"other mount only", "30 22 0:25 / /sys rw,nosuid,nodev,noexec,relatime - sysfs sysfs rw", false},
+	}
+	for _, tt := range tests {
+		if got := re.MatchString(tt.line); got != tt.want {
+			t.Errorf("%s: match = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if writableCgroup[2] != cgroupPattern {
+		t.Fatal("the probe command does not use the tested pattern")
+	}
+}
+
+func TestDefaultWaits(t *testing.T) {
+	key, seed := testKeys(t)
+	b, err := New(newFake(), okCtl(), Config{Scope: "s", Image: "i", Self: "me", ControlKey: key, HostSeed: seed})
+	if err != nil || b.cfg.Poll != 500*time.Millisecond || b.cfg.SSHWait != 120*time.Second || b.cfg.SystemdWait != 60*time.Second {
+		t.Fatalf("waits = %+v, %v", b.cfg, err)
+	}
+}
+
+func TestLocksAreDroppedWhenIdle(t *testing.T) {
+	e := newFake()
+	e.delay = 5 * time.Millisecond
+	b := newTestBackend(t, e, okCtl())
+	id := uuid.New()
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindLab})
+		}()
+		go func() { defer wg.Done(); _ = b.Destroy(context.Background(), backend.Instance{MachineID: id}) }()
+	}
+	wg.Wait()
+	for range 3 {
+		if _, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: backend.KindLab}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.lockMu.Lock()
+	defer b.lockMu.Unlock()
+	if len(b.locks) != 0 {
+		t.Fatalf("%d lock entries left after every call returned", len(b.locks))
+	}
+}
+
+func TestDestroyWaitsForAnInFlightCreate(t *testing.T) {
+	e := newFake()
+	started, release := make(chan struct{}), make(chan struct{})
+	e.onStart = func() { close(started); <-release }
+	b := newTestBackend(t, e, okCtl())
+	id := uuid.New()
+	created := make(chan error, 1)
+	go func() {
+		_, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindLab})
+		created <- err
+	}()
+	<-started
+	e.mu.Lock()
+	before := e.count("ctr remove")
+	e.mu.Unlock()
+	destroyed := make(chan error, 1)
+	go func() { destroyed <- b.Destroy(context.Background(), backend.Instance{MachineID: id}) }()
+	time.Sleep(100 * time.Millisecond)
+	e.mu.Lock()
+	during := e.count("ctr remove")
+	e.mu.Unlock()
+	if during != before {
+		t.Fatal("Destroy ran while Create was still building the machine")
+	}
+	close(release)
+	if err := <-created; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-destroyed; err != nil {
+		t.Fatal(err)
+	}
+	if len(e.nets) != 0 || len(e.vols) != 0 || len(e.ctrs) != 0 {
+		t.Fatalf("Destroy after Create left objects: %v %v %v", e.nets, e.vols, e.ctrs)
+	}
+}
+
+func TestLockEntryOutlivesItsWaiters(t *testing.T) {
+	b := newTestBackend(t, newFake(), okCtl())
+	id := uuid.New()
+	unlock1 := b.lock(id)
+	acquired, hold, third := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() { u := b.lock(id); close(acquired); <-hold; u() }()
+	for { // the second caller is counted before it waits
+		b.lockMu.Lock()
+		n := 0
+		if l := b.locks[id]; l != nil {
+			n = l.refs
+		}
+		b.lockMu.Unlock()
+		if n == 2 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	unlock1()
+	<-acquired
+	go func() { u := b.lock(id); close(third); u() }()
+	select {
+	case <-third:
+		t.Fatal("a third caller got the id while the second held it: the entry was dropped under its waiter")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(hold)
+	<-third
+}

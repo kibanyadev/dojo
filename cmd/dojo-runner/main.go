@@ -32,6 +32,7 @@ type config struct {
 	Port    string // DOJO_RUNNER_PORT, the mTLS listener
 	// Socket is the Docker socket inside the container; SecretsDir holds ca.pem, runner.pem and runner-key.pem.
 	Socket, SecretsDir string
+	LabImage           string // DOJO_LAB_IMAGE, the machine image
 }
 
 func main() {
@@ -98,6 +99,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}
 	cfg.Socket = orDefault(getenv("DOJO_DOCKER_SOCKET"), "/var/run/docker.sock")
 	cfg.SecretsDir = orDefault(getenv("DOJO_RUNNER_SECRETS_DIR"), "/run/dojo-runner")
+	cfg.LabImage = orDefault(getenv("DOJO_LAB_IMAGE"), "dojo-lab:local")
 	return cfg, nil
 }
 
@@ -137,7 +139,16 @@ func serve(cfg config) error {
 	if err != nil {
 		return fmt.Errorf("load mTLS files: %w", err)
 	}
-	ln, err := listenRunnerAPI(ctx, docker.New(cfg.Socket), cfg.Port)
+	dc := docker.New(cfg.Socket)
+	be, err := newBackend(cfg, dc)
+	if err != nil {
+		return err
+	}
+	// A daemon that ignores writable-cgroups would boot machines without systemd: refuse to start (R18).
+	if err := be.Probe(ctx); err != nil {
+		return err
+	}
+	ln, err := listenRunnerAPI(ctx, dc, cfg.Port)
 	if err != nil {
 		return err
 	}
