@@ -2579,7 +2579,7 @@ terminal next to it.
 | R9 | The setup step sends `setup.sh` only (bytes read by the API from the verified bundle), piped to `bash -s` as root, like a local lab. `files/` is not copied, as in a local lab today. | Hosted and local labs run a ticket the same way; whichever later PR copies `files/` into local labs does it for hosted ones too. The runner needs no object store access. |
 | R10 | The learner's key comes from the CLI on `dojo start`, is stored on the calling CLI token, and a web start uses the newest token's key. No key on file is not an error: the `key` step is `skipped`. | The web has no key; the browser terminal (M5b) does not need one; `cli_tokens.ssh_public_key` was planned anyway (3.3) and moves here from the exam milestone. |
 | R11 | Each machine container gets its own internal Docker network, shared only with the runner. | One shared internal network would let machines reach each other; `enable_icc=false` would also cut the runner off. |
-| R12 | Machine SSH host keys are derived per machine from a runner secret (HKDF-SHA256 over the machine id to an Ed25519 seed) and pinned by the runner. | No trust on first use, nothing to store, and a runner restart still verifies every machine. A learner who reads their own machine's host key learns nothing about another. |
+| R12 | Machine SSH host keys are derived per machine from a runner secret (HKDF-SHA256 to an Ed25519 seed: secret = the 32-byte runner seed, no salt, info = `"dojo machine ssh host key v1:" + runner_id`, 32 bytes out) and pinned by the runner. | No trust on first use, nothing to store, and a runner restart still verifies every machine. A learner who reads their own machine's host key learns nothing about another. |
 | R13 | The container backend talks to the Docker Engine API through a small client of our own over the Unix socket, limited to the calls listed below, with every request body built by our code from validated values. | The official client pulls dozens of modules for about ten endpoints (1.2 supply chain), and an allowlist in code is the only way to keep the socket's power narrow. |
 | R14 | Machine containers and their networks and volumes carry the label `dojo.scope=<compose project>`; the runner lists and reaps only its own scope, and `make test-integration` and `make down` remove what carries their scope. | Containers made through the socket are not part of the compose project, so `compose down -v` would leave them behind, and parallel lanes (`IT_PROJECT=dojo-it-<lane>`) must not touch each other's machines. |
 | R15 | Start rate limits stay in memory per API task, like every other budget. | The ceilings, the queue and the one-lab rule are global (Postgres) and are what protects the pool; the per-task limits only slow a single client. This answers the "revisit at M5a" of 3.8: shared counters come only when the API runs more than one task (M0b sizing). |
@@ -2589,7 +2589,7 @@ terminal next to it.
 | R19 | A learner's lab row is never a pool row. A pool machine is a separate row; admission moves its instance into the learner's row (`runner_id`, `instance_id`, `private_ip`) and ends the pool row as `destroyed` (`absorbed`). | `lab.id` stays the same from `POST` to the end (H1 follows one id), a queued row turns into the running lab in place, and the R5 unique index never sees two rows for one learner. |
 | R20 | A machine reaches `failed` or `destroyed` only after its instance is gone, except a pool row ending `absorbed` (R19), whose ids move to the learner's row in the same transaction. Every ending goes through `stopping` with its `end_reason` set; the destroy then writes the final state. | `stopping` counts against the ceiling, so a failed machine whose destroy did not run yet can never let the pool exceed `max_concurrent_machines`. |
 | R21 | The runner's mTLS listener binds only to its address on the compose `runner` network, found at start, never a wildcard. | The runner joins every machine network; the spike showed a machine reaching a wildcard listener through its own network. |
-| R22 | Machine networks take explicit `/29` subnets from a dedicated pool, `10.213.0.0/16`. | Docker's default address pools hold a few dozen networks per daemon; parallel integration lanes would run out. A `/29` holds the gateway, the runner and the machine. |
+| R22 | Machine networks take explicit `/29` subnets from a dedicated pool, `10.213.0.0/16`. A taken subnet is refused with `403 Pool overlaps` (not 409). | Docker's default address pools hold a few dozen networks per daemon; parallel integration lanes would run out. A `/29` holds the gateway, the runner and the machine. |
 
 **Pieces.**
 
@@ -2629,19 +2629,21 @@ type Backend interface {
 ```
 
 `Spec` is `{ID uuid, Kind "lab"}`; `Instance` is `{MachineID, InstanceID, PrivateIP, Kind,
-CreatedAt}`; `Owner` is `{LearnerID, ItemID}`; `ExecRequest` is `{Script []byte, Stdin []byte,
-Timeout}`; `ExecResult` is `{ExitCode int, Output []byte (the last 16 KiB), Duration}`.
+CreatedAt}`; `Owner` is `{LearnerID, ItemID}`; `ExecRequest` is
+`{Script []byte, Timeout}`; `ExecResult` is
+`{ExitCode int, Output []byte (the last 16 KiB), Duration}`.
 
 **The container backend.** Engine API version pinned (`/v1.44`, Docker 25 or later), over
-`/var/run/docker.sock`. The only calls: image inspect, network create, inspect and remove, volume
-create and remove, container create, start, inspect, archive upload (`PUT /containers/{id}/archive`,
-before start only), remove (`force`), and list with a label filter. Names are `dojo-m-<machine id>`
+`/var/run/docker.sock`. The only calls: image inspect, network create, list, inspect, connect, disconnect
+and remove, volume create, list (label filter required) and remove, container create, start,
+inspect (also the runner's self-inspect), archive upload (`PUT /containers/{id}/archive`, before
+start only), remove (`force`), and list with a label filter (required). The client refuses any network or volume name outside `dojo-m-*`, so compose-project objects can never be a machine's network mode or `/etc`. Names are `dojo-m-<machine id>`
 for the container and network and `dojo-m-<machine id>-state` for the volume; every object carries
 `dojo.scope`, `dojo.machine` and `dojo.kind` labels. `Create`, in order:
 
 1. Network `dojo-m-<id>`, `internal: true` (no route out), with an explicit subnet: the lowest
    `/29` of `10.213.0.0/16` that no network on the daemon uses (any scope, read from the network
-   list); an overlap error from Docker (a parallel lane took it first) moves to the next free one, at
+   list); an overlap error from Docker (`403 invalid pool request: Pool overlaps with other one on this address space`, never 409; PR 7 keys on `docker.IsPoolOverlap`; a parallel lane took the subnet first) moves to the next free one, at
    most 5 tries. Then the runner's own container is connected to it.
 2. Volume `dojo-m-<id>-state`, mounted at `/etc` (filled from the image on first mount). Support L1
    checks read file state (configs, enabled units, rotation rules), which lives under `/etc`; the M6b
@@ -2651,7 +2653,7 @@ for the container and network and `dojo-m-<machine id>-state` for the volume; ev
    `CapAdd` exactly `CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, SETPCAP,
    NET_BIND_SERVICE, SYS_CHROOT, AUDIT_WRITE, SETFCAP` (Docker's default set without `NET_RAW` and
    `MKNOD`; no `SYS_ADMIN`), `CgroupnsMode: private`, `SecurityOpt: ["writable-cgroups=true"]`
-   (R18), tmpfs on `/run`, `/run/lock` and `/tmp`, the default seccomp profile (and AppArmor where
+   (R18), tmpfs on `/run` and `/run/lock` (`rw,nosuid,nodev,noexec`) and `/tmp` (`rw,nosuid,nodev`, exec allowed like a stock Ubuntu `/tmp`), the default seccomp profile (and AppArmor where
    the host has it; Docker Desktop has none), `PidsLimit` 512, 1 GiB memory with swap equal to it, 1 CPU, no bind mounts, no
    published ports, no `--add-host`, environment `container=docker` only, `StopSignal` `SIGRTMIN+3`.
    Learners are root inside, so `no-new-privileges` is not set (tickets use `sudo` and `su`).
@@ -2727,7 +2729,11 @@ hosts in Harden Runner's egress list.
 **Control access.** `internal/runner/control` dials `<private ip>:22` as `root` with the runner's
 Ed25519 control key and checks the host key against the derived one; anything else aborts. A script
 goes on stdin to `bash -s`; output is cut to the last 16 KiB on a UTF-8 boundary, NUL bytes become
-U+FFFD, and it is never logged. Every call has a timeout (setup 120 s, keys 15 s). Nothing that comes
+U+FFFD, and it is never logged. Every call has a timeout (setup 120 s, keys 15 s). Output is stdout and stderr
+merged into one tail. The runner also writes `learner.pub` through `control.WriteFile`: the data goes on
+stdin to a fixed command (path from an allowlist, mode from a fixed set, at most 16 KiB) that writes a
+temp file in the same directory as `root:root` and renames it over the target. Learner keys never travel
+inside a script. The end of the timeout closes the socket, so no server can hold a call open. Nothing that comes
 back from a machine is trusted: it is data returned to the API, never parsed as instructions.
 
 **mTLS between the API and the runner.** Production path, local CA:
@@ -2829,6 +2835,17 @@ wait for a teardown); `(queued_at)` where `state = 'queued'`; `(lease_until)` wh
 `runner_id` where it is not null; `(learner_id, created_at DESC)`; `(ended_at)` where
 `ended_at IS NOT NULL`. `prune_machines()` deletes rows ended more than 30 days ago (fixed, one
 `DELETE`, `EXECUTE` revoked from everyone), called from `db/jobs/nightly.sql`.
+
+Migration 00032 also writes the rules above as CHECKs: `end_reason` is set exactly when `state` is
+`stopping`, `destroyed` or `failed`; `ended_at` exactly when it is `destroyed` or `failed`; `failed`
+only with `setup`, `start_failed`, `queue_timeout` or `lost`, and `destroyed` with any other reason;
+`absorbed` only on a row with no learner; `item_id` is 3 to 64 characters; `private_ip` is one IPv4
+address (`inet`, no mask). `instance_id` is text, unique where not null. Both unique indexes are
+checked per statement, so an absorption updates the pool row (ids to null, `absorbed`) before it sets
+the same ids on the learner's row.
+`instance_id` and `private_ip` are not in the INSERT grant, so a start admitted at once onto a warm
+machine inserts its row first and takes the ids by UPDATE (R19). A queued row holds no instance and may
+end directly (`destroyed` with `canceled`, `failed` with `queue_timeout`).
 
 **Flags (seeded by 00032).** Values are JSON; the API reads them inside the admission transaction
 (fresh), except `hosted_labs_open`, cached 30 s like `ai_reviews_enabled`. A missing or malformed
