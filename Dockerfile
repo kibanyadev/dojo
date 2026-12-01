@@ -65,6 +65,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/dojo-runner ./cmd/dojo-runner
 COPY internal/runner ./internal/runner
+COPY internal/runnerapi ./internal/runnerapi
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/dojo-runner ./cmd/dojo-runner
 
 FROM ${GO_IMAGE} AS build-goose

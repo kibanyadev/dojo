@@ -20,6 +20,7 @@
 !cmd/fake-push
 !cmd/dojo-runner
 !internal/runner
+!internal/runnerapi
 !db/migrations
 !caddy/Caddyfile
 !web/package.json

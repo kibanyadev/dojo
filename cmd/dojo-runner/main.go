@@ -1,10 +1,11 @@
 // Command dojo-runner executes machine steps for the Dojo API (technical design 3.11).
-// PR 1 serves only the health listener: plain HTTP on 127.0.0.1:DOJO_RUNNER_HEALTH_PORT with the one
-// route /v1/health, permanently. The mTLS listener on DOJO_RUNNER_PORT arrives in PR 3 and PR 5.
+// Two listeners: plain HTTP on 127.0.0.1:DOJO_RUNNER_HEALTH_PORT (loopback, /v1/health only,
+// permanently) and the mTLS listener on the runner's own address on the runner network (R21).
 package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,9 +13,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/kibanyadev/dojo/internal/runner/docker"
+	"github.com/kibanyadev/dojo/internal/runnerapi"
 )
 
 const usage = "usage: dojo-runner serve|healthcheck|certs"
@@ -24,6 +29,9 @@ type config struct {
 	Backend string
 	Scope   string
 	Health  string // loopback address of the health listener
+	Port    string // DOJO_RUNNER_PORT, the mTLS listener
+	// Socket is the Docker socket inside the container; SecretsDir holds ca.pem, runner.pem and runner-key.pem.
+	Socket, SecretsDir string
 }
 
 func main() {
@@ -78,7 +86,26 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	cfg.Health = addr
+	cfg.Port = getenv("DOJO_RUNNER_PORT")
+	if cfg.Port == "" {
+		cfg.Port = "8443"
+	}
+	if n, err := strconv.ParseUint(cfg.Port, 10, 16); err != nil || n < 1 {
+		return config{}, fmt.Errorf("DOJO_RUNNER_PORT %q is not a port", cfg.Port)
+	}
+	if "127.0.0.1:"+cfg.Port == cfg.Health {
+		return config{}, errors.New("DOJO_RUNNER_PORT and DOJO_RUNNER_HEALTH_PORT are the same port")
+	}
+	cfg.Socket = orDefault(getenv("DOJO_DOCKER_SOCKET"), "/var/run/docker.sock")
+	cfg.SecretsDir = orDefault(getenv("DOJO_RUNNER_SECRETS_DIR"), "/run/dojo-runner")
 	return cfg, nil
+}
+
+func orDefault(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
 }
 
 func healthAddr(getenv func(string) string) (string, error) {
@@ -92,11 +119,12 @@ func healthAddr(getenv func(string) string) (string, error) {
 	return "127.0.0.1:" + port, nil
 }
 
-func newHandler(cfg config) http.Handler {
+func newHandler(cfg config, certExpires time.Time) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"backend": cfg.Backend, "scope": cfg.Scope})
+		_ = json.NewEncoder(w).Encode(map[string]string{"backend": cfg.Backend, "scope": cfg.Scope,
+			"cert_expires_at": certExpires.UTC().Format(time.RFC3339)})
 	})
 	return mux
 }
@@ -104,11 +132,25 @@ func newHandler(cfg config) http.Handler {
 func serve(cfg config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	srv := &http.Server{Addr: cfg.Health, Handler: newHandler(cfg), ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	slog.Info("dojo-runner listening", "addr", cfg.Health, "backend", cfg.Backend, "scope", cfg.Scope)
+	tlsCfg, exp, err := runnerapi.ServerConfig(filepath.Join(cfg.SecretsDir, "ca.pem"),
+		filepath.Join(cfg.SecretsDir, "runner.pem"), filepath.Join(cfg.SecretsDir, "runner-key.pem"))
+	if err != nil {
+		return fmt.Errorf("load mTLS files: %w", err)
+	}
+	ln, err := listenRunnerAPI(ctx, docker.New(cfg.Socket), cfg.Port)
+	if err != nil {
+		return err
+	}
+	h := newHandler(cfg, exp)
+	servers := []*http.Server{
+		{Addr: cfg.Health, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second},
+		{Handler: h, TLSConfig: tlsCfg, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second},
+	}
+	errc := make(chan error, len(servers))
+	go func() { errc <- servers[0].ListenAndServe() }()
+	go func() { errc <- servers[1].Serve(tls.NewListener(ln, tlsCfg)) }()
+	slog.Info("dojo-runner listening", "health", cfg.Health, "mtls", ln.Addr().String(), "backend", cfg.Backend,
+		"scope", cfg.Scope, "cert_expires_at", exp.UTC().Format(time.RFC3339))
 	select {
 	case err := <-errc:
 		return err
@@ -116,7 +158,7 @@ func serve(cfg config) error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdown)
+	return errors.Join(servers[0].Shutdown(shutdown), servers[1].Shutdown(shutdown))
 }
 
 // healthcheck probes the local server; the scratch image has no curl for the compose check.

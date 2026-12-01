@@ -14,7 +14,14 @@ SQLC := $(TOOLS)/sqlc-$(SQLC_VERSION)
 IT_PROJECT := dojo-it
 # The bare repositories the fake GitHub serves commits from; mounted by compose.it.yaml, pushed to by the tests.
 FAKE_GIT_DIR := $(CURDIR)/.tmp/fake-git-$(IT_PROJECT)
-COMPOSE := DOJO_FAKE_GITHUB_GIT_DIR=$(FAKE_GIT_DIR) EDGE_PORT= FAKE_GITHUB_PORT= FAKE_PUSH_PORT= ADMIN_PORT= DOJO_S3_PORT= MAILPIT_PORT= docker compose -p $(IT_PROJECT) -f compose.yaml -f compose.it.yaml --env-file .env.example
+COMPOSE := DOJO_SCOPE=$(IT_PROJECT) DOJO_FAKE_GITHUB_GIT_DIR=$(FAKE_GIT_DIR) EDGE_PORT= FAKE_GITHUB_PORT= FAKE_PUSH_PORT= ADMIN_PORT= DOJO_S3_PORT= MAILPIT_PORT= docker compose -p $(IT_PROJECT) -f compose.yaml -f compose.it.yaml --env-file .env.example
+
+# The runner makes machine containers, networks and volumes through the Docker socket, so compose does not know
+# them (design R14). They carry dojo.scope=<compose project>; REAP removes what carries the given scope. Run it after
+# compose down: the runner is connected to every machine network and must be gone first.
+REAP = for c in $$(docker ps -aq --filter label=dojo.scope=$(1)); do docker rm -f $$c >/dev/null; done; \
+	for n in $$(docker network ls -q --filter label=dojo.scope=$(1)); do docker network rm $$n >/dev/null; done; \
+	for v in $$(docker volume ls -q --filter label=dojo.scope=$(1)); do docker volume rm $$v >/dev/null; done
 
 # The dev stack is the default compose project (dojo); a local .env wins over the fixed values.
 # compose.dev.yaml makes http://localhost:4321 (Astro) the public origin, which only this path uses.
@@ -69,11 +76,10 @@ test:
 # Needs Docker. Starts the stack from a clean state, tests it, and always tears it down.
 # -p 1: the packages share one database (the operators table is global), so they run one at a time.
 test-integration:
-	@$(COMPOSE) down -v --remove-orphans
-	@set -e; trap '$(COMPOSE) down -v --remove-orphans; rm -rf $(FAKE_GIT_DIR)' EXIT; \
+	@$(COMPOSE) down -v --remove-orphans; $(call REAP,$(IT_PROJECT))
+	@set -e; trap '$(COMPOSE) down -v --remove-orphans; $(call REAP,$(IT_PROJECT)); rm -rf $(FAKE_GIT_DIR)' EXIT; \
 	rm -rf $(FAKE_GIT_DIR); mkdir -p $(FAKE_GIT_DIR); chmod 755 $(FAKE_GIT_DIR); \
 	$(COMPOSE) --profile jobs build catalog-load; \
-	$(COMPOSE) --profile lab build lab-image; \
 	$(COMPOSE) up -d --build --wait; \
 	port=$$($(COMPOSE) port api 8080 | sed 's/.*://'); \
 	edge=$$($(COMPOSE) port edge 8080 | sed 's/.*://'); \
@@ -84,8 +90,8 @@ test-integration:
 	mail=$$($(COMPOSE) port mailpit 8025 | sed 's/.*://'); \
 	DOJO_S3_PORT=$$s3 DOJO_S3_ACCESS_KEY=$$(sed -n 's/^DOJO_S3_ACCESS_KEY=//p' .env.example) DOJO_S3_SECRET_KEY=$$(sed -n 's/^DOJO_S3_SECRET_KEY=//p' .env.example) \
 	DOJO_ADMIN_URL=http://127.0.0.1:$$admin DOJO_API_URL=http://127.0.0.1:$$port DOJO_EDGE_URL=http://127.0.0.1:$$edge DOJO_FAKE_GITHUB_URL=http://127.0.0.1:$$fake DOJO_FAKE_PUSH_URL=http://127.0.0.1:$$push DOJO_FAKE_GITHUB_GIT_DIR=$(FAKE_GIT_DIR) DOJO_MAILPIT_URL=http://127.0.0.1:$$mail DOJO_COMPOSE_PROJECT=$(IT_PROJECT) \
-		go test -tags integration -count=1 -p 1 -timeout 30m -v ./internal/server/ ./internal/github/ ./internal/ghread/ ./internal/admin/ ./internal/storage/ ./internal/catalogload/ \
-		|| { rc=$$?; $(COMPOSE) logs --no-color --tail=100 api admin fake-github fake-push mailpit s3 s3-init; exit $$rc; }
+		go test -tags integration -count=1 -p 1 -timeout 30m -v ./internal/server/ ./internal/github/ ./internal/ghread/ ./internal/admin/ ./internal/storage/ ./internal/catalogload/ ./internal/runnerapi/ \
+		|| { rc=$$?; $(COMPOSE) logs --no-color --tail=100 api admin fake-github fake-push mailpit s3 s3-init runner runner-certs; exit $$rc; }
 
 # Starts the stack in the background, then the SPA's Vite dev server (background, its own pid in app/.dev.pid)
 # and the web dev server in the foreground (Astro detaches when there is no terminal). The web dev
@@ -110,6 +116,7 @@ dev:
 # pattern) and a web dev server Astro left in the background (it detaches when there is no terminal).
 down:
 	$(DEV_COMPOSE) down
+	@$(call REAP,dojo)
 	-@if $(SPA_UP); then kill $$(cat $(SPA_PID)); fi; rm -f $(SPA_PID)
 	-@cd web && corepack pnpm exec astro dev stop 2>/dev/null
 

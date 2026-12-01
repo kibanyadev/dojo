@@ -300,18 +300,56 @@ services:
       retries: 15
     restart: unless-stopped
 
-  # The hosted lab image (design 3.11). Builds dojo-lab:local, runs nothing and has no network. A service
-  # that exits makes `up --wait` fail, so it sits behind a profile until the runner (PR 5) depends on it
-  # with service_completed_successfully, which starts it with the stack. Build it alone with
+  # The hosted lab image (design 3.11). Builds dojo-lab:local, runs nothing and has no network. The runner
+  # depends on it completing, so `up --wait` builds it with the stack. Build it alone with
   # `docker compose build lab-image`.
   lab-image:
-    profiles: ["lab"]
     image: dojo-lab:local
     build:
       context: images/lab
     entrypoint: ["/bin/true"]
     network_mode: none
     restart: "no"
+
+  # One-off local CA for the API-to-runner mTLS (design 3.11): writes the API's half to runner-tls-api and the
+  # runner's to runner-secrets, then exits. Root only locally, to write fresh root-owned volumes and chown them.
+  runner-certs:
+    build:
+      context: .
+      target: dojo-runner
+    user: "0:0"
+    command: ["certs", "-dir", "/out", "-api-uid", "65532", "-runner-uid", "0"]
+    volumes:
+      - runner-tls-api:/out/api
+      - runner-secrets:/out/runner
+    restart: "no"
+
+  # The machine runner (design 3.11). Root and the Docker socket are local only: the ec2 runner has neither.
+  # DOCKER_SOCKET is the host path of the daemon socket (Docker Desktop and Linux CI both serve /var/run/docker.sock).
+  runner:
+    build:
+      context: .
+      target: dojo-runner
+    user: "0:0"
+    environment:
+      DOJO_ENV: local
+      # The label machine objects carry, so `make down` and the test run reap only this project's.
+      DOJO_SCOPE: ${DOJO_SCOPE:-dojo}
+    volumes:
+      - runner-secrets:/run/dojo-runner:ro
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+    networks: [runner]
+    depends_on:
+      runner-certs:
+        condition: service_completed_successfully
+      lab-image:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/dojo-runner", "healthcheck"]
+      interval: 2s
+      timeout: 4s
+      retries: 15
+    restart: unless-stopped
 
   edge:
     build:
@@ -334,7 +372,14 @@ services:
 
 networks:
   operator:
+  # The runner alone until PR 13 joins the API; the runner opens its mTLS listener on its address here (R21, found by the label).
+  runner:
+    internal: true
+    labels:
+      dojo.network: runner-api
 
 volumes:
   db-data:
   s3-data:
+  runner-tls-api:
+  runner-secrets:
