@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"time"
 
@@ -20,6 +21,12 @@ import (
 	"github.com/kibanyadev/dojo/internal/runner/backend"
 	"github.com/kibanyadev/dojo/internal/runner/control"
 	"github.com/kibanyadev/dojo/internal/runner/docker"
+)
+
+// A machine's limits (3.11); the reaper re-applies them every 10 s (R18).
+const (
+	machineMemory = 1 << 30
+	machinePids   = 512
 )
 
 const (
@@ -42,11 +49,13 @@ type Engine interface {
 	ContainerInspect(ctx context.Context, id string) (docker.ContainerInfo, error)
 	ContainerRemove(ctx context.Context, id string) error
 	ContainerList(ctx context.Context, labels ...string) ([]docker.ListedContainer, error)
+	ContainerUpdate(ctx context.Context, id string, u docker.Update) error
 }
 
 // Controller runs a script on a machine over the control SSH; *control.Client implements it.
 type Controller interface {
 	Exec(ctx context.Context, addr, machineID string, script []byte, timeout time.Duration) (control.Result, error)
+	WriteFile(ctx context.Context, addr, machineID, path string, data []byte, mode os.FileMode) error
 }
 
 // Config is what the backend needs from the runner.
@@ -188,7 +197,7 @@ func (b *Backend) provision(ctx context.Context, name string, labels map[string]
 		return "", err
 	}
 	id, err := b.eng.ContainerCreate(ctx, docker.MachineSpec{Name: name, Image: b.cfg.Image, Network: name, Volume: vol,
-		Memory: 1 << 30, PidsLimit: 512, NanoCPUs: 1_000_000_000, Labels: labels, Cmd: cmd})
+		Memory: machineMemory, PidsLimit: machinePids, NanoCPUs: 1_000_000_000, Labels: labels, Cmd: cmd})
 	if err != nil {
 		return "", err
 	}
@@ -243,6 +252,28 @@ func (b *Backend) Exec(ctx context.Context, inst backend.Instance, req backend.E
 		return backend.ExecResult{}, err
 	}
 	return backend.ExecResult{ExitCode: r.ExitCode, Output: r.Output, Duration: r.Duration}, nil
+}
+
+// WriteFile replaces path on the machine over the control SSH (control.WriteFile lists the paths it allows).
+func (b *Backend) WriteFile(ctx context.Context, inst backend.Instance, path string, data []byte, mode os.FileMode) error {
+	return b.ctl.WriteFile(ctx, net.JoinHostPort(inst.PrivateIP, "22"), inst.MachineID.String(), path, data, mode)
+}
+
+// ReapplyLimits sets the memory and pids limits back on every machine of this scope (R18): systemd with
+// writable cgroups lets root inside lift them. A machine that vanished meanwhile is skipped.
+func (b *Backend) ReapplyLimits(ctx context.Context) error {
+	l, err := b.List(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, m := range l {
+		err := b.eng.ContainerUpdate(ctx, m.InstanceID, docker.Update{Memory: machineMemory, PidsLimit: machinePids})
+		if err != nil && !errors.Is(err, docker.ErrNotFound) {
+			errs = append(errs, fmt.Errorf("machine %s: %w", m.MachineID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Stop, DetachDisk and CheckDisk arrive with the exam milestones (M6b).

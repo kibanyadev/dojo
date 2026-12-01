@@ -583,3 +583,55 @@ func TestLockEntryOutlivesItsWaiters(t *testing.T) {
 	close(hold)
 	<-third
 }
+
+func TestWriteFileGoesOverTheControlSSH(t *testing.T) {
+	c := &fakeCtl{steps: []func(execCall) (control.Result, error){ok("")}}
+	b := newTestBackend(t, newFake(), c)
+	id := uuid.New()
+	err := b.WriteFile(context.Background(), backend.Instance{MachineID: id, PrivateIP: "10.213.0.3"}, "/usr/local/lib/dojo/learner.pub", []byte("k\n"), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.writes) != 1 || c.writes[0].addr != "10.213.0.3:22" || c.writes[0].id != id.String() || c.writes[0].path != "/usr/local/lib/dojo/learner.pub" || c.writes[0].data != "k\n" {
+		t.Fatalf("writes = %+v", c.writes)
+	}
+}
+
+func TestReapplyLimits(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	id := uuid.New()
+	if _, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindLab}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ReapplyLimits(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := docker.Update{Memory: 1 << 30, PidsLimit: 512}
+	if len(e.updates) != 1 || e.updates[0].id != "cid-dojo-m-"+id.String() || e.updates[0].u != want {
+		t.Fatalf("updates = %+v", e.updates)
+	}
+}
+
+func TestReapplyLimitsSkipsAVanishedMachineAndTriesTheRest(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	ids := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	for _, id := range ids {
+		if _, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindLab}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone, broken := "cid-dojo-m-"+ids[0].String(), "cid-dojo-m-"+ids[1].String()
+	e.updateErr = map[string]error{gone: &docker.APIError{Status: http.StatusNotFound}, broken: errors.New("daemon hiccup")}
+	err := b.ReapplyLimits(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "daemon hiccup") || !strings.Contains(err.Error(), ids[1].String()) {
+		t.Fatalf("err = %v, want the plain failure joined", err)
+	}
+	if strings.Contains(err.Error(), ids[0].String()) {
+		t.Fatalf("a vanished machine was reported: %v", err)
+	}
+	if len(e.updates) != 3 {
+		t.Fatalf("updates = %d, want all 3 attempted", len(e.updates))
+	}
+}

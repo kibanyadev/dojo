@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,8 +18,13 @@ import (
 	"time"
 
 	"github.com/kibanyadev/dojo/internal/runner/docker"
+	"github.com/kibanyadev/dojo/internal/runner/reaper"
+	"github.com/kibanyadev/dojo/internal/runner/routes"
 	"github.com/kibanyadev/dojo/internal/runnerapi"
 )
+
+// apiWriteTimeout is the create route's 150 s plus a margin for the answer.
+const apiWriteTimeout = routes.CreateTimeout + 15*time.Second
 
 const usage = "usage: dojo-runner serve|healthcheck|certs"
 
@@ -121,14 +125,14 @@ func healthAddr(getenv func(string) string) (string, error) {
 	return "127.0.0.1:" + port, nil
 }
 
+// newHandler is the loopback listener's handler: health and nothing else.
 func newHandler(cfg config, certExpires time.Time) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"backend": cfg.Backend, "scope": cfg.Scope,
-			"cert_expires_at": certExpires.UTC().Format(time.RFC3339)})
-	})
-	return mux
+	return routes.HealthOnly(routes.Config{Name: cfg.Backend, Scope: cfg.Scope, CertExpires: certExpires})
+}
+
+// newAPIHandler is the mTLS listener's: health and every machine route.
+func newAPIHandler(cfg config, certExpires time.Time, be routes.Backend) http.Handler {
+	return routes.New(routes.Config{Name: cfg.Backend, Backend: be, Scope: cfg.Scope, CertExpires: certExpires})
 }
 
 func serve(cfg config) error {
@@ -152,10 +156,11 @@ func serve(cfg config) error {
 	if err != nil {
 		return err
 	}
-	h := newHandler(cfg, exp)
+	go (&reaper.Reaper{M: be}).Run(ctx)
+	// WriteTimeout covers the whole handler: it must outlast the longest route (create, 150 s).
 	servers := []*http.Server{
-		{Addr: cfg.Health, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second},
-		{Handler: h, TLSConfig: tlsCfg, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second},
+		{Addr: cfg.Health, Handler: newHandler(cfg, exp), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second},
+		{Handler: newAPIHandler(cfg, exp, be), TLSConfig: tlsCfg, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: apiWriteTimeout, IdleTimeout: 60 * time.Second},
 	}
 	errc := make(chan error, len(servers))
 	go func() { errc <- servers[0].ListenAndServe() }()

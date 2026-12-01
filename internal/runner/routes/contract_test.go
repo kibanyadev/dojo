@@ -1,0 +1,129 @@
+//go:build !windows
+
+package routes
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kibanyadev/dojo/internal/runner/backend"
+	"github.com/kibanyadev/dojo/internal/runner/control"
+	"github.com/kibanyadev/dojo/internal/runnerapi"
+)
+
+// contractClient serves the routes over mTLS with real generated certificates and returns the API's own
+// client pointed at them: every route is exercised exactly as PR 13 will call it.
+func contractClient(t *testing.T, f *fakeBackend) *runnerapi.Client {
+	t.Helper()
+	root := t.TempDir()
+	o := runnerapi.CertOptions{APIDir: filepath.Join(root, "api"), RunnerDir: filepath.Join(root, "runner"), APIUID: 65532,
+		Chown: func(string, int, int) error { return nil }, Now: time.Now()}
+	if _, err := runnerapi.Generate(o); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(o.APIDir, 0o700); _ = os.Chmod(o.RunnerDir, 0o700) })
+	srvCfg, exp, err := runnerapi.ServerConfig(filepath.Join(o.RunnerDir, "ca.pem"), filepath.Join(o.RunnerDir, "runner.pem"), filepath.Join(o.RunnerDir, "runner-key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliCfg, _, err := runnerapi.ClientConfig(filepath.Join(o.APIDir, "ca.pem"), filepath.Join(o.APIDir, "api.pem"), filepath.Join(o.APIDir, "api-key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(New(Config{Name: "container", Backend: f, Scope: "dojo-it", CertExpires: exp, Log: quiet}))
+	srv.TLS = srvCfg
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	// The client config verifies the name "runner"; the address is the test server's loopback one.
+	c, err := runnerapi.NewClient(srv.URL, cliCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestTheAPIClientTalksToEveryRoute(t *testing.T) {
+	f := newFake()
+	c := contractClient(t, f)
+	ctx := context.Background()
+	id, learner := uuid.NewString(), uuid.NewString()
+
+	h, err := c.Health(ctx)
+	if err != nil || h.Backend != "container" || h.Scope != "dojo-it" || h.CertExpiresAt == nil || !h.CertExpiresAt.After(time.Now().Add(80*24*time.Hour)) {
+		t.Fatalf("Health = %+v, %v", h, err)
+	}
+	if l, err := c.List(ctx); err != nil || len(l) != 0 {
+		t.Fatalf("empty List = %v, %v", l, err)
+	}
+	inst, err := c.Create(ctx, id)
+	if err != nil || inst.ID != id || inst.InstanceID != "cid-"+id || inst.PrivateIP != "10.213.0.3" || inst.CreatedAt.IsZero() {
+		t.Fatalf("Create = %+v, %v", inst, err)
+	}
+	if again, err := c.Create(ctx, id); err != nil || again != inst {
+		t.Fatalf("second Create = %+v, %v", again, err)
+	}
+	if l, err := c.List(ctx); err != nil || len(l) != 1 || l[0].ID != id || l[0].Kind != "lab" || l[0].InstanceID != inst.InstanceID {
+		t.Fatalf("List = %+v, %v", l, err)
+	}
+	if err := c.Assign(ctx, id, runnerapi.Owner{LearnerID: learner, ItemID: "support-l1/perms-03"}); err != nil {
+		t.Fatalf("Assign: %v", err)
+	}
+	f.exec = backend.ExecResult{ExitCode: 7, Output: []byte("out"), Duration: 2 * time.Second}
+	res, err := c.Setup(ctx, id, []byte("echo \xff binary\n"))
+	if err != nil || res != (runnerapi.ExecResult{ExitCode: 7, Output: "out", DurationMS: 2000}) || string(f.execReq.Script) != "echo \xff binary\n" {
+		t.Fatalf("Setup = %+v, %v (script %q)", res, err, f.execReq.Script)
+	}
+	if err := c.SetKeys(ctx, id, []string{ed25519Key + " me@host"}); err != nil || f.writes[0].data != ed25519Key+"\n" {
+		t.Fatalf("SetKeys: %v, %+v", err, f.writes)
+	}
+	if err := c.SetKeys(ctx, id, nil); err != nil || f.writes[1].data != "" {
+		t.Fatalf("SetKeys(nil): %v, %+v", err, f.writes)
+	}
+	if err := c.Destroy(ctx, id); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	if err := c.Destroy(ctx, id); err != nil { // nothing left
+		t.Fatalf("second Destroy: %v", err)
+	}
+}
+
+func TestTheAPIClientSeesTheDocumentedErrors(t *testing.T) {
+	f := newFake()
+	c := contractClient(t, f)
+	ctx := context.Background()
+	id := uuid.NewString()
+	learner := uuid.NewString()
+	if _, err := c.Setup(ctx, id, []byte("x")); !errors.Is(err, runnerapi.ErrNotFound) {
+		t.Errorf("Setup on nothing = %v", err)
+	}
+	if err := c.SetKeys(ctx, id, nil); !errors.Is(err, runnerapi.ErrNotFound) {
+		t.Errorf("SetKeys on nothing = %v", err)
+	}
+	if err := c.Assign(ctx, id, runnerapi.Owner{LearnerID: learner, ItemID: "x"}); !errors.Is(err, runnerapi.ErrBadRequest) {
+		t.Errorf("Assign bad item = %v", err)
+	}
+	if err := c.SetKeys(ctx, id, []string{"command=\"x\" " + ed25519Key}); !errors.Is(err, runnerapi.ErrBadRequest) {
+		t.Errorf("SetKeys with options = %v", err)
+	}
+	f.err = errDocker
+	err := c.Destroy(ctx, id)
+	if !errors.Is(err, runnerapi.ErrBackend) || strings.Contains(err.Error(), "secret") {
+		t.Errorf("Destroy on a failing backend = %v", err)
+	}
+	f.err = control.ErrTimeout
+	f.add(uuid.MustParse(id))
+	if _, err := c.Setup(ctx, id, []byte("sleep")); !errors.Is(err, runnerapi.ErrTimeout) {
+		t.Errorf("Setup timeout = %v", err)
+	}
+}

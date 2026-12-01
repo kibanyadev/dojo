@@ -1,0 +1,352 @@
+// Package routes is the runner's HTTP API (technical design 3.11, "Runner API"): one route per machine
+// step, each synchronous and idempotent by machine id. The mTLS listener serves all of it; the loopback
+// listener serves HealthOnly.
+package routes
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"os"
+	"regexp"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/kibanyadev/dojo/internal/runner/backend"
+	"github.com/kibanyadev/dojo/internal/runner/control"
+	"github.com/kibanyadev/dojo/internal/runnerapi"
+	"github.com/kibanyadev/dojo/internal/sshkey"
+)
+
+const (
+	// MaxBody is the largest request body (3.11).
+	MaxBody = 2 << 20
+	// MaxScript is the largest setup script once decoded.
+	MaxScript = 1 << 20
+	// LearnerKeyPath is where the learner's public key lives on a machine; control.WriteFile allows only this path.
+	LearnerKeyPath = "/usr/local/lib/dojo/learner.pub"
+)
+
+// The runner's own limits, each below the API client's so the 504 arrives first (create 160 s, setup 130 s,
+// keys 20 s, list and assign 15 s, destroy 60 s).
+const (
+	CreateTimeout  = 150 * time.Second
+	SetupTimeout   = 120 * time.Second
+	KeysTimeout    = 15 * time.Second
+	ListTimeout    = 10 * time.Second
+	AssignTimeout  = 10 * time.Second
+	DestroyTimeout = 50 * time.Second
+)
+
+// itemRE is the 3.8 id rule: <role>/<ticket>, each part [a-z0-9]+(-[a-z0-9]+)*, 3 to 64 characters in all.
+var itemRE = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// Backend is what the routes need; the container backend implements it.
+type Backend interface {
+	Create(ctx context.Context, spec backend.Spec) (backend.Instance, error)
+	List(ctx context.Context) ([]backend.Instance, error)
+	Assign(ctx context.Context, inst backend.Instance, owner backend.Owner) error
+	Exec(ctx context.Context, inst backend.Instance, req backend.ExecRequest) (backend.ExecResult, error)
+	WriteFile(ctx context.Context, inst backend.Instance, path string, data []byte, mode os.FileMode) error
+	Destroy(ctx context.Context, inst backend.Instance) error
+}
+
+// Config is what the handlers answer from.
+type Config struct {
+	Name        string // the backend's name for the health answer
+	Backend     Backend
+	Scope       string
+	CertExpires time.Time
+	Log         *slog.Logger
+}
+
+type handler struct{ Config }
+
+// New serves every route.
+func New(cfg Config) http.Handler {
+	h := &handler{cfg}
+	mux := h.base()
+	mux.HandleFunc("GET /v1/machines", h.list)
+	mux.HandleFunc("PUT /v1/machines/{id}", h.create)
+	mux.HandleFunc("POST /v1/machines/{id}/assign", h.assign)
+	mux.HandleFunc("POST /v1/machines/{id}/setup", h.setup)
+	mux.HandleFunc("PUT /v1/machines/{id}/keys", h.keys)
+	mux.HandleFunc("DELETE /v1/machines/{id}", h.destroy)
+	return mux
+}
+
+// HealthOnly serves GET /v1/health and nothing else: the loopback listener's handler.
+func HealthOnly(cfg Config) http.Handler { return (&handler{cfg}).base() }
+
+func (h *handler) base() *jsonMux {
+	if h.Log == nil {
+		h.Log = slog.Default()
+	}
+	m := &jsonMux{http.NewServeMux()}
+	m.HandleFunc("GET /v1/health", h.health)
+	return m
+}
+
+// jsonMux answers an unknown path (404) or a wrong method (405) as JSON like every other error, not as the mux's text.
+type jsonMux struct{ *http.ServeMux }
+
+func (m *jsonMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	hh, pattern := m.Handler(r)
+	if pattern != "" {
+		m.ServeMux.ServeHTTP(w, r) // sets the path values the handler reads
+		return
+	}
+	probe := &statusProbe{h: http.Header{}}
+	hh.ServeHTTP(probe, r)
+	if allow := probe.h.Get("Allow"); allow != "" {
+		w.Header().Set("Allow", allow)
+	}
+	if probe.code == http.StatusMethodNotAllowed {
+		reply(w, probe.code, errBody("method_not_allowed"))
+		return
+	}
+	reply(w, http.StatusNotFound, errBody("not_found"))
+}
+
+// statusProbe records what the mux's own error handler would have sent.
+type statusProbe struct {
+	h    http.Header
+	code int
+}
+
+func (p *statusProbe) Header() http.Header         { return p.h }
+func (p *statusProbe) WriteHeader(c int)           { p.code = c }
+func (p *statusProbe) Write(b []byte) (int, error) { return len(b), nil }
+
+func errBody(code string) map[string]string { return map[string]string{"error": code} }
+
+func reply(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	if v != nil {
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+
+func noContent(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }
+
+func (h *handler) health(w http.ResponseWriter, _ *http.Request) {
+	exp := h.CertExpires.UTC()
+	reply(w, http.StatusOK, runnerapi.Health{Backend: h.Name, Scope: h.Scope, CertExpiresAt: &exp})
+}
+
+// fail answers a backend error: our own deadline is a 504, anything else a 502, and the detail goes to the log only.
+func (h *handler) fail(w http.ResponseWriter, op, id string, err error) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, control.ErrTimeout) {
+		h.Log.Warn("runner call timed out", "op", op, "machine", id, "error", err)
+		reply(w, http.StatusGatewayTimeout, errBody("timeout"))
+		return
+	}
+	h.Log.Error("runner call failed", "op", op, "machine", id, "error", err)
+	reply(w, http.StatusBadGateway, errBody("backend_error"))
+}
+
+func badRequest(w http.ResponseWriter) { reply(w, http.StatusBadRequest, errBody("bad_request")) }
+
+// machineID reads {id}: only a canonical lower-case UUID is a machine.
+func machineID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	raw := r.PathValue("id")
+	id, err := uuid.Parse(raw)
+	if err != nil || id.String() != raw {
+		badRequest(w)
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+// decode reads one JSON object of at most MaxBody bytes with no unknown field and nothing after it.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		badRequest(w)
+		return false
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		badRequest(w)
+		return false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		badRequest(w)
+		return false
+	}
+	return true
+}
+
+// find returns the machine of this scope with that id; it answers 404 (or the list's failure) itself.
+func (h *handler) find(ctx context.Context, w http.ResponseWriter, op string, id uuid.UUID) (backend.Instance, bool) {
+	list, err := h.Backend.List(ctx)
+	if err != nil {
+		h.fail(w, op, id.String(), err)
+		return backend.Instance{}, false
+	}
+	for _, m := range list {
+		if m.MachineID == id {
+			return m, true
+		}
+	}
+	reply(w, http.StatusNotFound, errBody("not_found"))
+	return backend.Instance{}, false
+}
+
+func (h *handler) list(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), ListTimeout)
+	defer cancel()
+	list, err := h.Backend.List(ctx)
+	if err != nil {
+		h.fail(w, "list", "", err)
+		return
+	}
+	out := make([]runnerapi.Machine, 0, len(list))
+	for _, m := range list {
+		out = append(out, runnerapi.Machine{ID: m.MachineID.String(), InstanceID: m.InstanceID, Kind: m.Kind, CreatedAt: m.CreatedAt})
+	}
+	reply(w, http.StatusOK, map[string]any{"machines": out})
+}
+
+func (h *handler) create(w http.ResponseWriter, r *http.Request) {
+	id, ok := machineID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Kind string `json:"kind"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Kind != backend.KindLab {
+		badRequest(w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), CreateTimeout)
+	defer cancel()
+	inst, err := h.Backend.Create(ctx, backend.Spec{ID: id, Kind: backend.KindLab})
+	if err != nil {
+		h.fail(w, "create", id.String(), err)
+		return
+	}
+	reply(w, http.StatusOK, runnerapi.Instance{ID: id.String(), InstanceID: inst.InstanceID, PrivateIP: inst.PrivateIP, CreatedAt: inst.CreatedAt})
+}
+
+func (h *handler) assign(w http.ResponseWriter, r *http.Request) {
+	id, ok := machineID(w, r)
+	if !ok {
+		return
+	}
+	var in runnerapi.Owner
+	if !decode(w, r, &in) {
+		return
+	}
+	if l, err := uuid.Parse(in.LearnerID); err != nil || l.String() != in.LearnerID || len(in.ItemID) < 3 || len(in.ItemID) > 64 || !itemRE.MatchString(in.ItemID) {
+		badRequest(w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), AssignTimeout)
+	defer cancel()
+	inst, ok := h.find(ctx, w, "assign", id)
+	if !ok {
+		return
+	}
+	if err := h.Backend.Assign(ctx, inst, backend.Owner{LearnerID: in.LearnerID, ItemID: in.ItemID}); err != nil {
+		h.fail(w, "assign", id.String(), err)
+		return
+	}
+	noContent(w)
+}
+
+func (h *handler) setup(w http.ResponseWriter, r *http.Request) {
+	id, ok := machineID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Script *string `json:"script"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Script == nil {
+		badRequest(w)
+		return
+	}
+	script, err := base64.StdEncoding.DecodeString(*in.Script)
+	if err != nil || len(script) > MaxScript {
+		badRequest(w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), SetupTimeout)
+	defer cancel()
+	inst, ok := h.find(ctx, w, "setup", id)
+	if !ok {
+		return
+	}
+	res, err := h.Backend.Exec(ctx, inst, backend.ExecRequest{Script: script, Timeout: SetupTimeout})
+	if err != nil {
+		h.fail(w, "setup", id.String(), err)
+		return
+	}
+	reply(w, http.StatusOK, runnerapi.ExecResult{ExitCode: res.ExitCode, Output: string(res.Output), DurationMS: res.Duration.Milliseconds()})
+}
+
+func (h *handler) keys(w http.ResponseWriter, r *http.Request) {
+	id, ok := machineID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Keys *[]string `json:"keys"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Keys == nil || len(*in.Keys) > 1 {
+		badRequest(w)
+		return
+	}
+	var data []byte
+	for _, k := range *in.Keys {
+		canon, err := sshkey.Parse(k)
+		if err != nil {
+			badRequest(w)
+			return
+		}
+		data = append(data, canon+"\n"...)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), KeysTimeout)
+	defer cancel()
+	inst, ok := h.find(ctx, w, "keys", id)
+	if !ok {
+		return
+	}
+	if err := h.Backend.WriteFile(ctx, inst, LearnerKeyPath, data, 0o644); err != nil {
+		h.fail(w, "keys", id.String(), err)
+		return
+	}
+	noContent(w)
+}
+
+func (h *handler) destroy(w http.ResponseWriter, r *http.Request) {
+	id, ok := machineID(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), DestroyTimeout)
+	defer cancel()
+	if err := h.Backend.Destroy(ctx, backend.Instance{MachineID: id, Kind: backend.KindLab}); err != nil {
+		h.fail(w, "destroy", id.String(), err)
+		return
+	}
+	noContent(w)
+}
