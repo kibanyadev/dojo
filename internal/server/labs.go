@@ -30,11 +30,17 @@ type LabReader interface {
 	CurrentLab(ctx context.Context, learner pgtype.UUID) (repo.GetLabViewRow, bool, error)
 }
 
+// LabCanceler ends a learner's own hosted lab.
+type LabCanceler interface {
+	CancelLab(ctx context.Context, learner pgtype.UUID) (repo.CancelLabResult, error)
+}
+
 // Labs serves the hosted lab routes (design 3.11). Open reports hosted_labs_open.
 type Labs struct {
-	Starter LabStarter
-	Reader  LabReader
-	Open    func(context.Context) bool
+	Starter  LabStarter
+	Reader   LabReader
+	Canceler LabCanceler
+	Open     func(context.Context) bool
 }
 
 type labRequest struct {
@@ -103,5 +109,22 @@ func (l *Labs) current(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"lab": nil})
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{"lab": labObject(row)})
+	}
+}
+
+// cancel serves DELETE /v1/labs/current: 202 with the lab on its way out, 204 when nothing is active. The
+// learner comes from the session, never the URL, so a learner can only end their own lab.
+func (l *Labs) cancel(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	p, _ := principalOf(r.Context())
+	res, err := l.Canceler.CancelLab(context.WithoutCancel(r.Context()), p.learner)
+	switch {
+	case err != nil:
+		slog.Error("cancel lab failed", "route", r.Pattern, "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+	case !res.Found:
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		writeJSON(w, http.StatusAccepted, map[string]any{"lab": labObject(res.Lab)})
 	}
 }

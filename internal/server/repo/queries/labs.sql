@@ -72,3 +72,28 @@ WHERE learner_id = $1 AND kind = 'lab'
        OR ended_at > clock_timestamp() - interval '10 minutes')
 ORDER BY (ended_at IS NULL) DESC, (state = 'stopping') ASC, created_at DESC, id DESC
 LIMIT 1;
+
+-- DELETE /v1/labs/current (design 3.11). One guarded update on the caller's own active row (the one-active index
+-- allows one): a queued row holds no instance and ends at once, destroyed with its ended_at (R20); any other
+-- active row goes to stopping and the worker destroys it. Takes no class 4 lock: it only moves one row out of
+-- the counted states or from queued to ended, never into one.
+-- name: CancelActiveLab :one
+UPDATE machines SET
+    state = CASE WHEN state = 'queued' THEN 'destroyed' ELSE 'stopping' END,
+    ended_at = CASE WHEN state = 'queued' THEN clock_timestamp() END,
+    end_reason = 'canceled', updated_at = now()
+WHERE learner_id = $1 AND kind = 'lab' AND state IN ('queued', 'preparing', 'ready', 'running', 'paused')
+RETURNING id, item_id, state, queued_at;
+
+-- A repeat cancel finds the row already on its way out and changes nothing.
+-- name: GetLeavingLabID :one
+SELECT id FROM machines
+WHERE learner_id = $1 AND kind = 'lab' AND state IN ('stopping', 'checking')
+ORDER BY created_at DESC, id DESC
+LIMIT 1;
+
+-- The learners queued behind a canceled row: their position moved.
+-- name: ListQueuedBehind :many
+SELECT id, learner_id FROM machines
+WHERE kind = 'lab' AND state = 'queued' AND (queued_at, id) > (@queued_at::timestamptz, @id::uuid)
+ORDER BY queued_at, id;

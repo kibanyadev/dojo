@@ -125,7 +125,7 @@ func run(args []string) error {
 	var labs *server.Labs
 	if runner != nil {
 		hostedOpen = server.NewHostedOpen(store.Queries(), flagTTL)
-		labs = &server.Labs{Starter: store, Reader: store, Open: hostedOpen}
+		labs = &server.Labs{Starter: store, Reader: store, Canceler: store, Open: hostedOpen}
 		go logRunnerHealth(ctx, runner)
 	}
 
