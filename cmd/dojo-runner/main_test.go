@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
@@ -18,9 +19,9 @@ func TestLoadConfig(t *testing.T) {
 		wantErr string
 	}{
 		{"local defaults", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo"},
-			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:8444"}, ""},
+			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:8444", Port: "8443", Socket: "/var/run/docker.sock", SecretsDir: "/run/dojo-runner"}, ""},
 		{"health port override", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "9000"},
-			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:9000"}, ""},
+			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:9000", Port: "8443", Socket: "/var/run/docker.sock", SecretsDir: "/run/dojo-runner"}, ""},
 		{"container outside local", map[string]string{"DOJO_ENV": "pro", "DOJO_SCOPE": "dojo"}, config{}, "DOJO_ENV=local"},
 		{"local in capitals", map[string]string{"DOJO_ENV": "LOCAL", "DOJO_SCOPE": "dojo"}, config{}, "DOJO_ENV=local"},
 		{"env unset", map[string]string{"DOJO_SCOPE": "dojo"}, config{}, "DOJO_ENV=local"},
@@ -28,6 +29,10 @@ func TestLoadConfig(t *testing.T) {
 		{"scope missing", map[string]string{"DOJO_ENV": "local"}, config{}, "DOJO_SCOPE"},
 		{"bad port", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "x"}, config{}, "DOJO_RUNNER_HEALTH_PORT"},
 		{"port out of range", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "70000"}, config{}, "DOJO_RUNNER_HEALTH_PORT"},
+		{"bad api port", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_PORT": "0"}, config{}, "DOJO_RUNNER_PORT"},
+		{"api port clash", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_PORT": "8444"}, config{}, "same port"},
+		{"overrides", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_PORT": "9443", "DOJO_DOCKER_SOCKET": "/s.sock", "DOJO_RUNNER_SECRETS_DIR": "/x"},
+			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:8444", Port: "9443", Socket: "/s.sock", SecretsDir: "/x"}, ""},
 		{"signed port", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "+8444"}, config{}, "DOJO_RUNNER_HEALTH_PORT"},
 	}
 	for _, tt := range tests {
@@ -47,7 +52,8 @@ func TestLoadConfig(t *testing.T) {
 }
 
 func TestHealth(t *testing.T) {
-	h := newHandler(config{Backend: "container", Scope: "dojo-it"})
+	exp := time.Date(2027, 2, 3, 4, 5, 6, 0, time.UTC)
+	h := newHandler(config{Backend: "container", Scope: "dojo-it"}, exp)
 	tests := []struct {
 		method, path string
 		code         int
@@ -70,7 +76,7 @@ func TestHealth(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			if len(got) != 2 || got["backend"] != "container" || got["scope"] != "dojo-it" {
+			if len(got) != 3 || got["backend"] != "container" || got["scope"] != "dojo-it" || got["cert_expires_at"] != "2027-02-03T04:05:06Z" {
 				t.Fatalf("body = %v", got)
 			}
 			if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
@@ -81,7 +87,7 @@ func TestHealth(t *testing.T) {
 }
 
 func TestHealthcheck(t *testing.T) {
-	ok := httptest.NewServer(newHandler(config{Backend: "container", Scope: "s"}))
+	ok := httptest.NewServer(newHandler(config{Backend: "container", Scope: "s"}, time.Time{}))
 	defer ok.Close()
 	bad := httptest.NewServer(http.NotFoundHandler())
 	defer bad.Close()

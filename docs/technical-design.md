@@ -2776,7 +2776,14 @@ back from a machine is trusted: it is data returned to the API, never parsed as 
   refuses to start with an `http://` runner URL, and in `pre` and `pro` refuses a missing one. With
   no runner configured locally, the `/v1/labs` routes are absent and `hosted_open` is false, like
   the other optional pieces of `server.New`.
-- **Networks:** a new compose network `runner` joins only the API and the runner. The runner is on
+- **PR 5 wiring.** The `runner` and `runner-certs` services share one build of the `dojo-runner` target, and
+  the Dockerfile's runner stage copies `internal/runnerapi` (and `.dockerignore` lists it). The runner reads
+  `runner-secrets` mounted at `/run/dojo-runner` (`DOJO_RUNNER_SECRETS_DIR`) and the daemon socket at
+  `DOJO_DOCKER_SOCKET` (default `/var/run/docker.sock`); compose takes the host side from `DOCKER_SOCKET`.
+  The `runner` network is `internal: true`. PR 5 does not give the API the `runner-tls-api` mount, the
+  `DOJO_RUNNER_*` variables or the `runner` network: PR 13, the first PR whose code reads them, adds all three.
+  The integration tests reach the runner from a throwaway container on `<project>_runner`.
+- **Networks:** a new compose network `runner` joins only the API (from PR 13) and the runner. The runner is on
   no other compose network (not `default`, so the edge cannot reach it; not `operator`), has no
   published port, and never holds database or object store credentials. Only the runner mounts
   `/var/run/docker.sock`; the API never does. Locally the runner runs as root because the socket
