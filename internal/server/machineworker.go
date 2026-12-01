@@ -29,6 +29,10 @@ type MachineStore interface {
 	ItemBundle(ctx context.Context, org pgtype.UUID, item string) (repo.MachineBundle, error)
 	LearnerKey(ctx context.Context, learner pgtype.UUID) (string, error)
 	RecordLabEvent(ctx context.Context, learner pgtype.UUID, typ, item string) error
+	FailMachine(ctx context.Context, l repo.MachineLease, reason, detail string) (bool, error)
+	RestartMachine(ctx context.Context, l repo.MachineLease, backoff time.Duration) (bool, error)
+	MarkMachineFailure(ctx context.Context, l repo.MachineLease, detail string) (bool, error)
+	RecordLabFailed(ctx context.Context, learner pgtype.UUID, item, reason, detail string) error
 }
 
 // BundleSource reads a bundle from the object store, never more than maxBytes.
@@ -77,7 +81,8 @@ func RunMachineWorker(ctx context.Context, w *MachineWorker, every time.Duration
 
 // Tick takes up to Batch rows one step each. Each row is leased right before it is worked, so a slow runner
 // call on one row (up to 150 s) never runs the lease of the next one out. It returns how many rows it moved.
-// A row whose step failed keeps its lease and is taken again when it runs out (failure paths arrive in PR 18).
+// A step that failed on the API side keeps its lease and is taken again when it runs out; a runner failure or a
+// failed setup is handled by fail (machinefail.go).
 func (w *MachineWorker) Tick(ctx context.Context) (int, error) {
 	moved := 0
 	for i := 0; i < w.Batch; i++ {
@@ -95,6 +100,9 @@ func (w *MachineWorker) Tick(ctx context.Context) (int, error) {
 		ok, err := w.step(ctx, l)
 		if err != nil {
 			slog.Error("machine step failed", "machine", uuidText(l.ID), "state", l.State, "step", l.Step, "error", err)
+			if w.fail(ctx, l, err) {
+				moved++
+			}
 			continue
 		}
 		if ok {
@@ -113,13 +121,16 @@ func (w *MachineWorker) step(ctx context.Context, l repo.MachineLease) (bool, er
 	case l.State == "creating":
 		inst, err := w.Runner.Create(ctx, rid)
 		if err != nil {
-			return false, err
+			return false, runnerFailure{err}
 		}
 		return w.Store.AdvanceMachine(wctx, repo.MachineMove{Lease: l, State: "warm", InstanceID: inst.InstanceID, PrivateIP: inst.PrivateIP})
 	case l.State == "stopping":
 		return w.stop(ctx, wctx, l, rid)
 	case l.State != "preparing":
 		return false, nil
+	}
+	if code := resumeCode(l); code != "" { // R3: never resume setup or key
+		return w.restart(ctx, wctx, l, code), nil
 	}
 	move := repo.MachineMove{Lease: l, State: "preparing"}
 	switch l.Step {
@@ -128,7 +139,7 @@ func (w *MachineWorker) step(ctx context.Context, l repo.MachineLease) (bool, er
 	case "machine": // "Starting it"
 		inst, err := w.Runner.Create(ctx, rid)
 		if err != nil {
-			return false, err
+			return false, runnerFailure{err}
 		}
 		move.Step, move.InstanceID, move.PrivateIP = "boot", inst.InstanceID, inst.PrivateIP
 	case "boot": // "Breaking the server on purpose"
@@ -146,7 +157,7 @@ func (w *MachineWorker) step(ctx context.Context, l repo.MachineLease) (bool, er
 			keys = append(keys, key)
 		}
 		if err := w.Runner.SetKeys(ctx, rid, keys); err != nil {
-			return false, err
+			return false, runnerFailure{err}
 		}
 		move.State, move.Step, move.KeyAuthorized = "ready", "key", key != ""
 	default:
@@ -183,15 +194,14 @@ func (w *MachineWorker) setup(ctx context.Context, l repo.MachineLease, rid stri
 		return errors.New("bundle has no setup.sh")
 	}
 	if err := w.Runner.Assign(ctx, rid, runnerapi.Owner{LearnerID: uuidText(l.LearnerID), ItemID: l.ItemID}); err != nil {
-		return err
+		return runnerFailure{err}
 	}
 	res, err := w.Runner.Setup(ctx, rid, script)
 	if err != nil {
-		return err
+		return runnerFailure{err}
 	}
 	if res.ExitCode != 0 {
-		// Failure handling is PR 18; until then the row keeps its lease and the step is not written.
-		return errors.New("setup.sh exited non-zero")
+		return setupFailure{code: res.ExitCode, output: res.Output}
 	}
 	return nil
 }
@@ -206,6 +216,9 @@ func (w *MachineWorker) stop(ctx, wctx context.Context, l repo.MachineLease, rid
 	end, err := w.Store.EndMachine(wctx, l)
 	if err != nil || !end.Ended {
 		return false, err
+	}
+	if end.State == "failed" {
+		w.recordLabFailed(wctx, l, end)
 	}
 	if end.State == "destroyed" && end.LearnerID.Valid {
 		if err := w.Store.RecordLabEvent(wctx, end.LearnerID, "lab.stopped", end.ItemID); err != nil {

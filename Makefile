@@ -12,6 +12,7 @@ SQLC := $(TOOLS)/sqlc-$(SQLC_VERSION)
 
 # The integration stack runs under its own compose project, apart from any other.
 IT_PROJECT := dojo-it
+IT_RUN :=
 # The bare repositories the fake GitHub serves commits from; mounted by compose.it.yaml, pushed to by the tests.
 FAKE_GIT_DIR := $(CURDIR)/.tmp/fake-git-$(IT_PROJECT)
 COMPOSE := DOJO_SCOPE=$(IT_PROJECT) DOJO_FAKE_GITHUB_GIT_DIR=$(FAKE_GIT_DIR) EDGE_PORT= FAKE_GITHUB_PORT= FAKE_PUSH_PORT= ADMIN_PORT= DOJO_S3_PORT= MAILPIT_PORT= docker compose -p $(IT_PROJECT) -f compose.yaml -f compose.it.yaml --env-file .env.example
@@ -90,7 +91,7 @@ test-integration:
 	mail=$$($(COMPOSE) port mailpit 8025 | sed 's/.*://'); \
 	DOJO_S3_PORT=$$s3 DOJO_S3_ACCESS_KEY=$$(sed -n 's/^DOJO_S3_ACCESS_KEY=//p' .env.example) DOJO_S3_SECRET_KEY=$$(sed -n 's/^DOJO_S3_SECRET_KEY=//p' .env.example) \
 	DOJO_ADMIN_URL=http://127.0.0.1:$$admin DOJO_API_URL=http://127.0.0.1:$$port DOJO_EDGE_URL=http://127.0.0.1:$$edge DOJO_FAKE_GITHUB_URL=http://127.0.0.1:$$fake DOJO_FAKE_PUSH_URL=http://127.0.0.1:$$push DOJO_FAKE_GITHUB_GIT_DIR=$(FAKE_GIT_DIR) DOJO_MAILPIT_URL=http://127.0.0.1:$$mail DOJO_COMPOSE_PROJECT=$(IT_PROJECT) \
-		go test -tags integration -count=1 -p 1 -timeout 30m -v ./internal/server/ ./internal/github/ ./internal/ghread/ ./internal/admin/ ./internal/storage/ ./internal/catalogload/ ./internal/runnerapi/ ./internal/runner/container/ \
+		go test -tags integration -count=1 -p 1 -timeout 30m -v -run "$(IT_RUN)" ./internal/server/ ./internal/github/ ./internal/ghread/ ./internal/admin/ ./internal/storage/ ./internal/catalogload/ ./internal/runnerapi/ ./internal/runner/container/ \
 		|| { rc=$$?; $(COMPOSE) logs --no-color --tail=100 api admin fake-github fake-push mailpit s3 s3-init runner runner-certs; exit $$rc; }
 
 # Starts the stack in the background, then the SPA's Vite dev server (background, its own pid in app/.dev.pid)
