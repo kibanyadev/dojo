@@ -21,6 +21,7 @@
 !cmd/dojo-runner
 !internal/runner
 !internal/runnerapi
+!internal/sshkey
 !db/migrations
 !caddy/Caddyfile
 !web/package.json

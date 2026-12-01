@@ -82,6 +82,9 @@ func New(ready Readiness, auth Auth, limits *RateLimits, signin *SignIn, cli *CL
 	if auth.Reports != nil {
 		mux.HandleFunc("POST "+reportsPath, requireSession(auth.postReport))
 	}
+	if auth.Labs != nil {
+		mux.HandleFunc("POST "+labsPath, requireSession(auth.Labs.start))
+	}
 	if auth.Stream != nil {
 		mux.HandleFunc("GET "+streamPath, auth.stream)
 	}
