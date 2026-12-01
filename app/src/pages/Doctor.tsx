@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router';
 import { Mentor } from '../components/Mentor';
 import { OnboardingFrame } from '../components/OnboardingFrame';
 import { ReportDialog } from '../components/ReportDialog';
+import { useMe } from '../lib/me';
 import { useOnboarding, type CheckStatus, type DoctorCheck } from '../lib/onboarding';
 import { leaveStep, useOnboardingLive } from '../lib/onboardingLive';
 import { PATCH_MESSAGES, patchMe } from '../lib/settings';
@@ -77,6 +78,7 @@ export function Doctor() {
   const client = useQueryClient();
   const navigate = useNavigate();
   const read = useOnboarding();
+  const hostedOpen = useMe().data?.hosted_open === true;
   const data = read.data;
   const [busy, setBusy] = useState<'' | 'continue' | 'hosted'>('');
   const [problem, setProblem] = useState('');
@@ -154,9 +156,13 @@ export function Doctor() {
             <section aria-label="Hosted lab" className="flex flex-col gap-2.5 rounded-2xl border border-line bg-surface2 p-4 md:p-5">
               <h2 className="m-0 text-[15px] font-extrabold">Use a hosted lab instead</h2>
               <p className="m-0 text-sm leading-[1.5] text-fg2">
-                {data?.hosted_default === true
-                  ? 'You already chose a hosted lab. Hosted labs arrive later: go on with your SSH key and practice repo, and start labs once hosted ones open. '
-                  : 'Hosted labs arrive later. Choose this to go on with your SSH key and practice repo now. You can start labs once hosted ones open, or fix the lines above and run dojo doctor again. '}
+                {hostedOpen
+                  ? data?.hosted_default === true
+                    ? 'You already chose a hosted lab. Go on with your SSH key and practice repo, then start your tickets on a hosted machine. '
+                    : 'Hosted labs run on our machines, so your computer does not need to pass these lines. Choose this to go on with your SSH key and practice repo, then start your tickets on a hosted machine. You can also fix the lines above and run dojo doctor again. '
+                  : data?.hosted_default === true
+                    ? 'You already chose a hosted lab. Hosted labs arrive later: go on with your SSH key and practice repo, and start labs once hosted ones open. '
+                    : 'Hosted labs arrive later. Choose this to go on with your SSH key and practice repo now. You can start labs once hosted ones open, or fix the lines above and run dojo doctor again. '}
                 Turn it off in Settings any time.
               </p>
               <button
