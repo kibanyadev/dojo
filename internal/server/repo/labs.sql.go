@@ -12,6 +12,38 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const cancelActiveLab = `-- name: CancelActiveLab :one
+UPDATE machines SET
+    state = CASE WHEN state = 'queued' THEN 'destroyed' ELSE 'stopping' END,
+    ended_at = CASE WHEN state = 'queued' THEN clock_timestamp() END,
+    end_reason = 'canceled', updated_at = now()
+WHERE learner_id = $1 AND kind = 'lab' AND state IN ('queued', 'preparing', 'ready', 'running', 'paused')
+RETURNING id, item_id, state, queued_at
+`
+
+type CancelActiveLabRow struct {
+	ID       pgtype.UUID
+	ItemID   pgtype.Text
+	State    string
+	QueuedAt pgtype.Timestamptz
+}
+
+// DELETE /v1/labs/current (design 3.11). One guarded update on the caller's own active row (the one-active index
+// allows one): a queued row holds no instance and ends at once, destroyed with its ended_at (R20); any other
+// active row goes to stopping and the worker destroys it. Takes no class 4 lock: it only moves one row out of
+// the counted states or from queued to ended, never into one.
+func (q *Queries) CancelActiveLab(ctx context.Context, learnerID pgtype.UUID) (CancelActiveLabRow, error) {
+	row := q.db.QueryRow(ctx, cancelActiveLab, learnerID)
+	var i CancelActiveLabRow
+	err := row.Scan(
+		&i.ID,
+		&i.ItemID,
+		&i.State,
+		&i.QueuedAt,
+	)
+	return i, err
+}
+
 const claimWarmMachine = `-- name: ClaimWarmMachine :one
 SELECT id, runner_id, instance_id, private_ip FROM machines
 WHERE kind = 'lab' AND state = 'warm' AND expires_at > clock_timestamp()
@@ -184,6 +216,21 @@ func (q *Queries) GetLabView(ctx context.Context, id pgtype.UUID) (GetLabViewRow
 	return i, err
 }
 
+const getLeavingLabID = `-- name: GetLeavingLabID :one
+SELECT id FROM machines
+WHERE learner_id = $1 AND kind = 'lab' AND state IN ('stopping', 'checking')
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+// A repeat cancel finds the row already on its way out and changes nothing.
+func (q *Queries) GetLeavingLabID(ctx context.Context, learnerID pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getLeavingLabID, learnerID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const insertLab = `-- name: InsertLab :one
 INSERT INTO machines (org_id, learner_id, kind, item_id, state, runner_id, step, from_pool, queued_at, assigned_at, expires_at)
 VALUES ($1, $2, 'lab', $3, $4::text, $5,
@@ -215,6 +262,43 @@ func (q *Queries) InsertLab(ctx context.Context, arg InsertLabParams) (pgtype.UU
 	var id pgtype.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const listQueuedBehind = `-- name: ListQueuedBehind :many
+SELECT id, learner_id FROM machines
+WHERE kind = 'lab' AND state = 'queued' AND (queued_at, id) > ($1::timestamptz, $2::uuid)
+ORDER BY queued_at, id
+`
+
+type ListQueuedBehindParams struct {
+	QueuedAt pgtype.Timestamptz
+	ID       pgtype.UUID
+}
+
+type ListQueuedBehindRow struct {
+	ID        pgtype.UUID
+	LearnerID pgtype.UUID
+}
+
+// The learners queued behind a canceled row: their position moved.
+func (q *Queries) ListQueuedBehind(ctx context.Context, arg ListQueuedBehindParams) ([]ListQueuedBehindRow, error) {
+	rows, err := q.db.Query(ctx, listQueuedBehind, arg.QueuedAt, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListQueuedBehindRow
+	for rows.Next() {
+		var i ListQueuedBehindRow
+		if err := rows.Scan(&i.ID, &i.LearnerID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockMachineAdmission = `-- name: LockMachineAdmission :exec

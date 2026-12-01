@@ -324,7 +324,7 @@ func isLearnerRead(pattern string) bool {
 // isLearnerWrite reports the routed patterns that take the per-learner write budget.
 func isLearnerWrite(pattern string) bool {
 	switch pattern {
-	case "PATCH /v1/me", "DELETE /v1/me", "DELETE /v1/me/devices/{id}", "POST " + pushSubsPath, "DELETE " + pushSubsPath + "/{id}", "PUT " + notificationsPath:
+	case "PATCH /v1/me", "DELETE /v1/me", "DELETE /v1/me/devices/{id}", "POST " + pushSubsPath, "DELETE " + pushSubsPath + "/{id}", "PUT " + notificationsPath, "DELETE " + labsPath + "/current":
 		return true
 	}
 	return isOnboardingWrite(pattern) || pattern == "PUT "+confirmRoute || pattern == "DELETE "+confirmRoute
