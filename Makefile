@@ -73,6 +73,7 @@ test-integration:
 	@set -e; trap '$(COMPOSE) down -v --remove-orphans; rm -rf $(FAKE_GIT_DIR)' EXIT; \
 	rm -rf $(FAKE_GIT_DIR); mkdir -p $(FAKE_GIT_DIR); chmod 755 $(FAKE_GIT_DIR); \
 	$(COMPOSE) --profile jobs build catalog-load; \
+	$(COMPOSE) --profile lab build lab-image; \
 	$(COMPOSE) up -d --build --wait; \
 	port=$$($(COMPOSE) port api 8080 | sed 's/.*://'); \
 	edge=$$($(COMPOSE) port edge 8080 | sed 's/.*://'); \

@@ -18,6 +18,8 @@
 !cmd/fake-github
 !internal/fakegithub
 !cmd/fake-push
+!cmd/dojo-runner
+!internal/runner
 !db/migrations
 !caddy/Caddyfile
 !web/package.json

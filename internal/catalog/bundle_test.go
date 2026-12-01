@@ -503,6 +503,9 @@ func TestExtractRefusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			data, sha := rawBundle(t, entries...)
 			dst := filepath.Join(t.TempDir(), "lab")
+			if _, err := catalog.ReadBundle(data, sha); err == nil {
+				t.Fatal("ReadBundle accepted it, want a refusal")
+			}
 			if _, err := catalog.ExtractBundle(data, sha, dst); err == nil {
 				t.Fatal("extracted, want a refusal")
 			}
@@ -578,5 +581,36 @@ func TestExtractRefusesBigClaimedFile(t *testing.T) {
 	data, sha := rawBundle(t, append(goodEntries(), rawEntry{hdr: tar.Header{Name: "files/z", Mode: 0o644}, body: strings.Repeat("z", 3<<20)}, rawEntry{hdr: tar.Header{Name: "files/y", Mode: 0o644}, body: strings.Repeat("y", 2<<20)})...)
 	if _, err := catalog.ExtractBundle(data, sha, filepath.Join(t.TempDir(), "lab")); err == nil {
 		t.Error("5 MiB of files in total was accepted")
+	}
+}
+
+func TestReadBundleInMemory(t *testing.T) {
+	b, err := catalog.BuildBundle(fixtureFS(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := catalog.ReadBundle(b.Data, b.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Ticket.ID != fixtureID || len(o.Ticket.Setup) == 0 {
+		t.Errorf("ticket = %+v", o.Ticket)
+	}
+	want, err := fs.ReadFile(fixtureFS(), path.Join(fixtureID, "setup.sh"))
+	must(t, err)
+	if got, ok := o.File("setup.sh"); !ok || !bytes.Equal(got, bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))) {
+		t.Errorf("setup.sh = %q, %v", got, ok)
+	}
+	if _, ok := o.File("files"); ok {
+		t.Error("a directory is not a file")
+	}
+	if _, ok := o.File("nope"); ok {
+		t.Error("found a file that is not there")
+	}
+	if _, err := catalog.ReadBundle(b.Data, strings.Repeat("0", 64)); err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Errorf("wrong hash: %v", err)
+	}
+	if _, err := catalog.ReadBundle(make([]byte, catalog.MaxBundleBytes+1), b.SHA256); err == nil {
+		t.Error("oversize compressed bundle accepted")
 	}
 }

@@ -1,0 +1,77 @@
+// Package backend is the seam between the runner and the machines it runs on (technical design 3.11).
+// It holds no Docker or AWS import: the container backend and, in M0b, the ec2 backend implement it.
+package backend
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// ErrNotSupported is returned by calls a backend does not implement yet (Stop, DetachDisk, CheckDisk until M6b).
+var ErrNotSupported = errors.New("backend: not supported")
+
+// Kind of machine. M5a creates only labs; exams arrive in M6a.
+const KindLab = "lab"
+
+// Spec asks for a machine; ID is the row's runner_id.
+type Spec struct {
+	ID   uuid.UUID
+	Kind string
+}
+
+// Instance is a machine as the backend knows it.
+type Instance struct {
+	MachineID  uuid.UUID
+	InstanceID string
+	PrivateIP  string
+	Kind       string
+	CreatedAt  time.Time
+}
+
+// Owner tags an instance for operators and cost tracking.
+type Owner struct {
+	LearnerID string
+	ItemID    string
+}
+
+// ExecRequest is a script run as root over the control SSH.
+type ExecRequest struct {
+	Script  []byte
+	Timeout time.Duration
+}
+
+// ExecResult holds the exit code and the last 16 KiB of output.
+type ExecResult struct {
+	ExitCode int
+	Output   []byte
+	Duration time.Duration
+}
+
+// Disk, CheckRequest and CheckResult are placeholders for the M6b exam checker; later milestones add fields.
+type (
+	Disk         struct{ ID string }
+	CheckRequest struct{}
+	CheckResult  struct{}
+)
+
+// Backend is implemented by the container backend (M5a) and the ec2 backend (M0b).
+type Backend interface {
+	Name() string // "container", later "ec2"
+	// Create starts the machine for spec.ID, or returns the one that already exists for it, and returns
+	// once the control SSH answers with the pinned host key.
+	Create(ctx context.Context, spec Spec) (Instance, error)
+	// Assign tags the instance with its owner. Container: a no-op.
+	Assign(ctx context.Context, inst Instance, owner Owner) error
+	// Exec runs a script as root over the control SSH and returns its exit code and output tail.
+	Exec(ctx context.Context, inst Instance, req ExecRequest) (ExecResult, error)
+	Stop(ctx context.Context, inst Instance) error                                // M6b; ErrNotSupported until then
+	DetachDisk(ctx context.Context, inst Instance) (Disk, error)                  // M6b
+	CheckDisk(ctx context.Context, d Disk, req CheckRequest) (CheckResult, error) // M6b
+	// Destroy removes the instance and everything made for it; nil when nothing is left.
+	Destroy(ctx context.Context, inst Instance) error
+	// List returns every instance of this runner's scope, for the reconciler and the reaper.
+	List(ctx context.Context) ([]Instance, error)
+}
