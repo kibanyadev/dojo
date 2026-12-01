@@ -115,3 +115,25 @@ func TestRunArgs(t *testing.T) {
 		}
 	}
 }
+
+// Machine routes are served on the mTLS listener only; the loopback listener answers health and nothing else.
+func TestRoutesAreOnlyOnTheAPIHandler(t *testing.T) {
+	exp := time.Now()
+	cfg := config{Backend: "container", Scope: "dojo-it"}
+	const path = "/v1/machines/not-a-uuid" // refused before any backend call
+	rec := httptest.NewRecorder()
+	newHandler(cfg, exp).ServeHTTP(rec, httptest.NewRequest("DELETE", path, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("health listener answered a machine route with %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	newAPIHandler(cfg, exp, nil).ServeHTTP(rec, httptest.NewRequest("DELETE", path, nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("API handler answered %d, want 400", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	newAPIHandler(cfg, exp, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/v1/health", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("API handler health = %d", rec.Code)
+	}
+}
