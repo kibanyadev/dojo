@@ -292,6 +292,27 @@ func TestWriteFile(t *testing.T) {
 	}
 }
 
+// The data travels on stdin only: interpolated into the command it would be shell-parsed.
+func TestWriteFileCommandNeverCarriesTheData(t *testing.T) {
+	c, pub := newClient(t)
+	hk, _ := DeriveHostKey(seed, "m1")
+	var cmd, got string
+	addr := fakeSSHD(t, hk, pub, func(c, script string, _, _ io.Writer, _ ssh.Channel) uint32 {
+		cmd, got = c, script
+		return 0
+	})
+	data := []byte("ssh-ed25519 ZZZZmarker $(touch /pwned); `id` '\"\n")
+	if err := c.WriteFile(context.Background(), addr, "m1", "/usr/local/lib/dojo/learner.pub", data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(cmd, "ZZZZmarker") || strings.Contains(cmd, "pwned") {
+		t.Errorf("command carries the data: %q", cmd)
+	}
+	if got != string(data) {
+		t.Errorf("stdin = %q", got)
+	}
+}
+
 func TestWriteFileRefusals(t *testing.T) {
 	c, _ := newClient(t)
 	c.DialTimeout = 50 * time.Millisecond

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +34,20 @@ type fakeEngine struct {
 	removeErr map[string]error
 	onStart   func()        // runs when a container starts, before it is marked running
 	delay     time.Duration // slept in NetworkCreate, so concurrent Creates overlap
+	updates   []updateCall
+	updateErr map[string]error
+}
+
+type updateCall struct {
+	id string
+	u  docker.Update
+}
+
+func (f *fakeEngine) ContainerUpdate(_ context.Context, id string, u docker.Update) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updates = append(f.updates, updateCall{id, u})
+	return f.updateErr[id]
 }
 
 func newFake() *fakeEngine {
@@ -235,9 +250,10 @@ type execCall struct {
 
 // fakeCtl answers control calls from a script of results, then repeats the last one.
 type fakeCtl struct {
-	mu    sync.Mutex
-	calls []execCall
-	steps []func(execCall) (control.Result, error)
+	mu     sync.Mutex
+	calls  []execCall
+	writes []writeCall
+	steps  []func(execCall) (control.Result, error)
 }
 
 func (c *fakeCtl) Exec(_ context.Context, addr, id string, script []byte, timeout time.Duration) (control.Result, error) {
@@ -250,6 +266,15 @@ func (c *fakeCtl) Exec(_ context.Context, addr, id string, script []byte, timeou
 		i = len(c.steps) - 1
 	}
 	return c.steps[i](call)
+}
+
+type writeCall struct{ addr, id, path, data string }
+
+func (c *fakeCtl) WriteFile(_ context.Context, addr, id, path string, data []byte, _ os.FileMode) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.writes = append(c.writes, writeCall{addr, id, path, string(data)})
+	return nil
 }
 
 func ok(out string) func(execCall) (control.Result, error) {
