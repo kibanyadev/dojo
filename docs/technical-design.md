@@ -2911,11 +2911,12 @@ whose `expires_at` is after now (R7).
   `runner_id`. The pool never holds capacity the ceiling does not allow.
 
 **The machine worker.** In every API task, like the review worker (3.10): every
-`DOJO_MACHINE_INTERVAL_SECONDS` (default 1) it claims up to `DOJO_MACHINE_BATCH` (default 4) due rows
+`DOJO_MACHINE_INTERVAL_SECONDS` (default 1) it first runs the timers, so an overdue row ends before it
+can be admitted or rotated, then the admission step, then claims up to `DOJO_MACHINE_BATCH` (default 4) due rows
 with one `UPDATE ... SET lease_until = now() + interval '3 minutes' WHERE id IN (SELECT ... FOR
 UPDATE SKIP LOCKED) RETURNING ...`, works each one outside any transaction (a runner call has its own
 timeout, at most 150 s), and writes each result with a guard on the state and `runner_id` it read, so
-a stop that landed meanwhile is never overwritten. Then it runs the admission step and the timers.
+a stop that landed meanwhile is never overwritten.
 Each write that changes a learner's row sends `event: machine` in the same transaction.
 
 | Row | Work |
@@ -2943,9 +2944,10 @@ only the old instance, already destroyed, or, if the `DELETE` half-failed, an in
 `runner_id` no row holds any more after step 2: an orphan it destroys.
 
 Timers, each a guarded update in the same tick, and each only moves a row to `stopping` with its
-reason (R20): `ready` past `expires_at` (`expired`); `warm` past `expires_at` (`rotated`); `preparing`
-past `expires_at` (`start_failed`); a learner's row whose learner is suspended (`suspended`). A
-`queued` row past `expires_at` holds no instance, so it goes straight to `failed` (`queue_timeout`).
+reason (R20): `ready` past `expires_at` (`expired`); `preparing` past `expires_at` (`start_failed`);
+a learner's row whose learner is suspended (`suspended`). A `queued` row past `expires_at` holds no
+instance, so it goes straight to `failed` (`queue_timeout`). A `warm` row past `expires_at` is
+rotated (`rotated`) by the pool step that runs right after the timers, not by a timer.
 
 **Events the API writes for hosted labs (R4).** Through the 3.8 projection, with server-made UUIDv7
 ids and `client_at` equal to the server time, each in its own short transaction after the machine

@@ -15,9 +15,12 @@ import (
 // the call returns at once with nothing, where a plain lock would block until the holder ends.
 func TestLeaseMachinesSkipsLockedRows(t *testing.T) {
 	ctx := context.Background()
+	// Without the quiet triggers the API's worker takes the row the moment the holder lets go (the test's
+	// cleanup rolls back, then deletes) and starts a real container for it, which the delete then orphans.
+	quietMachines(t)
 	asOwner(t, "DELETE FROM machines")
 	t.Cleanup(func() { asOwner(t, "DELETE FROM machines") })
-	// Due in 2 s, so the API's own worker leaves it alone until it is locked.
+	// Due in 2 s, so the lease below is the one that matters; the quiet trigger keeps the API's worker off it.
 	id := strings.Fields(asOwner(t, "INSERT INTO machines (kind, state, runner_id, lease_until) "+
 		"VALUES ('lab', 'creating', gen_random_uuid(), now() + interval '2 seconds') RETURNING id"))[0]
 	holder, err := apiConn(t).Begin(ctx)

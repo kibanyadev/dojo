@@ -84,7 +84,9 @@ func RunMachineWorker(ctx context.Context, w *MachineWorker, every time.Duration
 // A step that failed on the API side keeps its lease and is taken again when it runs out; a runner failure or a
 // failed setup is handled by fail (machinefail.go).
 func (w *MachineWorker) Tick(ctx context.Context) (int, error) {
-	moved := 0
+	// Design 3.11: the timers run first, so an overdue row is ended before the pool step can admit or rotate it.
+	moved := w.runTimers(ctx)
+	w.balancePool(ctx)
 	for i := 0; i < w.Batch; i++ {
 		if ctx.Err() != nil {
 			return moved, ctx.Err()
