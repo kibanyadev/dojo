@@ -42,28 +42,40 @@ func (a *App) rememberHostedDefault(r *apiReply) {
 	_ = st.Save()
 }
 
-// hostedGate refuses dojo start while hosted labs do not exist yet (design 3.9): with --hosted, or
-// when the account's hosted default is on. Online it reads the flag from /v1/me first; offline it
-// uses the last value the state file kept. It runs before any bundle fetch or event.
-func (a *App) hostedGate(ctx context.Context, hostedFlag bool) error {
+// hostedNeedsLogin is what a hosted start says when it cannot reach the API as a signed-in learner.
+const hostedNeedsLogin = "Hosted labs need a connection and dojo login."
+
+// hostedGate decides whether dojo start runs a hosted lab: with --hosted, or when the account's
+// hosted default is on (design 3.11). It reads /v1/me first: hosted_open false prints the
+// coming-soon copy, and no answer (offline, logged out, DOJO_KATAS) prints hostedNeedsLogin; both
+// stop with ErrNotReady before any bundle fetch or event. A local start returns false untouched.
+func (a *App) hostedGate(ctx context.Context, hostedFlag bool) (bool, error) {
+	var me *apiReply
 	if a.bundleMode() {
 		if token, err := state.LoadToken(); err == nil {
 			if r, err := a.callAPI(ctx, http.MethodGet, a.telemetryAPI(), "/v1/me", token, nil); err == nil {
 				a.rememberHostedDefault(r)
+				me = r
 			}
 		}
 	}
 	st, err := a.load()
 	if err != nil {
-		return err
+		return false, err
 	}
-	switch {
-	case st.HostedDefault:
-		fmt.Fprintln(a.Out, hostedSoon+hostedSoonAdvis)
-	case hostedFlag:
-		fmt.Fprintln(a.Out, hostedSoon)
-	default:
-		return nil
+	if !hostedFlag && !st.HostedDefault {
+		return false, nil
 	}
-	return ErrNotReady
+	if me == nil || me.status != http.StatusOK {
+		fmt.Fprintln(a.Out, hostedNeedsLogin)
+		return false, ErrNotReady
+	}
+	var open struct {
+		HostedOpen bool `json:"hosted_open"`
+	}
+	if json.Unmarshal(me.body, &open) != nil || !open.HostedOpen {
+		fmt.Fprintln(a.Out, hostedSoon+map[bool]string{true: hostedSoonAdvis}[st.HostedDefault])
+		return false, ErrNotReady
+	}
+	return true, nil
 }
