@@ -1,4 +1,4 @@
-.PHONY: build verify lint test test-integration e2e vuln tools sqlc sqlc-check dev down prune admin-bootstrap catalog-load
+.PHONY: build verify lint test test-integration e2e vuln tools sqlc sqlc-check dev down prune flag admin-bootstrap catalog-load
 
 # Pinned tool versions, installed into the repo (never a shared bin) so the local gate and CI
 # run exactly the same ones. They are built for this machine; GOOS only changes what they check.
@@ -12,6 +12,7 @@ SQLC := $(TOOLS)/sqlc-$(SQLC_VERSION)
 
 # The integration stack runs under its own compose project, apart from any other.
 IT_PROJECT := dojo-it
+# IT_RUN narrows the integration run to the tests matching this regexp (empty runs all).
 IT_RUN :=
 # The bare repositories the fake GitHub serves commits from; mounted by compose.it.yaml, pushed to by the tests.
 FAKE_GIT_DIR := $(CURDIR)/.tmp/fake-git-$(IT_PROJECT)
@@ -124,6 +125,12 @@ down:
 # Runs the nightly job (db/jobs/nightly.sql: telemetry and audit retention) against the dev stack, as the migration role.
 prune:
 	$(DEV_COMPOSE) --profile jobs run --rm prune
+
+# Opens (VALUE=true, the default) or closes (VALUE=false) hosted labs in the dev stack: flips
+# system_flags.hosted_labs_open as the database owner, e.g. `make flag` or `make flag VALUE=false`.
+flag:
+	@case "$(or $(VALUE),true)" in true|false) ;; *) echo "usage: make flag [VALUE=true|false]"; exit 2;; esac
+	$(DEV_COMPOSE) exec -T db psql -U dojo -d dojo -v ON_ERROR_STOP=1 -c "UPDATE system_flags SET value = '$(or $(VALUE),true)'::jsonb WHERE key = 'hosted_labs_open'"
 
 # Makes LOGIN the first operator of the dev stack (`dojo-admin bootstrap`, migration role), e.g.
 # `make admin-bootstrap LOGIN=ada`; the fake GitHub knows ada, bob and cy. Refuses once an operator exists.
