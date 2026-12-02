@@ -30,6 +30,7 @@ type fakeMachineStore struct {
 	leaseNs  []int
 	logLease bool
 	sha      string // overrides the bundle hash ItemBundle reports
+	failRec         // failure writes, see machinefail_test.go
 }
 
 func (f *fakeMachineStore) LeaseMachines(_ context.Context, n int) ([]repo.MachineLease, error) {
@@ -205,14 +206,6 @@ func TestMachineWorkerPoolRowGoesWarm(t *testing.T) {
 	_, _ = w.Tick(context.Background())
 	if !reflect.DeepEqual(log.calls, []string{"create", "advance:warm/"}) || len(st.events) != 0 {
 		t.Fatalf("calls %q events %v", log.calls, st.events)
-	}
-}
-
-func TestMachineWorkerSetupFailureWritesNothing(t *testing.T) {
-	w, st, rn, _ := newMachineWorker(mlease("preparing", "boot"))
-	rn.exit = 3
-	if n, _ := w.Tick(context.Background()); n != 0 || len(st.moves) != 0 {
-		t.Fatalf("moved %d, moves %+v", n, st.moves)
 	}
 }
 

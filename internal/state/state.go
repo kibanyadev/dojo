@@ -23,6 +23,8 @@ type State struct {
 	SSHKey string `json:"ssh_key,omitempty"`
 	// HostedDefault is the account's hosted_default as of the last login or online start.
 	HostedDefault bool `json:"hosted_default,omitempty"`
+	// HostedLab is the hosted lab a successful dojo start began; dojo stop and status read it.
+	HostedLab *HostedLab `json:"hosted_lab,omitempty"`
 	// Repo is the practice clone dojo check --repo chose; empty means $HOME/dojo.
 	Repo string `json:"repo,omitempty"`
 	// GithubLogin is the account's login as of the last time the API said it.
@@ -31,6 +33,12 @@ type State struct {
 	Commits map[string]string `json:"commits,omitempty"`
 	// PushPending counts signed commits made here and not pushed yet.
 	PushPending int `json:"push_pending,omitempty"`
+}
+
+// HostedLab names the learner's hosted lab.
+type HostedLab struct {
+	ID     string `json:"id"`
+	ItemID string `json:"item_id"`
 }
 
 // MaxCheckOutput bounds LastCheck so the state file stays small.

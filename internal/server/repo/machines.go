@@ -25,19 +25,26 @@ type MachineLease struct {
 	EndReason  string
 	InstanceID string
 	PrivateIP  string
+	Tries      int    // fresh machines already given up on for this start (R3)
+	Detail     string // failure_detail: set while a restart waits for its destroy to succeed
+	// Reclaimed is true when the row had a lease that ran out: an earlier worker took the row and never freed it
+	// (a crash, or a step that failed on the API side). In step boot or setup that means a script may have run.
+	Reclaimed bool
 }
 
 // leaseMachinesSQL is the lease of design 3.11: a row is due when it has no live lease, and a claim lasts
 // 3 minutes (a runner call takes at most 150 s). Rows another task holds are skipped.
 const leaseMachinesSQL = `
-UPDATE machines SET lease_until = clock_timestamp() + interval '3 minutes'
-WHERE id IN (
-    SELECT id FROM machines
+WITH due AS (
+    SELECT id, lease_until IS NOT NULL AS reclaimed FROM machines
     WHERE kind = 'lab' AND state IN ('creating', 'preparing', 'stopping')
       AND (lease_until IS NULL OR lease_until <= clock_timestamp())
     ORDER BY created_at, id LIMIT $1 FOR UPDATE SKIP LOCKED)
-RETURNING id, runner_id, org_id, learner_id, coalesce(item_id, ''), state, coalesce(step, ''),
-    coalesce(end_reason, ''), coalesce(instance_id, ''), coalesce(host(private_ip), '')`
+UPDATE machines m SET lease_until = clock_timestamp() + interval '3 minutes'
+FROM due WHERE m.id = due.id
+RETURNING m.id, m.runner_id, m.org_id, m.learner_id, coalesce(m.item_id, ''), m.state, coalesce(m.step, ''),
+    coalesce(m.end_reason, ''), coalesce(m.instance_id, ''), coalesce(host(m.private_ip), ''),
+    m.tries, coalesce(m.failure_detail, ''), due.reclaimed`
 
 // LeaseMachines claims up to n due machine rows for 3 minutes, oldest first.
 func (s *Store) LeaseMachines(ctx context.Context, n int) ([]MachineLease, error) {
@@ -49,7 +56,7 @@ func (s *Store) LeaseMachines(ctx context.Context, n int) ([]MachineLease, error
 	var out []MachineLease
 	for rows.Next() {
 		var l MachineLease
-		if err := rows.Scan(&l.ID, &l.RunnerID, &l.OrgID, &l.LearnerID, &l.ItemID, &l.State, &l.Step, &l.EndReason, &l.InstanceID, &l.PrivateIP); err != nil {
+		if err := rows.Scan(&l.ID, &l.RunnerID, &l.OrgID, &l.LearnerID, &l.ItemID, &l.State, &l.Step, &l.EndReason, &l.InstanceID, &l.PrivateIP, &l.Tries, &l.Detail, &l.Reclaimed); err != nil {
 			return nil, fmt.Errorf("lease machines: %w", err)
 		}
 		out = append(out, l)
@@ -77,9 +84,9 @@ UPDATE machines SET
     instance_id = coalesce(nullif($6::text, ''), instance_id),
     private_ip = coalesce(nullif($7::text, '')::inet, private_ip),
     key_authorized = $8::boolean,
-    ready_at = CASE WHEN $4::text IN ('warm', 'ready') THEN clock_timestamp() ELSE ready_at END,
-    expires_at = CASE $4::text WHEN 'warm' THEN clock_timestamp() + interval '1 hour'
-                               WHEN 'ready' THEN clock_timestamp() + interval '90 minutes' ELSE expires_at END
+    ready_at = CASE WHEN $4::text IN ('warm', 'ready') THEN statement_timestamp() ELSE ready_at END,
+    expires_at = CASE $4::text WHEN 'warm' THEN statement_timestamp() + interval '1 hour'
+                               WHEN 'ready' THEN statement_timestamp() + interval '90 minutes' ELSE expires_at END
 WHERE id = $1 AND state = $2 AND step IS NOT DISTINCT FROM nullif($3::text, '') AND runner_id IS NOT DISTINCT FROM $9::uuid
 RETURNING learner_id`
 
@@ -119,7 +126,7 @@ UPDATE machines SET
     state = CASE WHEN end_reason IN ('setup', 'start_failed', 'queue_timeout', 'lost') THEN 'failed' ELSE 'destroyed' END,
     ended_at = clock_timestamp(), runner_id = NULL, instance_id = NULL, private_ip = NULL, lease_until = NULL, updated_at = now()
 WHERE id = $1 AND state = 'stopping' AND runner_id IS NOT DISTINCT FROM $2::uuid
-RETURNING learner_id, coalesce(item_id, ''), state`
+RETURNING learner_id, coalesce(item_id, ''), state, end_reason, coalesce(failure_detail, '')`
 
 // MachineEnd is the result of EndMachine.
 type MachineEnd struct {
@@ -127,6 +134,8 @@ type MachineEnd struct {
 	LearnerID pgtype.UUID
 	ItemID    string
 	State     string
+	EndReason string
+	Detail    string // failure_detail as stored, already sanitized
 }
 
 // EndMachine writes the final state of a stopping row after its destroy was confirmed, and tells its owner.
@@ -139,7 +148,7 @@ func (s *Store) EndMachine(ctx context.Context, l MachineLease) (MachineEnd, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var end MachineEnd
-	err = tx.QueryRow(ctx, endMachineSQL, l.ID, l.RunnerID).Scan(&end.LearnerID, &end.ItemID, &end.State)
+	err = tx.QueryRow(ctx, endMachineSQL, l.ID, l.RunnerID).Scan(&end.LearnerID, &end.ItemID, &end.State, &end.EndReason, &end.Detail)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MachineEnd{}, nil
 	}
