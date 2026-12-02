@@ -4,6 +4,7 @@ package server_test
 
 import (
 	"context"
+	"os/exec"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -32,13 +33,23 @@ func TestMachineFailureWrites(t *testing.T) {
 	freshCatalog(t)
 	seedCatalog(t)
 	l := machinesLearner(t)
+	// This test only moves rows through its own store; nothing here may start a container. If one exists the
+	// API's worker got a row, so fail here, not in a later test, and remove it.
+	t.Cleanup(func() {
+		if got := scopeObjects(t, "container"); len(got) != 0 {
+			t.Errorf("containers left by the machine failure writes: %v", got)
+			if out, err := exec.Command("docker", append([]string{"rm", "-f"}, got...)...).CombinedOutput(); err != nil {
+				t.Errorf("docker rm: %v %s", err, out)
+			}
+		}
+	})
 	store, err := repo.Open(ctx, apiDBURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	// Leases expired a second ago, so the API's own worker would race the test: the quiet trigger leaves
-	// non-null leases alone, and the test claims the rows itself.
+	// Leases expired a second ago would let the API's own worker race the test: the it_quiet_api trigger makes
+	// the database refuse any lease the API takes, so the test claims the rows itself.
 	insert := func(cols, vals string) string {
 		return strings.Fields(asOwner(t, machineSQL(l, "kind, item_id, "+cols, "'lab', 'support-l1/c', "+vals)+" RETURNING id"))[0]
 	}
@@ -183,5 +194,22 @@ func TestMachineWorkerSetupFailure(t *testing.T) {
 	}
 	if ok := strings.TrimSpace(asOwner(t, "SELECT ticket_progress.lab_state FROM ticket_progress JOIN learners l ON l.id = learner_id WHERE l.github_id = 1001 AND item_id = 'support-l1/c'")); ok != "failed" {
 		t.Fatalf("lab_state %q", ok)
+	}
+}
+
+// The quiet triggers keep the compose API's machine worker (1 s tick) off every row a test leases by hand, even
+// a row whose lease expired: the worker would otherwise take it within a tick and, on a boot or machine step,
+// start a real container for it.
+func TestQuietMachinesKeepTheAPIWorkerOffExpiredLeases(t *testing.T) {
+	l := machinesLearner(t)
+	id := strings.Fields(asOwner(t, machineSQL(l, "kind, item_id, state, step, runner_id, tries",
+		"'lab', 'support-l1/c', 'preparing', 'machine', gen_random_uuid(), 0")+" RETURNING id"))[0]
+	asOwner(t, "UPDATE machines SET lease_until = now() - interval '1 second' WHERE id = '"+id+"'")
+	time.Sleep(4 * time.Second)
+	if got := strings.TrimSpace(asOwner(t, "SELECT (lease_until < now()) || '/' || state || '/' || step FROM machines WHERE id = '"+id+"'")); got != "true/preparing/machine" {
+		t.Fatalf("the API worker took the row: %s", got)
+	}
+	if got := scopeObjects(t, "container"); len(got) != 0 {
+		t.Fatalf("containers: %v", got)
 	}
 }

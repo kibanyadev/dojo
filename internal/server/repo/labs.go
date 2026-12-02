@@ -77,6 +77,33 @@ func activeLabResult(ctx context.Context, q *Queries, p StartLabParams) (StartLa
 	return StartLabResult{Lab: view}, err
 }
 
+// admissionRoom is the room rule of design 3.11, shared by POST and the worker's admission step: labs held
+// under max_free_lab_machines, and either a usable warm row (claimed here, R19) or held under
+// max_concurrent_machines. It must run under the class 4 lock, after CountMachineLoad.
+func admissionRoom(ctx context.Context, q *Queries, load CountMachineLoadRow) (warm ClaimWarmMachineRow, hasWarm, ok bool, err error) {
+	if load.LabsHeld >= flagInt(ctx, q, "max_free_lab_machines") {
+		return warm, false, false, nil
+	}
+	warm, err = q.ClaimWarmMachine(ctx)
+	hasWarm = err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return warm, false, false, fmt.Errorf("claim warm: %w", err)
+	}
+	return warm, hasWarm, hasWarm || load.Held < flagInt(ctx, q, "max_concurrent_machines"), nil
+}
+
+// absorbWarm moves a claimed warm row's instance into the learner's row and ends the pool row as absorbed
+// (R19). The pool row goes first, with its ids cleared, so the unique indexes never see the instance twice.
+func absorbWarm(ctx context.Context, q *Queries, warm ClaimWarmMachineRow, lab pgtype.UUID) error {
+	if err := q.EndAbsorbedMachine(ctx, warm.ID); err != nil {
+		return fmt.Errorf("end absorbed: %w", err)
+	}
+	if err := q.MoveInstanceToLab(ctx, MoveInstanceToLabParams{ID: lab, RunnerID: warm.RunnerID, InstanceID: warm.InstanceID, PrivateIp: warm.PrivateIp}); err != nil {
+		return fmt.Errorf("absorb: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) startLab(ctx context.Context, p StartLabParams) (StartLabResult, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -114,18 +141,14 @@ func (s *Store) startLab(ctx context.Context, p StartLabParams) (StartLabResult,
 	if err != nil {
 		return StartLabResult{}, fmt.Errorf("count machines: %w", err)
 	}
-	// Admission needs an empty queue and a free lab slot; the warm row is claimed only then (R19), and a
-	// start with no warm row also needs room under the machine ceiling.
+	// Admission needs an empty queue and room (admissionRoom); nobody jumps the line.
 	var warm ClaimWarmMachineRow
-	admit := load.Queued == 0 && load.LabsHeld < flagInt(ctx, q, "max_free_lab_machines")
-	hasWarm := false
-	if admit {
-		warm, err = q.ClaimWarmMachine(ctx)
-		hasWarm = err == nil
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return StartLabResult{}, fmt.Errorf("claim warm: %w", err)
+	admit, hasWarm := false, false
+	if load.Queued == 0 {
+		warm, hasWarm, admit, err = admissionRoom(ctx, q, load)
+		if err != nil {
+			return StartLabResult{}, err
 		}
-		admit = hasWarm || load.Held < flagInt(ctx, q, "max_concurrent_machines")
 	}
 
 	in := InsertLabParams{OrgID: l.OrgID, LearnerID: l.ID, ItemID: pgtype.Text{String: p.ItemID, Valid: true}, State: "queued"}
@@ -140,11 +163,8 @@ func (s *Store) startLab(ctx context.Context, p StartLabParams) (StartLabResult,
 		return StartLabResult{}, fmt.Errorf("insert lab: %w", err)
 	}
 	if in.FromPool {
-		if err := q.EndAbsorbedMachine(ctx, warm.ID); err != nil {
-			return StartLabResult{}, fmt.Errorf("end absorbed: %w", err)
-		}
-		if err := q.MoveInstanceToLab(ctx, MoveInstanceToLabParams{ID: id, RunnerID: warm.RunnerID, InstanceID: warm.InstanceID, PrivateIp: warm.PrivateIp}); err != nil {
-			return StartLabResult{}, fmt.Errorf("absorb: %w", err)
+		if err := absorbWarm(ctx, q, warm, id); err != nil {
+			return StartLabResult{}, err
 		}
 	}
 	if p.Key != "" && p.CLIToken.Valid {

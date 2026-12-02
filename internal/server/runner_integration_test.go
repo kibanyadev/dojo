@@ -49,7 +49,12 @@ func TestMeHostedOpenFollowsTheFlag(t *testing.T) {
 		asOwner(t, "UPDATE system_flags SET value = '"+v+"'::jsonb WHERE key = 'hosted_labs_open'")
 	}
 	setFlag("false")
-	t.Cleanup(func() { setFlag("false") })
+	// Open for a moment, the live pool step would start a machine on the runner: keep the pool at 0.
+	asOwner(t, "UPDATE system_flags SET value = '0'::jsonb WHERE key = 'warm_pool_size'")
+	t.Cleanup(func() {
+		setFlag("false")
+		asOwner(t, "UPDATE system_flags SET value = '1'::jsonb WHERE key = 'warm_pool_size'")
+	})
 	ada := signedInAda(t)
 	for _, step := range []struct {
 		flag string
