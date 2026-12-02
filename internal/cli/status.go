@@ -29,6 +29,9 @@ func (a *App) status(ctx context.Context) error {
 		fmt.Fprintf(a.Out, "%s (not in this catalog)\n\n", st.Current)
 	}
 	fmt.Fprintln(a.Out, "Lab: "+a.labState(ctx))
+	if st != nil && st.HostedLab != nil {
+		a.hostedStatus(ctx, st)
+	}
 	fmt.Fprintln(a.Out, "Login: "+loginState())
 	fmt.Fprintln(a.Out, "Events: "+a.eventsState())
 	if st != nil {

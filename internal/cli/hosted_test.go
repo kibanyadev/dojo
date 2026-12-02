@@ -45,9 +45,9 @@ func TestStartRefusesWhileHostedLabsAreComingSoon(t *testing.T) {
 		{"online default on, flag after the ticket", []string{"start", "white/a", "--hosted"}, `{"hosted_default":true}`, 200, false, false, hostedSoon, true},
 		{"online default off, --hosted", []string{"start", "--hosted", "white/a"}, `{"hosted_default":false}`, 200, false, false, hostedSoon, false},
 		{"online answer beats the saved value", []string{"start", "--hosted", "white/a"}, `{"hosted_default":false}`, 200, false, true, hostedSoon, false},
-		{"offline uses the saved value", []string{"start", "white/a"}, "", 0, true, true, hostedSoon, true},
-		{"API error uses the saved value", []string{"start", "white/a"}, `{"error":"x"}`, 500, false, true, hostedSoon, true},
-		{"offline, default off, --hosted", []string{"start", "--hosted", "white/a"}, "", 0, true, false, hostedSoon, false},
+		{"offline needs a connection", []string{"start", "white/a"}, "", 0, true, true, hostedNeedsLogin, false},
+		{"API error needs a connection", []string{"start", "white/a"}, `{"error":"x"}`, 500, false, true, hostedNeedsLogin, false},
+		{"offline, default off, --hosted", []string{"start", "--hosted", "white/a"}, "", 0, true, false, hostedNeedsLogin, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, api := bundleEnv(t, true)
