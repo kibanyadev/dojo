@@ -2953,7 +2953,7 @@ write (class 1 only, never inside class 4, R16):
 
 | When | Event |
 |---|---|
-| A new start is accepted (`202`, queued or admitted); never on a `200` repeat | `ticket.started` with `lab` `hosted` and the item's `catalog_version` (M5a accepts the risk that it is lost: the commit comes first, and a failed event write is logged at error with the machine id while the `202` still answers; the reconciler (PR 21) may re-emit a missing one for a row it sees without one, only if that is cheap there) |
+| A new start is accepted (`202`, queued or admitted); never on a `200` repeat | `ticket.started` with `lab` `hosted` and the item's `catalog_version` (M5a accepts the risk that it is lost: the commit comes first, and a failed event write is logged at error with the machine id while the `202` still answers; the reconciler does not re-emit it: it sees runner instances and rows, not events, and finding a missing event would mean a projection scan on every pass; the loss stays an accepted, logged risk) |
 | The row reaches `ready` | `lab.started` |
 | The row ends `failed` | `lab.failed`, `reason` `setup` for `setup`, `vm` for `start_failed` and `lost`, `other` with `detail` `queue_timeout` for a queue timeout |
 | A lab with a learner ends `destroyed`, including a canceled queued start | `lab.stopped` |
@@ -2966,6 +2966,14 @@ create and its write, the old instance of a half-failed restart). It moves to `f
 missing from the list (its instance is already gone, so no destroy is owed). It never touches a row
 whose lease is live. Its transaction holds only the advisory lock while it calls the runner, never
 a row lock; row updates run in their own short transactions.
+Rows in `stopping` are the worker's: their destroy already runs and ends with their own reason. The list is
+read first and the rows' runner ids after it, so an instance in the list already has its row. A failed list
+does nothing. One pass is capped at 5 minutes, and `lab.failed` is written after the lock is released (R16).
+`DOJO_RUNNER_RECONCILE_SECONDS` is 1 to 3600.
+Mass-loss guard: when the list is empty and any row would be lost, or more than 3 rows would be lost in one
+pass, or (with more than one) over half of the held rows that have an instance, the pass marks none lost and
+logs an error with the counts. A runner that lost its view is not the same as instances that died; the next
+pass decides. Orphan destruction is unaffected, since it only ever destroys instances.
 
 **Learner key.** Migration 00033 adds `cli_tokens.ssh_public_key` (text, at most 16 KiB, null).
 `internal/sshkey` validates it, in the API and in the runner alike: one line, `ssh.ParseAuthorizedKey`

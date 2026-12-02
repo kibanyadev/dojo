@@ -208,6 +208,9 @@ services:
       DOJO_RUNNER_CA: /run/dojo-runner-tls/ca.pem
       DOJO_RUNNER_CERT: /run/dojo-runner-tls/api.pem
       DOJO_RUNNER_KEY: /run/dojo-runner-tls/api-key.pem
+      # The reconciler pass (design 3.11). Hourly locally so it never races a test that makes its own orphans; the
+      # integration tests run a pass themselves. Production uses the default, 60.
+      DOJO_RUNNER_RECONCILE_SECONDS: ${DOJO_RUNNER_RECONCILE_SECONDS:-3600}
       TERMS_VERSION: ${TERMS_VERSION:?copy .env.example to .env}
       AUTH_STATE_KEY: ${AUTH_STATE_KEY:-local-dev-state-key-not-a-secret-0123456789}
       DATABASE_URL: postgres://dojo_api:${DOJO_API_DB_PASSWORD:?copy .env.example to .env}@db:5432/dojo?sslmode=disable&application_name=dojo-api

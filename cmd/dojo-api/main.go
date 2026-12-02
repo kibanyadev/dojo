@@ -132,6 +132,11 @@ func run(args []string) error {
 			return err
 		}
 		go server.RunMachineWorker(ctx, &server.MachineWorker{Store: store, Runner: runner, Bundles: objects, Batch: machineBatch}, machineEvery)
+		reconcileEvery, err := server.ParseReconcile(os.Getenv)
+		if err != nil {
+			return err
+		}
+		go server.RunReconciler(ctx, &server.Reconciler{Store: store, Runner: runner}, reconcileEvery)
 	}
 
 	pushCfg, err := server.ParsePush(os.Getenv)
