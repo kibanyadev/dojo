@@ -109,6 +109,7 @@ func (w *MachineWorker) Tick(ctx context.Context) (int, error) {
 			moved++
 		}
 	}
+	moved += w.runTimers(ctx) // design 3.11: after the admission step, when PR 19 adds it
 	return moved, nil
 }
 
