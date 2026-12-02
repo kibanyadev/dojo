@@ -2965,8 +2965,12 @@ write (class 1 only, never inside class 4, R16):
 machine id matches no row's `runner_id` (an orphan: a deleted learner's machine, a crash between a
 create and its write, the old instance of a half-failed restart). It moves to `failed` (`lost`, with
 `lab.failed`) every held row that has an `instance_id`, was last updated over 2 minutes ago and is
-missing from the list (its instance is already gone, so no destroy is owed). It never touches a row
-whose lease is live. Its transaction holds only the advisory lock while it calls the runner, never
+missing from the list. Its container is already gone, but the network and volume the runner made for it
+may not be, so for each such row the reconciler first calls `DELETE` on the runner by its `runner_id` (idempotent: the
+runner removes whatever of the container, network and volume is left, and answers `204` when nothing is), and
+only then marks the row, clearing the ids. A failed destroy keeps that row held for the next pass, so a crash or a
+failure never leaks the machine's subnet or volume, and nothing is destroyed for a row that was not a candidate. It
+never touches a row whose lease is live. Its transaction holds only the advisory lock while it calls the runner, never
 a row lock; row updates run in their own short transactions.
 Rows in `stopping` are the worker's: their destroy already runs and ends with their own reason. The list is
 read first and the rows' runner ids after it, so an instance in the list already has its row. A failed list
@@ -2974,7 +2978,7 @@ does nothing. One pass is capped at 5 minutes, and `lab.failed` is written after
 `DOJO_RUNNER_RECONCILE_SECONDS` is 1 to 3600.
 Mass-loss guard: when the list is empty and any row would be lost, or more than 3 rows would be lost in one
 pass, or (with more than one) over half of the held rows that have an instance, the pass marks none lost and
-logs an error with the counts. A runner that lost its view is not the same as instances that died; the next
+logs an error with the counts and destroys none of those machines. A runner that lost its view is not the same as instances that died; the next
 pass decides. Orphan destruction is unaffected, since it only ever destroys instances.
 
 **Learner key.** Migration 00033 adds `cli_tokens.ssh_public_key` (text, at most 16 KiB, null).

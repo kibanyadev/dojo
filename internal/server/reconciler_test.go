@@ -29,6 +29,9 @@ type fakeReconcileStore struct {
 	gotPresent []string
 	gotAge     time.Duration
 	loseCalls  int
+	lostIDs    []string // what LostRunnerIDs reports
+	gotOnly    []string
+	orderLog   *[]string // shared with the runner: "destroy:<id>" and "lose"
 	cand, held int
 	events     []string
 	inLock     []string // what ran while the lock was held
@@ -50,9 +53,15 @@ func (f *fakeReconcileStore) OwnedRunnerIDs(context.Context) (map[string]struct{
 func (f *fakeReconcileStore) CountLostCandidates(context.Context, []string, time.Duration) (int, int, error) {
 	return f.cand, f.held, nil
 }
-func (f *fakeReconcileStore) LoseMachines(_ context.Context, present []string, age time.Duration) ([]repo.LostMachine, error) {
+func (f *fakeReconcileStore) LostRunnerIDs(context.Context, []string, time.Duration) ([]string, error) {
+	return f.lostIDs, nil
+}
+func (f *fakeReconcileStore) LoseMachines(_ context.Context, present []string, age time.Duration, only []string) ([]repo.LostMachine, error) {
 	f.loseCalls++
-	f.gotPresent, f.gotAge = present, age
+	f.gotPresent, f.gotAge, f.gotOnly = present, age, only
+	if f.orderLog != nil {
+		*f.orderLog = append(*f.orderLog, "lose")
+	}
 	return f.lost, nil
 }
 func (f *fakeReconcileStore) RecordLabFailed(_ context.Context, _ pgtype.UUID, item, reason, detail string) error {
@@ -66,11 +75,15 @@ type fakeListRunner struct {
 	listErr    error
 	destroyed  []string
 	destroyErr map[string]error
+	orderLog   *[]string
 }
 
 func (f *fakeListRunner) List(context.Context) ([]runnerapi.Machine, error) { return f.list, f.listErr }
 func (f *fakeListRunner) Destroy(_ context.Context, id string) error {
 	f.destroyed = append(f.destroyed, id)
+	if f.orderLog != nil {
+		*f.orderLog = append(*f.orderLog, "destroy:"+id)
+	}
 	return f.destroyErr[id]
 }
 
@@ -272,5 +285,54 @@ func TestReconcileLosesBelowTheThresholds(t *testing.T) {
 	res, err := r.Reconcile(context.Background())
 	if err != nil || res.Blocked || st.loseCalls != 1 || res.Lost != 3 {
 		t.Fatalf("res %+v err %v lose %d", res, err, st.loseCalls)
+	}
+}
+
+// A lost row's machine is destroyed by runner id before the row is marked, so the network and volume the dead
+// container left are freed while the row still owns the id (#312).
+func TestReconcileDestroysALostMachineBeforeMarkingIt(t *testing.T) {
+	r, st, rn := newReconciler([]string{idOwned}, idOwned)
+	var order []string
+	st.orderLog, rn.orderLog = &order, &order
+	st.cand, st.held = 2, 10
+	st.lostIDs = []string{idOther, idOrphan}
+	st.lost = []repo.LostMachine{{ItemID: "a"}, {ItemID: "b"}}
+	res, err := r.Reconcile(context.Background())
+	if err != nil || res.Lost != 2 || res.Destroyed != 0 {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	if want := []string{"destroy:" + idOther, "destroy:" + idOrphan, "lose"}; !reflect.DeepEqual(order, want) {
+		t.Fatalf("order %v, want %v", order, want)
+	}
+	if !reflect.DeepEqual(st.gotOnly, []string{idOther, idOrphan}) {
+		t.Fatalf("marked %v", st.gotOnly)
+	}
+}
+
+// A destroy that fails keeps its row held for the next pass; the others still go.
+func TestReconcileKeepsALostRowWhoseDestroyFailed(t *testing.T) {
+	r, st, rn := newReconciler([]string{idOwned}, idOwned)
+	st.cand, st.held = 2, 10
+	st.lostIDs = []string{idOther, idOrphan}
+	rn.destroyErr[idOther] = fmt.Errorf("%w: busy", runnerapi.ErrBackend)
+	if _, err := r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(rn.destroyed) != 2 || !reflect.DeepEqual(st.gotOnly, []string{idOrphan}) {
+		t.Fatalf("destroyed %v marked %v", rn.destroyed, st.gotOnly)
+	}
+}
+
+// A blocked pass destroys no lost machine, since it marks none.
+func TestReconcileBlockedPassDestroysNoLostMachine(t *testing.T) {
+	r, st, rn := newReconciler([]string{idOwned}, idOwned)
+	st.cand, st.held = 4, 20
+	st.lostIDs = []string{idOther, idOrphan}
+	res, err := r.Reconcile(context.Background())
+	if err != nil || !res.Blocked {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	if len(rn.destroyed) != 0 || st.loseCalls != 0 {
+		t.Fatalf("destroyed %v lose %d", rn.destroyed, st.loseCalls)
 	}
 }
