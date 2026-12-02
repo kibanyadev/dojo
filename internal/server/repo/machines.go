@@ -84,9 +84,9 @@ UPDATE machines SET
     instance_id = coalesce(nullif($6::text, ''), instance_id),
     private_ip = coalesce(nullif($7::text, '')::inet, private_ip),
     key_authorized = $8::boolean,
-    ready_at = CASE WHEN $4::text IN ('warm', 'ready') THEN clock_timestamp() ELSE ready_at END,
-    expires_at = CASE $4::text WHEN 'warm' THEN clock_timestamp() + interval '1 hour'
-                               WHEN 'ready' THEN clock_timestamp() + interval '90 minutes' ELSE expires_at END
+    ready_at = CASE WHEN $4::text IN ('warm', 'ready') THEN statement_timestamp() ELSE ready_at END,
+    expires_at = CASE $4::text WHEN 'warm' THEN statement_timestamp() + interval '1 hour'
+                               WHEN 'ready' THEN statement_timestamp() + interval '90 minutes' ELSE expires_at END
 WHERE id = $1 AND state = $2 AND step IS NOT DISTINCT FROM nullif($3::text, '') AND runner_id IS NOT DISTINCT FROM $9::uuid
 RETURNING learner_id`
 
