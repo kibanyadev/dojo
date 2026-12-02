@@ -21,6 +21,13 @@ func hostedLabs(t *testing.T, maxConcurrent, maxFree int) {
 	quietMachines(t)
 	set := func(open string, c, f int) {
 		asOwner(t, "DELETE FROM machines")
+		pool := "0" // no live pool refill under hand-moved rows; the pool step has its own tests
+		if open == "false" {
+			// Closing: the flag first, then the pool size, so the refill never sees it open with a pool of 1.
+			asOwner(t, "UPDATE system_flags SET value = 'false'::jsonb WHERE key = 'hosted_labs_open'")
+			pool = "1"
+		}
+		asOwner(t, "UPDATE system_flags SET value = '"+pool+"'::jsonb WHERE key = 'warm_pool_size'")
 		asOwner(t, "UPDATE system_flags SET value = '"+open+"'::jsonb WHERE key = 'hosted_labs_open'")
 		asOwner(t, "UPDATE system_flags SET value = to_jsonb("+strconv.Itoa(c)+") WHERE key = 'max_concurrent_machines'")
 		asOwner(t, "UPDATE system_flags SET value = to_jsonb("+strconv.Itoa(f)+") WHERE key = 'max_free_lab_machines'")

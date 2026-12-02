@@ -20,26 +20,63 @@ import (
 // tests, which want the worker, drop it.
 func quietMachines(t *testing.T) {
 	t.Helper()
+	// The pool step (PR 19) of the compose API (application_name dojo-api) must not rotate a warm row, admit a queued row or
+	// refill the pool under a test that moves rows by hand; it fails in the database and its tick logs it.
+	// Tests that exercise the step run it in the test process under another application name.
 	asOwner(t, `CREATE OR REPLACE FUNCTION it_quiet_machines() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NEW.lease_until IS NULL AND NEW.state IN ('creating', 'preparing', 'stopping') THEN
     NEW.lease_until := now() + interval '1 day';
   END IF;
+  IF current_setting('application_name') = 'dojo-api' AND (
+       (TG_OP = 'UPDATE' AND OLD.state = 'queued' AND NEW.state = 'preparing') OR
+       (TG_OP = 'UPDATE' AND OLD.state = 'warm' AND NEW.state = 'stopping' AND NEW.end_reason = 'rotated') OR
+       (TG_OP = 'INSERT' AND NEW.state = 'creating' AND NEW.learner_id IS NULL)) THEN
+    RAISE EXCEPTION 'it_quiet_machines: the pool step is quiet in this test';
+  END IF;
+  RETURN NEW;
+END $$`)
+	// The API's machine worker must never take a lease either: a test that expires a lease by hand and leases
+	// the row itself would race the worker's 1 s tick, and a row the worker takes gets a real container. The
+	// check lives in its own trigger because a test that needs a freed (NULL) lease drops only the one above.
+	asOwner(t, `CREATE OR REPLACE FUNCTION it_quiet_api() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('application_name') = 'dojo-api' AND TG_OP = 'UPDATE'
+     AND NEW.lease_until IS NOT NULL AND NEW.lease_until > clock_timestamp()
+     AND (OLD.lease_until IS NULL OR OLD.lease_until <= clock_timestamp()) THEN
+    RAISE EXCEPTION 'it_quiet_api: the machine worker takes no lease in this test';
+  END IF;
   RETURN NEW;
 END $$`)
 	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_machines ON machines")
+	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_api ON machines")
 	asOwner(t, "CREATE TRIGGER it_quiet_machines BEFORE INSERT OR UPDATE ON machines FOR EACH ROW EXECUTE FUNCTION it_quiet_machines()")
-	t.Cleanup(func() { asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_machines ON machines") })
+	asOwner(t, "CREATE TRIGGER it_quiet_api BEFORE UPDATE ON machines FOR EACH ROW EXECUTE FUNCTION it_quiet_api()")
+	t.Cleanup(dropQuietMachines(t))
+}
+
+// dropQuietMachines drops both quiet triggers.
+func dropQuietMachines(t *testing.T) func() {
+	return func() {
+		asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_machines ON machines")
+		asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_api ON machines")
+	}
 }
 
 // liveLabs opens hosted labs for the real worker: no quiet trigger, the default ceilings, a clean table.
 func liveLabs(t *testing.T) {
 	t.Helper()
-	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_machines ON machines")
+	dropQuietMachines(t)()
+	// Rows an earlier test left holding an instance are destroyed by the worker first: deleting them would orphan
+	// their containers into this test.
+	endLiveMachines(t)
 	asOwner(t, "DELETE FROM machines")
+	// Pool size first: the live pool refill must never see the flag open with a pool of 1.
+	asOwner(t, "UPDATE system_flags SET value = '0'::jsonb WHERE key = 'warm_pool_size'")
 	asOwner(t, "UPDATE system_flags SET value = 'true'::jsonb WHERE key = 'hosted_labs_open'")
 	t.Cleanup(func() {
 		asOwner(t, "UPDATE system_flags SET value = 'false'::jsonb WHERE key = 'hosted_labs_open'")
+		asOwner(t, "UPDATE system_flags SET value = '1'::jsonb WHERE key = 'warm_pool_size'")
 		endLiveMachines(t)
 		asOwner(t, "DELETE FROM machines")
 	})
