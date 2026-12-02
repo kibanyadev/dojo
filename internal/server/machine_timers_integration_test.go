@@ -111,8 +111,10 @@ func listenMachine(t *testing.T, ids map[string]string) func() []string {
 }
 
 // Each timer moves its overdue rows and leaves the rest, a ready lab with a live deadline, a warm pool row past
-// its own (PR 19 rotates those), and a learner who is not suspended included; every change tells its owner, a
-// queued row that left the line tells those behind it, and a second pass changes nothing.
+// its own (the pool step rotates those), and a learner who is not suspended included; every change tells its
+// owner, a queued row that left the line tells those behind it, and a second pass changes nothing. The timers run
+// before the pool step in the same tick, so the overdue queued row fails instead of being admitted, while the two
+// queued rows still in time are admitted once the line ahead has cleared.
 func TestMachineTimers(t *testing.T) {
 	freshCatalog(t)
 	seedCatalog(t)
@@ -138,8 +140,8 @@ func TestMachineTimers(t *testing.T) {
 	pool := strings.Fields(asOwner(t, "INSERT INTO machines (kind, state, runner_id, instance_id, expires_at) VALUES ('lab', 'warm', gen_random_uuid(), 'inst-t-pool', now() - interval '1 minute') RETURNING id"))[0]
 	drain := listenMachine(t, ids)
 
-	// The whole worker tick: no runner is called (the quiet trigger keeps every lease away), so the timers and
-	// the events they owe are all it does.
+	// The whole worker tick: no runner is called (the quiet trigger keeps every lease away), so the timers, the
+	// pool step after them and the events they owe are all it does. Only timer moves are counted.
 	w := &server.MachineWorker{Store: store, Batch: 1}
 	if n, err := w.Tick(context.Background()); err != nil || n != 6 {
 		t.Fatalf("tick moved %d: %v", n, err)
@@ -151,10 +153,10 @@ func TestMachineTimers(t *testing.T) {
 		"prep":    "stopping/start_failed/preparing_timeout/false",
 		"prepok":  "preparing///false",
 		"queue":   "failed/queue_timeout//true",
-		"behind":  "queued///false",
+		"behind":  "preparing///false",
 		"susp":    "stopping/suspended//false",
 		"suspq":   "destroyed/suspended//true",
-		"late":    "queued///false",
+		"late":    "preparing///false",
 	}
 	for name, w := range want {
 		got := strings.TrimSpace(asOwner(t, "SELECT state || '/' || coalesce(end_reason, '') || '/' || coalesce(failure_detail, '') || '/' || (ended_at IS NOT NULL) FROM machines WHERE id = '"+row[name]+"'"))
@@ -162,7 +164,7 @@ func TestMachineTimers(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, got, w)
 		}
 	}
-	if got := strings.TrimSpace(asOwner(t, "SELECT state FROM machines WHERE id = '"+pool+"'")); got != "warm" {
+	if got := strings.TrimSpace(asOwner(t, "SELECT state FROM machines WHERE id = '"+pool+"'")); got != "stopping" {
 		t.Errorf("pool row: %s", got)
 	}
 	// A stopping row keeps its instance for the worker's destroy and is due at once; a direct ending has none.
@@ -170,8 +172,9 @@ func TestMachineTimers(t *testing.T) {
 		t.Errorf("stopping rows lost their instance: %s", got)
 	}
 
-	// "late" is queued behind both the suspended start and the queue timeout, so each transaction tells it.
-	wantMsgs := []string{"behind:queued", "expired:stopping", "late:queued", "late:queued", "prep:stopping", "queue:failed", "running:stopping", "susp:stopping", "suspq:ended"}
+	// "late" is queued behind both the suspended start and the queue timeout, so each transaction tells it; then
+	// the pool step admits "behind" and "late".
+	wantMsgs := []string{"behind:preparing", "behind:queued", "expired:stopping", "late:preparing", "late:queued", "late:queued", "prep:stopping", "queue:failed", "running:stopping", "susp:stopping", "suspq:ended"}
 	if got := drain(); strings.Join(got, ",") != strings.Join(wantMsgs, ",") {
 		t.Errorf("notifications %v, want %v", got, wantMsgs)
 	}

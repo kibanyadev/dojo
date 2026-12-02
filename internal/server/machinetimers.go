@@ -24,7 +24,7 @@ type MachineTimerStore interface {
 // The production store must run the timers: a signature drift would otherwise disable them silently.
 var _ MachineTimerStore = (*repo.Store)(nil)
 
-// runTimers runs the timer pass after the worker's steps and returns how many rows it moved. A failure is
+// runTimers runs the timer pass before the pool step and the leases and returns how many rows it moved. A failure is
 // logged, never returned: the machines keep running and the next tick tries again. Rows a timer ended directly
 // (a queued start has no instance, R20) get their lab event here, in their own transaction after the write (R4,
 // R16); a row sent to stopping gets it from the destroy.
