@@ -66,13 +66,15 @@ type LostMachine struct {
 // loseMachinesSQL is the whole rule of design 3.11 in one statement, so the checks and the write cannot drift
 // apart: a held row (stopping is the worker's, it already ends with its own reason) with an instance, last
 // updated over $2 seconds ago, whose runner id is not in the list, and whose lease is not live. The instance
-// is already gone, so the row goes straight to failed with the ids cleared (R20: no destroy is owed).
+// is already gone, so the row goes straight to failed with the ids cleared (R20). Only the runner ids in $3 are
+// taken: the reconciler destroyed what the runner left for each of them (network, volume) before this write.
 const loseMachinesSQL = `
 UPDATE machines SET state = 'failed', end_reason = 'lost', ended_at = clock_timestamp(), failure_detail = 'instance_missing',
     runner_id = NULL, instance_id = NULL, private_ip = NULL, lease_until = NULL, updated_at = now()
 WHERE state IN ('creating', 'warm', 'preparing', 'ready', 'running', 'paused', 'checking')
   AND instance_id IS NOT NULL AND runner_id IS NOT NULL
   AND NOT (runner_id::text = ANY($1::text[]))
+  AND runner_id::text = ANY($3::text[])
   AND updated_at < clock_timestamp() - make_interval(secs => $2::float8)
   AND (lease_until IS NULL OR lease_until <= clock_timestamp())
 RETURNING id, learner_id, coalesce(item_id, '')`
@@ -99,18 +101,48 @@ func (s *Store) CountLostCandidates(ctx context.Context, present []string, minAg
 	return candidates, held, nil
 }
 
-// LoseMachines moves to failed (lost) every held row that has an instance, was last updated more than minAge
-// ago, holds no live lease and whose runner id is not in present, and tells each owner in the same transaction.
-func (s *Store) LoseMachines(ctx context.Context, present []string, minAge time.Duration) ([]LostMachine, error) {
+// loseCandidatesSQL is the read side of loseMachinesSQL: the runner ids of the rows it would fail now.
+const loseCandidatesSQL = `
+SELECT runner_id::text FROM machines
+WHERE state IN ('creating', 'warm', 'preparing', 'ready', 'running', 'paused', 'checking')
+  AND instance_id IS NOT NULL AND runner_id IS NOT NULL
+  AND NOT (runner_id::text = ANY($1::text[]))
+  AND updated_at < clock_timestamp() - make_interval(secs => $2::float8)
+  AND (lease_until IS NULL OR lease_until <= clock_timestamp())`
+
+// LostRunnerIDs is the runner id of every row LoseMachines would fail now, so the reconciler can have the
+// runner free what is left for each before the row lets go of its id.
+func (s *Store) LostRunnerIDs(ctx context.Context, present []string, minAge time.Duration) ([]string, error) {
 	if present == nil {
 		present = []string{}
+	}
+	rows, err := s.pool.Query(ctx, loseCandidatesSQL, present, minAge.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("lost runner ids: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("lost runner ids: %w", err)
+	}
+	return ids, nil
+}
+
+// LoseMachines moves to failed (lost) every held row that has an instance, was last updated more than minAge
+// ago, holds no live lease and whose runner id is not in present but is in only, and tells each owner in the
+// same transaction. The rule is checked again here: a row touched since LostRunnerIDs stays as it is.
+func (s *Store) LoseMachines(ctx context.Context, present []string, minAge time.Duration, only []string) ([]LostMachine, error) {
+	if present == nil {
+		present = []string{}
+	}
+	if only == nil {
+		only = []string{}
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, loseMachinesSQL, present, minAge.Seconds())
+	rows, err := tx.Query(ctx, loseMachinesSQL, present, minAge.Seconds(), only)
 	if err != nil {
 		return nil, fmt.Errorf("lose machines: %w", err)
 	}

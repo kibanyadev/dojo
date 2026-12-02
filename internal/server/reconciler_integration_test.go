@@ -183,3 +183,54 @@ func TestReconcilerLosesARowWhoseInstanceVanished(t *testing.T) {
 		t.Fatalf("second pass: %+v %v", res, err)
 	}
 }
+
+// A container removed behind the API's back leaves its network and volume; the pass that marks the row lost
+// frees them first, so no scope object remains for that runner id (#312).
+func TestReconcilerLostFreesTheMachinesNetworkAndVolume(t *testing.T) {
+	r, rn, _ := reconcileFixture(t)
+	ctx := context.Background()
+	live, gone := uuid.NewString(), uuid.NewString()
+	for _, id := range []string{live, gone} {
+		if _, err := rn.Create(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = rn.Destroy(ctx, live); _ = rn.Destroy(ctx, gone) })
+	asOwner(t, "INSERT INTO machines (kind, state, runner_id, instance_id, expires_at) VALUES ('lab', 'warm', '"+live+"', 'i-live', now() + interval '1 hour')")
+	goneRow := strings.Fields(asOwner(t, "INSERT INTO machines (kind, state, runner_id, instance_id, expires_at) VALUES ('lab', 'warm', '"+gone+"', 'i-gone', now() + interval '1 hour') RETURNING id"))[0]
+	asOwner(t, "UPDATE machines SET updated_at = now() - interval '5 minutes' WHERE runner_id IN ('"+live+"', '"+gone+"')")
+
+	name := "dojo-m-" + gone
+	if out, err := exec.Command("docker", "rm", "-f", name).CombinedOutput(); err != nil {
+		t.Fatalf("docker rm %s: %v %s", name, err, out)
+	}
+	holds := func(kind string) bool {
+		for _, o := range scopeObjects(t, kind) {
+			if strings.HasPrefix(o, name) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, kind := range []string{"network", "volume"} {
+		if !holds(kind) {
+			t.Fatalf("setup: expected the %s of a machine whose container was removed", kind)
+		}
+	}
+
+	res, err := r.Reconcile(ctx)
+	if err != nil || res.Lost != 1 || res.Blocked {
+		t.Fatalf("pass: %+v %v", res, err)
+	}
+	if got := strings.TrimSpace(asOwner(t, "SELECT state || '/' || end_reason || '/' || coalesce(runner_id::text, '') FROM machines WHERE id = '"+goneRow+"'")); got != "failed/lost/" {
+		t.Fatalf("lost row: %s", got)
+	}
+	for _, kind := range []string{"network", "volume"} {
+		if holds(kind) {
+			t.Fatalf("the lost machine's %s is still there: %v", kind, scopeObjects(t, kind))
+		}
+	}
+	if !rn.listed(live) {
+		t.Fatal("the live machine was destroyed")
+	}
+}

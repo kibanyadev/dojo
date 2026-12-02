@@ -31,12 +31,14 @@ type ReconcileStore interface {
 	WithReconcileLock(ctx context.Context, fn func(context.Context) error) (bool, error)
 	OwnedRunnerIDs(ctx context.Context) (map[string]struct{}, error)
 	CountLostCandidates(ctx context.Context, present []string, minAge time.Duration) (candidates, held int, err error)
-	LoseMachines(ctx context.Context, present []string, minAge time.Duration) ([]repo.LostMachine, error)
+	LostRunnerIDs(ctx context.Context, present []string, minAge time.Duration) ([]string, error)
+	LoseMachines(ctx context.Context, present []string, minAge time.Duration, only []string) ([]repo.LostMachine, error)
 	RecordLabFailed(ctx context.Context, learner pgtype.UUID, item, reason, detail string) error
 }
 
 // Reconciler brings the runner's instances and the machine rows back in line (design 3.11): an instance no row
-// owns is destroyed, a held row whose instance is gone is failed (lost).
+// owns is destroyed, a held row whose instance is gone is failed (lost) after the runner freed what it left
+// (network, volume).
 type Reconciler struct {
 	Store  ReconcileStore
 	Runner Runner
@@ -135,7 +137,22 @@ func (r *Reconciler) Reconcile(ctx context.Context) (ReconcileResult, error) {
 				"candidates", candidates, "held_with_instance", held, "listed", len(listed))
 			return nil
 		}
-		lost, err = r.Store.LoseMachines(ctx, present, lostAfter)
+		ids, err := r.Store.LostRunnerIDs(ctx, present, lostAfter)
+		if err != nil {
+			return err
+		}
+		// Destroy first, then mark: the row keeps its runner id until the runner has freed the machine's network
+		// and volume, so a crash or a failed destroy leaves a row the next pass finds again, never a leak. The
+		// container is already gone, so this removes only what it left.
+		freed := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if err := r.Runner.Destroy(ctx, id); err != nil {
+				slog.Error("reconcile: lost machine destroy failed, row kept for the next pass", "machine", id, "error", err)
+				continue
+			}
+			freed = append(freed, id)
+		}
+		lost, err = r.Store.LoseMachines(ctx, present, lostAfter, freed)
 		return err
 	})
 	res.Skipped = !locked
