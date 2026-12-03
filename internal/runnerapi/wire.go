@@ -7,6 +7,8 @@ type Health struct {
 	Backend       string     `json:"backend"`
 	Scope         string     `json:"scope"`
 	CertExpiresAt *time.Time `json:"cert_expires_at,omitempty"`
+	// GatewayHostKey is the SSH gateway's public host key in authorized-keys form (R28).
+	GatewayHostKey string `json:"gateway_host_key,omitempty"`
 }
 
 // Machine is one entry of GET /v1/machines.
@@ -15,6 +17,14 @@ type Machine struct {
 	InstanceID string    `json:"instance_id"`
 	Kind       string    `json:"kind"`
 	CreatedAt  time.Time `json:"created_at"`
+}
+
+// Session is one machine's activity in GET /v1/sessions (technical design 3.12).
+type Session struct {
+	ID             string    `json:"id"`
+	Sessions       int       `json:"sessions"` // open now
+	FirstSessionAt time.Time `json:"first_session_at"`
+	LastActivityAt time.Time `json:"last_activity_at"`
 }
 
 // Instance is the answer of PUT /v1/machines/{id}.
