@@ -25,7 +25,6 @@ import (
 const (
 	learnerKeyPath   = "/usr/local/lib/dojo/learner.pub"
 	maxChannels      = 4
-	perMachine       = 4 // open connections on one machine, shared with the terminal (R42)
 	maxCommand       = 64 << 10
 	lookupTimeout    = 10 * time.Second
 	keepAliveEvery   = 30 * time.Second
@@ -63,12 +62,17 @@ type Config struct {
 	Log              *slog.Logger
 	HandshakeTimeout time.Duration // default 10 s
 	KeepAlive        time.Duration // default 30 s
+	Limits           Limits        // R42; zero fields take the contract values
+	Now              func() time.Time
 }
 
 // Server is the gateway. Serve it on a listener bound to the runner's gateway-network address (R25).
 type Server struct {
-	cfg Config
-	ssh *ssh.ServerConfig
+	cfg    Config
+	ssh    *ssh.ServerConfig
+	unauth slots
+	auth   slots
+	rate   *ipRate
 }
 
 // New builds a Server.
@@ -89,9 +93,14 @@ func New(cfg Config) (*Server, error) {
 	if cfg.KeepAlive <= 0 {
 		cfg.KeepAlive = keepAliveEvery
 	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	cfg.Limits = cfg.Limits.withDefaults()
 	sc := &ssh.ServerConfig{MaxAuthTries: 3} // no password or keyboard-interactive callback: public key only
 	sc.AddHostKey(signer)
-	return &Server{cfg: cfg, ssh: sc}, nil
+	return &Server{cfg: cfg, ssh: sc, unauth: newSlots(cfg.Limits.Unauthenticated), auth: newSlots(cfg.Limits.Authenticated),
+		rate: newIPRate(cfg.Limits.PerIPPerMinute, cfg.Now)}, nil
 }
 
 // Serve accepts until ctx ends or the listener fails, then closes every connection and waits for them.
@@ -145,6 +154,17 @@ func (s *Server) handle(ctx context.Context, nc net.Conn) {
 	ip, _, _ := net.SplitHostPort(nc.RemoteAddr().String())
 	cid := connID()
 	log := s.cfg.Log.With("conn", cid, "client_ip", ip)
+	if !s.rate.allow(ip) { // refused by closing, before any banner or lookup
+		log.Info("gateway connection", "outcome", "rate_limited")
+		return
+	}
+	if !s.unauth.tryAcquire() {
+		log.Info("gateway connection", "outcome", "too_many_unauthenticated")
+		return
+	}
+	var once sync.Once
+	release := func() { once.Do(s.unauth.release) }
+	defer release()
 
 	a := &authState{ctx: ctx, s: s}
 	cfg := *s.ssh
@@ -155,6 +175,7 @@ func (s *Server) handle(ctx context.Context, nc net.Conn) {
 		log.Info("gateway connection", "outcome", "refused", "runner_id", a.id, "duration_ms", time.Since(start).Milliseconds())
 		return
 	}
+	release()
 	_ = nc.SetDeadline(time.Time{})
 	id := sc.User()
 	if id != a.user { // the user may change between attempts; only the one that was looked up is served
@@ -172,7 +193,11 @@ func (s *Server) session(ctx context.Context, sc *ssh.ServerConn, chans <-chan s
 	sctx, stop := context.WithCancel(ctx) // ends with this connection, so nothing outlives it
 	defer stop()
 	defer func() { _ = sc.Close() }()
-	if !s.cfg.Tracker.TryOpen(id, perMachine) {
+	if !s.auth.tryAcquire() {
+		return "too_many_connections"
+	}
+	defer s.auth.release()
+	if !s.cfg.Tracker.TryOpen(id, s.cfg.Limits.PerMachine) {
 		return "machine_full"
 	}
 	defer s.cfg.Tracker.Close(id)

@@ -290,7 +290,7 @@ func TestMaxAuthTries(t *testing.T) {
 
 func TestPerMachineLimit(t *testing.T) {
 	h := newHarness(t, nil)
-	for i := 0; i < perMachine; i++ {
+	for i := 0; i < defaultPerMachine; i++ {
 		h.connect(t)
 	}
 	c, err := h.dial(testID, h.learner)
@@ -305,7 +305,7 @@ func TestPerMachineLimit(t *testing.T) {
 			t.Fatal("a fifth connection on one machine was served")
 		}
 	}
-	if got := h.tracker.Snapshot()[0].Sessions; got != perMachine {
+	if got := h.tracker.Snapshot()[0].Sessions; got != defaultPerMachine {
 		t.Fatalf("sessions = %d", got)
 	}
 }
@@ -561,3 +561,5 @@ func TestRejectedStartClosesTheChannel(t *testing.T) {
 		_ = s.Close()
 	}
 }
+
+var defaultPerMachine = Limits{}.withDefaults().PerMachine
