@@ -22,6 +22,7 @@
 !internal/runner
 !internal/runnerapi
 !internal/sshkey
+!internal/flags
 !db/migrations
 !caddy/Caddyfile
 !web/package.json

@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/kibanyadev/dojo/internal/flags"
 	"github.com/kibanyadev/dojo/internal/runnerapi"
 )
 
@@ -76,12 +76,12 @@ func NewHostedOpen(r SystemFlagReader, ttl time.Duration) func(context.Context) 
 		if err != nil {
 			return false, err
 		}
-		var open bool
-		if err := json.Unmarshal(raw, &open); err != nil {
+		v, ok := flags.Decode("hosted_labs_open", raw)
+		if !ok {
 			slog.Warn("hosted_labs_open is malformed: reading it as closed")
 			return false, nil
 		}
-		return open, nil
+		return v.Bool, nil
 	}
 	return func(ctx context.Context) bool {
 		open, err := c.enabled(ctx, load)
