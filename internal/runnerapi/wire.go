@@ -17,6 +17,14 @@ type Machine struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+// Session is one machine's activity in GET /v1/sessions (technical design 3.12).
+type Session struct {
+	ID             string    `json:"id"`
+	Sessions       int       `json:"sessions"` // open now
+	FirstSessionAt time.Time `json:"first_session_at"`
+	LastActivityAt time.Time `json:"last_activity_at"`
+}
+
 // Instance is the answer of PUT /v1/machines/{id}.
 type Instance struct {
 	ID         string    `json:"id"`
