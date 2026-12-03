@@ -160,6 +160,8 @@ type RateLimits struct {
 	Stream Limiter
 	// Callback is taken inside the sign-in callback, after the state cookie checks out and before any GitHub call.
 	Callback Limiter
+	// Terminal is keyed by learner id and is taken inside GET /v1/labs/current/terminal, after the Origin check.
+	Terminal Limiter
 	Hops     int
 }
 
@@ -178,6 +180,7 @@ func NewRateLimits(hops int) *RateLimits {
 		LabsIP:        newMemLimiter(labsIPBurst, labsIPPer, maxKeys, time.Now),
 		Stream:        newMemLimiter(streamBurst, readPer, maxKeys, time.Now),
 		Callback:      newMemLimiter(authBurst, authPer, maxKeys, time.Now),
+		Terminal:      newMemLimiter(terminalBurst, terminalPer, maxKeys, time.Now),
 		Hops:          hops,
 	}
 }
