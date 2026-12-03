@@ -5,6 +5,7 @@
 !internal/server
 !internal/dbpool
 !internal/github
+!internal/flags
 !internal/mail
 !internal/storage
 !internal/mentor
@@ -22,6 +23,7 @@
 !internal/runner
 !internal/runnerapi
 !internal/sshkey
+!internal/flags
 !db/migrations
 !caddy/Caddyfile
 !web/package.json

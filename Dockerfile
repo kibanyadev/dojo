@@ -23,6 +23,7 @@ COPY internal/ai ./internal/ai
 COPY internal/webpush ./internal/webpush
 COPY internal/runnerapi ./internal/runnerapi
 COPY internal/sshkey ./internal/sshkey
+COPY internal/flags ./internal/flags
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/dojo-api ./cmd/dojo-api
 
 FROM ${GO_IMAGE} AS build-admin
@@ -33,6 +34,7 @@ COPY cmd/dojo-admin ./cmd/dojo-admin
 COPY internal/admin ./internal/admin
 COPY internal/dbpool ./internal/dbpool
 COPY internal/github ./internal/github
+COPY internal/flags ./internal/flags
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/dojo-admin ./cmd/dojo-admin
 
 FROM ${GO_IMAGE} AS build-catalog-load

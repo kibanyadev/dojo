@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -10,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/kibanyadev/dojo/internal/flags"
 )
 
 // DefaultFlagCacheTTL is how long the API keeps ai_reviews_enabled (design 3.10: 30 s).
@@ -80,11 +81,11 @@ func loadReviewsEnabled(r SystemFlagReader) func(context.Context) (bool, error) 
 		if err != nil {
 			return false, err
 		}
-		var enabled bool
-		if err := json.Unmarshal(raw, &enabled); err != nil {
-			return false, fmt.Errorf("ai_reviews_enabled: %w", err)
+		v, ok := flags.Decode("ai_reviews_enabled", raw)
+		if !ok {
+			return false, errors.New("ai_reviews_enabled: malformed value")
 		}
-		return enabled, nil
+		return v.Bool, nil
 	}
 }
 
