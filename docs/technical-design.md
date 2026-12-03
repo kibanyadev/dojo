@@ -3362,8 +3362,9 @@ reads as 0.
 - `GET /flags`: every `system_flags` row: key, value, the effect line, and the last change from
   `admin_audit` (operator login, time, reason). A key outside the registry reads "Not editable here".
 - `GET /flags/{key}`: the current value, the effect line, a field for the new value (a checkbox for a
-  boolean, a number field with its bounds), a reason box and Change, which stays disabled until both
-  are filled.
+  boolean, a number field with its bounds), a reason box and Change. The page sends no script (the service's CSP allows none), so "both filled" is the
+  browser's `required` check on the two fields, and the server refuses the same cases. This page is the confirm step: it shows the current
+  value, the effect line and the last change before the post.
 - `POST /flags/{key}`: form fields `value`, `expected` (the JSON value the page showed), `reason` (1 to
   500 characters) and `csrf_token`. One `admin.WithAudit` transaction reads the row `FOR UPDATE`, checks
   `expected` and the registry (and the soft and hard pair), updates `value` and `updated_at`, and writes

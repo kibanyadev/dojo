@@ -38,6 +38,7 @@ p{margin:0}
 .field{display:flex;flex-direction:column;gap:6px}
 label{font-size:15px;font-weight:700}
 input,select,textarea{width:100%;min-height:48px;padding:0 14px;border:1px solid var(--ctl);border-radius:10px;background:var(--surface);color:var(--fg);font:400 16px var(--sans)}
+input[type=checkbox]{width:auto;min-height:0}
 textarea{min-height:96px;padding:12px;resize:vertical}
 input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accentink);outline-offset:2px}
 form.stack{display:flex;flex-direction:column;gap:16px}
