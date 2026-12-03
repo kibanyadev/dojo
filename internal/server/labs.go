@@ -41,6 +41,18 @@ type Labs struct {
 	Reader   LabReader
 	Canceler LabCanceler
 	Open     func(context.Context) bool
+	Gateway  *Gateway // nil leaves the ssh block out
+}
+
+// object draws a lab row with the gateway block when the lab is reachable.
+func (l *Labs) object(ctx context.Context, row repo.GetLabViewRow) labView {
+	var gw *labSSH
+	if l.Gateway != nil && (row.State == "ready" || row.State == "running") {
+		if key := l.Gateway.HostKey(ctx); key != "" {
+			gw = &labSSH{Host: l.Gateway.Host, Port: l.Gateway.Port, HostKey: key}
+		}
+	}
+	return labObject(row, gw)
 }
 
 type labRequest struct {
@@ -90,9 +102,9 @@ func (l *Labs) start(w http.ResponseWriter, r *http.Request) {
 		slog.Error("start lab failed", "route", r.Pattern, "error", err)
 		writeError(w, http.StatusInternalServerError, "server_error")
 	case res.Created:
-		writeJSON(w, http.StatusAccepted, map[string]any{"lab": labObject(res.Lab)})
+		writeJSON(w, http.StatusAccepted, map[string]any{"lab": l.object(r.Context(), res.Lab)})
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"lab": labObject(res.Lab)})
+		writeJSON(w, http.StatusOK, map[string]any{"lab": l.object(r.Context(), res.Lab)})
 	}
 }
 
@@ -108,7 +120,7 @@ func (l *Labs) current(w http.ResponseWriter, r *http.Request) {
 	case !found:
 		writeJSON(w, http.StatusOK, map[string]any{"lab": nil})
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"lab": labObject(row)})
+		writeJSON(w, http.StatusOK, map[string]any{"lab": l.object(r.Context(), row)})
 	}
 }
 
@@ -125,6 +137,6 @@ func (l *Labs) cancel(w http.ResponseWriter, r *http.Request) {
 	case !res.Found:
 		w.WriteHeader(http.StatusNoContent)
 	default:
-		writeJSON(w, http.StatusAccepted, map[string]any{"lab": labObject(res.Lab)})
+		writeJSON(w, http.StatusAccepted, map[string]any{"lab": l.object(r.Context(), res.Lab)})
 	}
 }

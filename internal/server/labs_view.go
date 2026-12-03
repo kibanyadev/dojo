@@ -3,6 +3,8 @@ package server
 import (
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/kibanyadev/dojo/internal/server/repo"
 )
 
@@ -24,7 +26,21 @@ type labView struct {
 	ExpiresAt     *string   `json:"expires_at"`
 	EndedAt       *string   `json:"ended_at"`
 	EndReason     *string   `json:"end_reason"`
+	IdleStopAt    *string   `json:"idle_stop_at"`
+	QuotaEndsAt   *string   `json:"quota_ends_at"`
+	SSH           *labSSH   `json:"ssh,omitempty"`
 }
+
+// labSSH is how a learner reaches a ready or running lab through the gateway (design 3.12).
+type labSSH struct {
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	User    string `json:"user"`
+	HostKey string `json:"host_key"`
+}
+
+// idleAfter is R31's idle limit: a constant, not a flag.
+const idleAfter = 15 * time.Minute
 
 var labStepIDs = []string{"machine", "boot", "setup", "key"}
 
@@ -59,7 +75,8 @@ func labSteps(state string, step string, keyed bool) []labStep {
 	return out
 }
 
-func labObject(m repo.GetLabViewRow) labView {
+// labObject draws the lab. gw is the gateway address and host key, empty when either is unknown (no ssh block).
+func labObject(m repo.GetLabViewRow, gw *labSSH) labView {
 	state := repo.LabState(m.State)
 	v := labView{
 		ID: uuidText(m.ID), ItemID: m.ItemID.String, ItemTitle: m.ItemTitle, State: state, FromPool: m.FromPool,
@@ -71,6 +88,21 @@ func labObject(m repo.GetLabViewRow) labView {
 	}
 	if m.ReadyAt.Valid { // expires_at is shown only once ready
 		v.ExpiresAt = timePtr(m.ExpiresAt)
+	}
+	if m.State == "ready" || m.State == "running" {
+		if at := m.LastActivityAt; at.Valid {
+			v.IdleStopAt = timePtr(pgtype.Timestamptz{Time: at.Time.Add(idleAfter), Valid: true})
+		} else if m.ReadyAt.Valid {
+			v.IdleStopAt = timePtr(pgtype.Timestamptz{Time: m.ReadyAt.Time.Add(idleAfter), Valid: true})
+		}
+		if gw != nil && m.RunnerID.Valid {
+			ssh := *gw
+			ssh.User = uuidText(m.RunnerID)
+			v.SSH = &ssh
+		}
+	}
+	if m.State == "running" {
+		v.QuotaEndsAt = timePtr(m.QuotaEndsAt)
 	}
 	return v
 }
