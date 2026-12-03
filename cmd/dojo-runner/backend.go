@@ -8,6 +8,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/kibanyadev/dojo/internal/runner/container"
+	"github.com/kibanyadev/dojo/internal/runner/control"
 	"github.com/kibanyadev/dojo/internal/runner/docker"
 )
 
@@ -34,4 +35,17 @@ func backendFrom(cfg config, dc *docker.Client, self string) (*container.Backend
 		return nil, fmt.Errorf("read host seed: %w", err)
 	}
 	return container.NewDocker(dc, container.Config{Scope: cfg.Scope, Image: cfg.LabImage, Self: self, ControlKey: key, HostSeed: seed})
+}
+
+// gatewayHostKey is the public gateway host key (R28), derived from the same seed as the machines' keys.
+func gatewayHostKey(secretsDir string) (string, error) {
+	seed, err := os.ReadFile(filepath.Join(secretsDir, "host-seed")) //nolint:gosec // the runner's own secrets directory
+	if err != nil {
+		return "", fmt.Errorf("read host seed: %w", err)
+	}
+	k, err := control.DeriveGatewayKey(seed)
+	if err != nil {
+		return "", err
+	}
+	return control.AuthorizedKey(k)
 }

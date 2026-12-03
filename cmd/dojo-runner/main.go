@@ -37,6 +37,7 @@ type config struct {
 	// Socket is the Docker socket inside the container; SecretsDir holds ca.pem, runner.pem and runner-key.pem.
 	Socket, SecretsDir string
 	LabImage           string // DOJO_LAB_IMAGE, the machine image
+	GatewayHostKey     string // the derived gateway host key (R28), set by serve
 }
 
 func main() {
@@ -127,12 +128,12 @@ func healthAddr(getenv func(string) string) (string, error) {
 
 // newHandler is the loopback listener's handler: health and nothing else.
 func newHandler(cfg config, certExpires time.Time) http.Handler {
-	return routes.HealthOnly(routes.Config{Name: cfg.Backend, Scope: cfg.Scope, CertExpires: certExpires})
+	return routes.HealthOnly(routes.Config{Name: cfg.Backend, Scope: cfg.Scope, CertExpires: certExpires, GatewayHostKey: cfg.GatewayHostKey})
 }
 
 // newAPIHandler is the mTLS listener's: health and every machine route.
 func newAPIHandler(cfg config, certExpires time.Time, be routes.Backend) http.Handler {
-	return routes.New(routes.Config{Name: cfg.Backend, Backend: be, Scope: cfg.Scope, CertExpires: certExpires})
+	return routes.New(routes.Config{Name: cfg.Backend, Backend: be, Scope: cfg.Scope, CertExpires: certExpires, GatewayHostKey: cfg.GatewayHostKey})
 }
 
 func serve(cfg config) error {
@@ -142,6 +143,9 @@ func serve(cfg config) error {
 		filepath.Join(cfg.SecretsDir, "runner.pem"), filepath.Join(cfg.SecretsDir, "runner-key.pem"))
 	if err != nil {
 		return fmt.Errorf("load mTLS files: %w", err)
+	}
+	if cfg.GatewayHostKey, err = gatewayHostKey(cfg.SecretsDir); err != nil {
+		return err
 	}
 	dc := docker.New(cfg.Socket)
 	be, err := newBackend(cfg, dc)
