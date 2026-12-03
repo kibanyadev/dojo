@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,7 +25,9 @@ func flagState(t *testing.T, want map[string]string) {
 		orig[k] = psqlAsOwner(t, "SELECT value::text FROM system_flags WHERE key = '"+k+"'")
 	}
 	set := func(m map[string]string) {
-		for k, v := range m {
+		// sorted so hosted_labs_open is restored (closed) before warm_pool_size refills
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			v := m[k]
 			psqlAsOwner(t, "UPDATE system_flags SET value = '"+v+"'::jsonb WHERE key = '"+k+"'")
 		}
 	}
@@ -100,7 +104,7 @@ func postFlagOK(t *testing.T, b *operatorBrowser, key, expected, value, reason s
 }
 
 func TestFlagChangeWritesTheValueAndItsAuditRow(t *testing.T) {
-	flagState(t, map[string]string{"hosted_labs_open": "false", "free_hosted_h": "10"})
+	flagState(t, map[string]string{"hosted_labs_open": "false", "free_hosted_h": "10", "warm_pool_size": "0"})
 	b := signedInBrowser(t)
 
 	code, _ := postFlag(b, "hosted_labs_open", url.Values{"csrf_token": {b.csrf()}, "expected": {"false"}, "value": {"false", "true"}, "reason": {"  open for pre  "}}, nil)
