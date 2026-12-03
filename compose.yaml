@@ -211,6 +211,8 @@ services:
       # The reconciler pass (design 3.11). Hourly locally so it never races a test that makes its own orphans; the
       # integration tests run a pass themselves. Production uses the default, 60.
       DOJO_RUNNER_RECONCILE_SECONDS: ${DOJO_RUNNER_RECONCILE_SECONDS:-3600}
+      # The activity poll (design 3.12, R30): sessions, activity times and idle stops.
+      DOJO_MACHINE_ACTIVITY_SECONDS: ${DOJO_MACHINE_ACTIVITY_SECONDS:-30}
       TERMS_VERSION: ${TERMS_VERSION:?copy .env.example to .env}
       AUTH_STATE_KEY: ${AUTH_STATE_KEY:-local-dev-state-key-not-a-secret-0123456789}
       DATABASE_URL: postgres://dojo_api:${DOJO_API_DB_PASSWORD:?copy .env.example to .env}@db:5432/dojo?sslmode=disable&application_name=dojo-api

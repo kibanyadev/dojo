@@ -21,14 +21,19 @@ const (
 // else, so fn may call the runner for as long as its own context allows; its row writes use the pool, each in
 // its own short transaction. Class 1 is never taken here (R16): the caller records events after this returns.
 func (s *Store) WithReconcileLock(ctx context.Context, fn func(context.Context) error) (bool, error) {
+	return s.withTryLock(ctx, ReconcileLockClass, ReconcileLockKey, fn)
+}
+
+// withTryLock is WithReconcileLock for any (class, key).
+func (s *Store) withTryLock(ctx context.Context, class, key int, fn func(context.Context) error) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var locked bool
-	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1, $2)`, ReconcileLockClass, ReconcileLockKey).Scan(&locked); err != nil {
-		return false, fmt.Errorf("reconcile lock: %w", err)
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1, $2)`, class, key).Scan(&locked); err != nil {
+		return false, fmt.Errorf("advisory lock (%d, %d): %w", class, key, err)
 	}
 	if !locked {
 		return false, nil
