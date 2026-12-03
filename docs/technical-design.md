@@ -3276,7 +3276,13 @@ The terminal route clears the server's read and write deadlines after the upgrad
   pass through, anything else is `ended`. A stream that breaks while the row is still live closes `4002`. The API also reads the row every 3 seconds
   while a stream is open and closes `4000` with the reason once the lab is stopping or gone (or another lab has
   replaced it), because a destroyed machine leaves the runner's SSH connection silent rather than closed.
-- **`POST /v1/labs`** reads the quota after the item and before the admission transaction.
+- **`POST /v1/labs`** reads the quota after the item and before the admission transaction, in the start's own
+  transaction and after the answer for a repeat of the active start, which is not a start (200, even with the hours
+  gone). The month sum and the flag parse are `queue_hours_mail`'s: an integer of 1 to 4 digits, else 0.
+- **The seam for the activity poll** is `repo.QuotaEndsAt(ctx, db, learner, startedAt)`: `startedAt` plus the seconds
+  left in the month of `startedAt` (`repo.ReadQuota` at that time). The poll calls it on its own transaction before
+  inserting the session, so the new row's own elapsed time is not counted twice, and writes the result to
+  `machines.quota_ends_at`.
 - **The `lab` object** adds `idle_stop_at`, `quota_ends_at` and `ssh`:
 
 ```json
