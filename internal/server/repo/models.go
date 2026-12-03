@@ -165,6 +165,20 @@ type HintOpen struct {
 	OpenedAt  pgtype.Timestamptz
 }
 
+type HostedSession struct {
+	ID        pgtype.UUID
+	OrgID     pgtype.UUID
+	LearnerID pgtype.UUID
+	MachineID pgtype.UUID
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+	StartedAt pgtype.Timestamptz
+	EndedAt   pgtype.Timestamptz
+	Seconds   pgtype.Int4
+	CountedAs string
+	PackID    pgtype.UUID
+}
+
 type InboxItem struct {
 	ID         pgtype.UUID
 	OrgID      pgtype.UUID
