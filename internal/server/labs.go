@@ -95,7 +95,12 @@ func (l *Labs) start(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := l.Starter.StartLab(context.WithoutCancel(r.Context()), in)
 	var open *repo.LabOpenError
+	var used *repo.HoursUsedError
 	switch {
+	case errors.As(err, &used):
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "hours_used", "resets_at": used.ResetsAt})
+	case errors.Is(err, repo.ErrFairUse):
+		writeError(w, http.StatusForbidden, "fair_use_reached")
 	case errors.As(err, &open):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "lab_open", "item_id": open.ItemID})
 	case errors.Is(err, repo.ErrUnknownItem):

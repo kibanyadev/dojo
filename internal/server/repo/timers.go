@@ -20,12 +20,14 @@ type TimerEnding struct {
 	State     string
 }
 
-// timerWhere are the predicates of the four timers. Each runs on rows locked with SKIP LOCKED, so two API
+// timerWhere are the predicates of the timers. Each runs on rows locked with SKIP LOCKED, so two API
 // tasks never move the same row, and the update is the guard: a row that is no longer overdue is not selected.
 // Pool rows (no learner) are never touched here: PR 19's pool balance rotates them.
 const (
 	// R6: the 90 minute cap from ready. running is M5b's state; it shares the cap.
 	whereExpired = `state IN ('ready', 'running') AND expires_at <= clock_timestamp()`
+	// R34: a running lab whose hours ran out. Listed after expiry, so a tie reads expired.
+	whereQuotaEnded = `state = 'running' AND quota_ends_at <= clock_timestamp()`
 	// A start that did not become ready in 10 minutes, restarts included (tries never reset the deadline).
 	wherePreparingTimeout = `state = 'preparing' AND expires_at <= clock_timestamp()`
 	whereQueueTimeout     = `state = 'queued' AND expires_at <= clock_timestamp()`
@@ -84,6 +86,7 @@ var machineTimers = []machineTimer{
 	endTimer(whereQueueTimeout, "failed", "queue_timeout"),
 	stopTimer(wherePreparingTimeout, "start_failed", "preparing_timeout"),
 	stopTimer(whereExpired, "expired", ""),
+	stopTimer(whereQuotaEnded, "quota", ""),
 }
 
 // RunMachineTimers runs every timer once, each moving at most limit rows in its own transaction that also sends
