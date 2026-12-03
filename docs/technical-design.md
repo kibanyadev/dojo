@@ -3466,11 +3466,11 @@ Host dojo
   accepted and changes nothing.
 - **`dojo status`.** The hosted line gives the earlier stop time and, while running, "or after 15
   minutes without typing". `--quota` reads `/v1/me`: "Hosted hours this month: 3 h 20 min used of 10 h,
-  6 h 40 min left. They reset on 1 February."; `out`: "Hosted hours this month: all 10 h used. They
+  6 h 40 min left. They reset on 1 February."; `low`: "Hosted hours this month: 8 h 20 min used of 10 h, 1 h 40 min left. They are running low. They reset on 1 February."; `out`: "Hosted hours this month: all 10 h used. They
   reset on 1 February. Local labs on your own computer have no limit."; with caps set (M8): "Hosted
   hours this month: 61 h used. Fair use: past 60 h we ask you to buy an hour pack, and hosted machines
   stop at 100 h. They reset on 1 February." Logged out: "Hosted hours need dojo login." No answer:
-  "Hosted hours: unknown (the API did not answer)." Durations read "45 min", "3 h 20 min", "10 h".
+  "Hosted hours: unknown (the API did not answer)." Durations read "45 min", "3 h 20 min", "10 h". `--quota` prints only the hours line, one `/v1/me` call, exit 0 in every case. The reset date is the UTC day of `resets_at` (R33, as E4 writes it), not the learner's local date; stop times stay local. A start refused with `hours_used` reads the allowance from `/v1/me` (the 403 carries only `resets_at`) and leaves the number out if that call fails. `fair_use_reached` prints "You have reached the fair-use limit of 100 h of hosted time for January. They reset on 1 February. Local labs on your own computer have no limit."
 
 **Web.** H1 at `/lab` adds these states to 3.11's. While `ready` or `running` the page refetches
 `GET /v1/labs/current` every 60 s, so `idle_stop_at` stays fresh, and reads the quota from `/v1/me`.

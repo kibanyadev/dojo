@@ -11,7 +11,7 @@ Work in progress: the first pieces are landing one pull request at a time.
 make build                 # builds bin/dojo
 bin/dojo doctor            # checks that this computer can run the labs
 bin/dojo start <role>/<ticket>  # a fresh lab, broken for that ticket; sets up "ssh dojo" (--key PATH picks the SSH key)
-bin/dojo status            # the current ticket and its brief
+bin/dojo status            # the current ticket and its brief (--quota shows your hosted hours)
 bin/dojo hint              # the next hint
 bin/dojo ssh               # a terminal inside the lab
 bin/dojo check             # reboots the lab and verifies your fix (--quick skips the reboot)
