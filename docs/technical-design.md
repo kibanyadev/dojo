@@ -3458,7 +3458,7 @@ Host dojo
   the lab once: ended `idle` prints "Your hosted machine stopped after 15 minutes without typing. Your
   work in the repo is safe.", `quota` "Your hosted hours for January are used up, so the machine
   stopped. They reset on 1 February.", `expired` "Your hosted machine reached its 90 minute limit."; a
-  lab still running prints "If ssh said Permission denied: the machine has the key of the computer that
+  lab still running prints, only when ssh itself failed (exit 255, not the shell's own exit status), "If ssh said Permission denied: the machine has the key of the computer that
   started it. Run dojo stop, then dojo start --hosted here."
 - **`dojo check` (hosted).** "Checking on your hosted machine. Hosted labs check without a reboot."
   It runs the same `ssh` command line with `bash -s` as the remote command and `check.sh` on stdin (120 s), then does what

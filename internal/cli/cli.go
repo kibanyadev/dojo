@@ -221,6 +221,11 @@ func (a *App) run(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	if cmd == "check" {
+		if done, err := a.checkHosted(ctx, *repo); done {
+			return err
+		}
+	}
 	if cmd == "stop" {
 		if done, err := a.stopHosted(ctx); done {
 			return err
@@ -494,7 +499,10 @@ func (a *App) check(ctx context.Context, backend lab.Backend, quick bool, repo s
 			return err
 		}
 	}
-	if !quick {
+	hosted := backend.Name() == "hosted"
+	if hosted { // R37: no reboot step; checkHosted never passes --quick on
+		fmt.Fprintln(a.Out, hostedCheckIntro)
+	} else if !quick {
 		fmt.Fprintln(a.Out, "Rebooting the lab: a real fix survives a restart...")
 		if err := backend.Reboot(ctx); err != nil {
 			return orCanceled(ctx, err)
@@ -510,6 +518,9 @@ func (a *App) check(ctx context.Context, backend lab.Backend, quick bool, repo s
 		return cerr
 	}
 	if err != nil {
+		if hosted {
+			a.hostedExitReason(ctx, true)
+		}
 		return err
 	}
 	eventID := ""
