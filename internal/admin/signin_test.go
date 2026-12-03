@@ -144,6 +144,7 @@ type env struct {
 	mu    sync.Mutex
 
 	learners *fakeLearners
+	flags    *fakeFlags
 }
 
 func newEnv(t *testing.T) *env {
@@ -157,7 +158,8 @@ func newEnv(t *testing.T) *env {
 	client := github.New(github.Config{ClientID: "dojo-admin-local", ClientSecret: "s", AuthorizeURL: "http://browser.test",
 		OAuthURL: srv.URL, APIURL: srv.URL, Scopes: Scope})
 	e.learners = &fakeLearners{}
-	e.h = New(fakeReady{}, Deps{GitHub: client, Store: e.store, Learners: e.learners, Now: clock, Backoff: []time.Duration{time.Millisecond}})
+	e.flags = &fakeFlags{rows: map[string]FlagRow{}}
+	e.h = New(fakeReady{}, Deps{GitHub: client, Store: e.store, Learners: e.learners, Flags: e.flags, Now: clock, Backoff: []time.Duration{time.Millisecond}})
 	return e
 }
 

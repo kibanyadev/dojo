@@ -323,7 +323,7 @@ var layoutTemplates = `{{define "top"}}<!doctype html>
 <span class="env">` + Host + ` · internal</span>{{end}}
 {{define "note"}}<p class="note">Internal tool, only on this computer through the private tunnel. Everything you do here is logged with your reason.</p>{{end}}
 {{define "head"}}{{template "top" .}}<header class="bar"><div class="bar-in"><div class="bar-l">{{template "brand"}}
-<nav class="nav" aria-label="Operator tools"><a href="/learners" aria-current="page">Learners</a></nav></div>
+<nav class="nav" aria-label="Operator tools"><a href="/learners"{{if ne .Title "System switches"}} aria-current="page"{{end}}>Learners</a><a href="/flags"{{if eq .Title "System switches"}} aria-current="page"{{end}}>System switches</a></nav></div>
 <form class="signout" method="post" action="/signout"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">Sign out</button></form></div>{{template "note"}}</header>
 <main>{{end}}
 {{define "foot"}}</main></body></html>{{end}}`
