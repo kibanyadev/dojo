@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -81,6 +82,9 @@ func (h *handler) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.Activity.Close(mid)
+	gone := make(chan struct{})
+	var once sync.Once
+	defer h.Activity.Attach(mid, func() { once.Do(func() { close(gone) }) })()
 	dctx, cancel := context.WithTimeout(r.Context(), TerminalDialTimeout)
 	sh, err := h.Shells(dctx, net.JoinHostPort(inst.PrivateIP, "22"), mid, cols, rows)
 	cancel()
@@ -99,7 +103,7 @@ func (h *handler) terminal(w http.ResponseWriter, r *http.Request) {
 		return // Accept already answered
 	}
 	ws.SetReadLimit(MaxReadFrame)
-	h.bridge(ws, sh, mid)
+	h.bridge(ws, sh, mid, gone)
 }
 
 // end is how the input side finished: a close to send, or the zero value when the page went away.
@@ -111,7 +115,8 @@ type end struct {
 var runnerBroke = end{closeRunner, "runner"}
 
 // bridge copies frames both ways until the shell, the connection or the learner ends it.
-func (h *handler) bridge(ws *websocket.Conn, sh Shell, id string) {
+// gone closes when the machine is destroyed.
+func (h *handler) bridge(ws *websocket.Conn, sh Shell, id string, gone <-chan struct{}) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	defer func() { _ = ws.CloseNow() }()
@@ -151,6 +156,8 @@ func (h *handler) bridge(ws *websocket.Conn, sh Shell, id string) {
 		if e.code != 0 {
 			_ = ws.Close(e.code, e.reason)
 		}
+	case <-gone:
+		_ = ws.Close(closeRunner, "runner") // the API reads the row and sends 4000 with its reason
 	case <-ctx.Done(): // the page stopped answering pings: the caller closes the shell, which frees any stuck write
 	}
 }

@@ -1,9 +1,10 @@
 import { apiFetch } from './api';
 import { getJSON, ReadError } from './read';
 import { errorCode } from './settings';
+import type { Quota } from './me';
 
 /** The learner's view of a hosted lab (technical-design 3.11); M5b adds `running`. */
-export type HostedState = 'queued' | 'preparing' | 'ready' | 'stopping' | 'ended' | 'failed';
+export type HostedState = 'queued' | 'preparing' | 'ready' | 'running' | 'stopping' | 'ended' | 'failed';
 export type StepId = 'machine' | 'boot' | 'setup' | 'key';
 export type StepState = 'waiting' | 'active' | 'done' | 'failed' | 'skipped';
 
@@ -26,6 +27,11 @@ export interface HostedLab {
   expires_at: string | null;
   ended_at: string | null;
   end_reason: string | null;
+  /** M5b (3.12): when 15 quiet minutes stop the lab; set while ready or running. */
+  idle_stop_at?: string | null;
+  /** M5b: when the month's hours run out; set while running. */
+  quota_ends_at?: string | null;
+  ssh?: { host: string; port: number; user: string; host_key: string } | null;
 }
 
 export const LAB_KEY = ['lab', 'current'] as const;
@@ -65,10 +71,10 @@ export async function fetchLab(): Promise<HostedLab | null> {
   }
 }
 
-export type LabFailure = 'lab_open' | 'closed' | 'rate_limited' | 'suspended' | 'signed_out' | 'not_found' | 'failed';
+export type LabFailure = 'lab_open' | 'hours_used' | 'closed' | 'rate_limited' | 'suspended' | 'signed_out' | 'not_found' | 'failed';
 export type LabResult = { ok: true; lab: HostedLab | null } | { ok: false; reason: LabFailure };
 
-export const LAB_MESSAGES: Record<Exclude<LabFailure, 'signed_out'>, string> = {
+export const LAB_MESSAGES: Record<Exclude<LabFailure, 'signed_out' | 'hours_used'>, string> = {
   lab_open: 'You already have a hosted machine running. Stop it before you start another.',
   closed: 'Hosted labs are coming soon.',
   rate_limited: 'You started several machines in a row. Try again in a few minutes.',
@@ -98,6 +104,7 @@ export async function startLab(itemId: string): Promise<LabResult> {
   const code = await errorCode(res);
   if (res.status === 403 && code === 'account_suspended') return { ok: false, reason: 'suspended' };
   if (res.status === 403 && code === 'hosted_closed') return { ok: false, reason: 'closed' };
+  if (res.status === 403 && code === 'hours_used') return { ok: false, reason: 'hours_used' };
   if (res.status === 409) return { ok: false, reason: 'lab_open' };
   if (res.status === 404) return { ok: false, reason: 'not_found' };
   if (res.status === 429) return { ok: false, reason: 'rate_limited' };
@@ -151,8 +158,10 @@ export function failedOutcome(reason: string | null): Outcome & { reportable: bo
 }
 
 /** The words of an ended lab. `expired` is the 90 minute limit; any other reason is a stop. */
-export function endedOutcome(reason: string | null): Outcome {
+export function endedOutcome(reason: string | null, quota?: Quota): Outcome {
   const safe = 'Your work in the repo is safe.';
+  if (reason === 'idle') return { title: 'Your machine has stopped.', detail: `It stopped after 15 minutes without typing. ${safe}` };
+  if (reason === 'quota') return { title: 'Your machine has stopped.', detail: `${hoursUsedText(quota)} ${safe}` };
   if (reason === 'expired') return { title: 'Your machine has stopped.', detail: `It reached its 90 minute limit. ${safe}` };
   return { title: 'Your machine has stopped.', detail: safe };
 }
@@ -170,6 +179,7 @@ export function announcement(lab: HostedLab | null): string {
       return active ? `Step ${Math.min(done + 1, total)} of ${total}: ${STEP_LABELS[active.id]}.` : 'Preparing your machine.';
     }
     case 'ready':
+    case 'running':
       return 'Your machine is ready.';
     case 'stopping':
       return 'Stopping your machine.';
@@ -178,4 +188,49 @@ export function announcement(lab: HostedLab | null): string {
     case 'failed':
       return failedOutcome(lab.end_reason).title;
   }
+}
+
+/** The text of a refused start, or of an ended `quota` lab (3.12). Month and reset date come from the quota, in UTC. */
+export function hoursUsedText(quota?: Quota): string {
+  const when = (o: Intl.DateTimeFormatOptions, iso: string) => new Date(iso).toLocaleDateString('en-GB', { ...o, timeZone: 'UTC' });
+  const month = quota ? when({ month: 'long' }, `${quota.month}-01T00:00:00Z`) : 'this month';
+  const reset = quota ? ` They reset on ${when({ day: 'numeric', month: 'long' }, quota.resets_at)}.` : '';
+  return `You have used your hosted hours for ${month}.${reset} Local labs on your own computer have no limit.`;
+}
+
+/** "6 h 40 min", "45 min", "10 h". */
+export function hoursLeftText(seconds: number): string {
+  const mins = Math.max(0, Math.floor(seconds / 60));
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return [h > 0 && `${h} h`, (m > 0 || h === 0) && `${m} min`].filter(Boolean).join(' ');
+}
+
+/** The hours line under the terminal; `out` is the same text as an ended `quota` lab. */
+export function hoursLine(quota: Quota): string {
+  if (quota.state === 'out') return hoursUsedText(quota);
+  const left = `Hosted hours left this month: ${hoursLeftText(quota.left_s)}.`;
+  return quota.state === 'low' ? `${left} They are running low.` : left;
+}
+
+export const IDLE_WARN_MS = 3 * 60_000;
+export const QUOTA_WARN_MS = 10 * 60_000;
+
+/** The warnings of a ready or running lab at `now` (3.12, Web table); both can show at once. */
+export function labWarnings(lab: HostedLab, now: number): string[] {
+  if (lab.state !== 'ready' && lab.state !== 'running') return [];
+  const within = (iso: string | null | undefined, ms: number) => {
+    const at = iso ? Date.parse(iso) : NaN;
+    return !Number.isNaN(at) && at - now <= ms;
+  };
+  const out: string[] = [];
+  if (within(lab.idle_stop_at, IDLE_WARN_MS)) out.push(`Nothing typed for a while. This machine stops at ${clockTime(lab.idle_stop_at ?? null)} unless you type.`);
+  if (within(lab.quota_ends_at, QUOTA_WARN_MS)) out.push(`Your hosted hours run out at ${clockTime(lab.quota_ends_at ?? null)}. The machine stops then.`);
+  return out;
+}
+
+/** "Stops at" on every surface: the earlier of the 90 minute limit and the hours running out. */
+export function stopsAt(lab: HostedLab): string | null {
+  const times = [lab.expires_at, lab.quota_ends_at].filter((t): t is string => !!t && !Number.isNaN(Date.parse(t)));
+  return times.sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
 }

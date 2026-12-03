@@ -51,6 +51,8 @@ type Tracker interface {
 	TryOpen(id string, limit int) bool
 	Close(id string)
 	Input(id string, n int)
+	// Attach registers the connection's cancel, called when the machine is destroyed; detach removes it.
+	Attach(id string, cancel func()) (detach func())
 }
 
 // Config wires a Server. Zero timeouts and limits take the contract's values.
@@ -201,6 +203,7 @@ func (s *Server) session(ctx context.Context, sc *ssh.ServerConn, chans <-chan s
 		return "machine_full"
 	}
 	defer s.cfg.Tracker.Close(id)
+	defer s.cfg.Tracker.Attach(id, stop)()
 	dctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	onward, err := s.cfg.Control.Dial(dctx, addr, id)
 	cancel()

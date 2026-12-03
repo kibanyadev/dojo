@@ -1,9 +1,10 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
 import { AppFrame } from '../components/AppFrame';
 import { HostedStart } from '../components/HostedStart';
 import { ReportDialog } from '../components/ReportDialog';
+import { fetchLab, LAB_KEY } from '../lib/lab';
 import { Inline, Markdown } from '../lib/markdown';
 import { useMobile } from '../lib/phone';
 import { ME_KEY, useMe, type Me } from '../lib/me';
@@ -125,7 +126,24 @@ function Stat({ value, label }: { value: string; label: string }) {
 }
 
 /** The state card: what the lab is doing and the one next step. */
-function LabCard({ ticket, view, progress }: { ticket: Ticket; view: View; progress: TicketProgress | null }) {
+function LabCard(props: { ticket: Ticket; view: View; progress: TicketProgress | null }) {
+  const me = useMe().data;
+  const lab = useQuery({ queryKey: LAB_KEY, queryFn: fetchLab, retry: false, enabled: me?.hosted_open === true }).data;
+  // 3.12: whoever holds a ready or running hosted lab reaches its terminal from any ticket, started from the web or the CLI.
+  const terminal = lab?.state === 'ready' || lab?.state === 'running';
+  return (
+    <>
+      {terminal && (
+        <Link to="/lab" className={`${ghostBtn} self-start no-underline`}>
+          Open the terminal
+        </Link>
+      )}
+      <LabCardBody {...props} />
+    </>
+  );
+}
+
+function LabCardBody({ ticket, view, progress }: { ticket: Ticket; view: View; progress: TicketProgress | null }) {
   const me = useMe().data;
   // 3.11: the button is for a learner who chose hosted labs; a lab that did not start is the rescue path, so it shows there on `hosted_open` alone.
   const hosted = me?.hosted_open === true && (me.hosted_default === true || view === 'failed');
@@ -134,7 +152,7 @@ function LabCard({ ticket, view, progress }: { ticket: Ticket; view: View; progr
   const startRow = hosted ? (
     <div className="flex flex-wrap items-start gap-2.5">
       <CopyCommand command={start} />
-      <HostedStart itemId={ticket.id} />
+      <HostedStart itemId={ticket.id} terminalLink={false} />
     </div>
   ) : (
     <CopyCommand command={start} />

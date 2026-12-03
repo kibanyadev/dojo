@@ -614,3 +614,32 @@ func TestStartReplyPrecedesChannelCloseUnderBurst(t *testing.T) {
 		_ = s.Close()
 	}
 }
+
+func TestDestroyClosesLearnerConnections(t *testing.T) {
+	h := newHarness(t, nil)
+	a, b := h.connect(t), h.connect(t)
+	for _, c := range []*ssh.Client{a, b} {
+		s, err := c.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RequestPty("xterm", 24, 80, ssh.TerminalModes{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Shell(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, func() bool { s := h.tracker.Snapshot(); return len(s) == 1 && s[0].Sessions == 2 })
+	h.tracker.End(testID)
+	for _, c := range []*ssh.Client{a, b} {
+		done := make(chan struct{})
+		go func() { _ = c.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("a destroyed machine left a learner connection open")
+		}
+	}
+	waitFor(t, func() bool { return len(h.tracker.Snapshot()) == 0 })
+}

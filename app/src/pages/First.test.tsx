@@ -43,6 +43,7 @@ let urls: string[];
 let written: string[];
 let onboarding: Onboarding;
 let today: Today;
+let hostedLab: { id: string; state: string; item_id: string } | null = null;
 let progress: TicketProgress | null;
 
 const ob = (next: NextStep, ticket: Partial<FirstTicket> | null = {}, extra: Partial<Onboarding> = {}): Onboarding => ({
@@ -76,13 +77,15 @@ function setup(state: Onboarding, p: TicketProgress | null = null) {
   onboarding = state;
   today = noTicketToday;
   progress = p;
+  hostedLab = null;
   vi.stubGlobal('EventSource', FakeES);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async (t: string) => void written.push(t)) } });
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
       urls.push(url);
-      if (url === '/v1/me') return Response.json(learner);
+      if (url === '/v1/me') return Response.json(hostedLab ? { ...learner, hosted_open: true } : learner);
+      if (url === '/v1/labs/current') return Response.json({ lab: hostedLab });
       if (url === '/v1/onboarding') return Response.json(onboarding);
       if (url === '/v1/today') return Response.json(today);
       if (url === `/v1/tickets/${FIRST.id}`) return Response.json({ ...FIRST, role: 'foundations', est_minutes: 20, tags: [], brief: `Brief for ${FIRST.id}.`, hint_count: 0, hints: [], progress });
@@ -321,6 +324,15 @@ describe('O5 First ticket', () => {
     expect(container.querySelector('button[aria-label^="Copy command: dojo start"]')).toBeNull();
     expect([...container.querySelectorAll('a')].find((a) => a.textContent === 'Open settings')?.getAttribute('href')).toBe('/settings');
     expect(button('Open Today')?.disabled).toBe(true);
+  });
+
+  it.each(['ready', 'running'])('links to the terminal, once, while the hosted lab is %s', async (state) => {
+    setup(ob('o5', {}, { hosted_default: true }));
+    hostedLab = { id: 'l1', state, item_id: FIRST.id };
+    await mount('/start/first');
+    await until(() => [...container.querySelectorAll('a')].some((a) => a.textContent === 'Open the terminal'));
+    expect([...container.querySelectorAll('a[href="/lab"]')]).toHaveLength(1);
+    expect(text()).toContain('Your hosted machine is ready.');
   });
 
   it('still shows a pass to a hosted-default learner', async () => {
