@@ -211,6 +211,8 @@ services:
       # The reconciler pass (design 3.11). Hourly locally so it never races a test that makes its own orphans; the
       # integration tests run a pass themselves. Production uses the default, 60.
       DOJO_RUNNER_RECONCILE_SECONDS: ${DOJO_RUNNER_RECONCILE_SECONDS:-3600}
+      # The address the lab object announces for `dojo ssh` (design 3.12, R43): the published gateway port below.
+      DOJO_GATEWAY_ADDR: ${DOJO_GATEWAY_ADDR:-localhost:${DOJO_GATEWAY_PORT:-2222}}
       TERMS_VERSION: ${TERMS_VERSION:?copy .env.example to .env}
       AUTH_STATE_KEY: ${AUTH_STATE_KEY:-local-dev-state-key-not-a-secret-0123456789}
       DATABASE_URL: postgres://dojo_api:${DOJO_API_DB_PASSWORD:?copy .env.example to .env}@db:5432/dojo?sslmode=disable&application_name=dojo-api
@@ -351,7 +353,14 @@ services:
     volumes:
       - runner-secrets:/run/dojo-runner:ro
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
-    networks: [runner]
+    networks: [runner, gateway]
+    # The SSH gateway (R25) listens on 2222 at the runner's address on the gateway network. Loopback only here; the
+    # host port is DOJO_GATEWAY_PORT (unset = 2222; the integration run picks a free one per lane, R43).
+    ports:
+      - "127.0.0.1:${DOJO_GATEWAY_PORT:-2222}:2222"
+    # The runner joins every machine network and must never route between them or out (R25).
+    sysctls:
+      net.ipv4.ip_forward: "0"
     depends_on:
       runner-certs:
         condition: service_completed_successfully
@@ -390,6 +399,12 @@ networks:
     internal: true
     labels:
       dojo.network: runner-api
+
+  # The SSH gateway's network (R25): the runner only, found by the label; not internal, so the port can be
+  # published. Machines are never on it.
+  gateway:
+    labels:
+      dojo.network: gateway
 
 volumes:
   db-data:

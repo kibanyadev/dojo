@@ -44,6 +44,8 @@ type Reaper struct {
 	ReapEvery, LimitEvery time.Duration
 	// ListTimeout, DestroyTimeout and LimitTimeout default to 15 s, 60 s and 10 s.
 	ListTimeout, DestroyTimeout, LimitTimeout time.Duration
+	// OnDestroy, when set, is called with the id of each lab destroyed, so its open streams end (3.12).
+	OnDestroy func(id string)
 }
 
 func (r *Reaper) defaults() {
@@ -96,6 +98,9 @@ func (r *Reaper) Sweep(ctx context.Context) {
 		if err != nil {
 			r.Log.Error("reaper: destroy failed", "machine", m.MachineID, "error", err)
 			continue
+		}
+		if r.OnDestroy != nil {
+			r.OnDestroy(m.MachineID.String())
 		}
 		r.Log.Warn("reaper: destroyed a lab older than the hard cap", "machine", m.MachineID, "created_at", m.CreatedAt, "max_age", MaxAge)
 	}

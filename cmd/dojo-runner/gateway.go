@@ -40,7 +40,7 @@ func (l labs) Addr(ctx context.Context, id string) (string, error) {
 }
 
 // startGateway serves the SSH gateway on the runner's address on the gateway network (R25) until ctx ends;
-// the returned channel closes when it has stopped, and fail gets an error if it stops before ctx ends. Until the compose stack has that network (M5b PR 8) the
+// the returned channel closes when it has stopped, and fail gets an error if it stops before ctx ends. Without that network the
 // runner starts without a gateway and logs a warning; any other listen error stops the runner.
 func startGateway(ctx context.Context, cfg config, dc *docker.Client, be lister, tr gateway.Tracker, fail chan<- error) (<-chan struct{}, error) {
 	done := make(chan struct{})

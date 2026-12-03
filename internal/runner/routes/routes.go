@@ -360,7 +360,7 @@ func (h *handler) destroy(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, "destroy", id.String(), err)
 		return
 	}
-	h.Activity.Forget(id.String())
+	h.Activity.End(id.String()) // every open terminal and SSH connection of the machine ends now (3.12)
 	noContent(w)
 }
 
