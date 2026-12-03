@@ -37,7 +37,7 @@ const STATUS: Record<FirstView, string> = {
 
 /** The O5 status line for a hosted-default learner: a running hosted lab is never "not started". */
 function hostedStatus(state: string | undefined): string {
-  if (state === 'ready') return 'Your hosted machine is ready.';
+  if (state === 'ready' || state === 'running') return 'Your hosted machine is ready.';
   if (state === 'queued' || state === 'preparing') return 'Your hosted lab is getting ready.';
   if (state === 'stopping') return 'Your hosted lab is stopping.';
   return 'Your hosted lab is not started yet.';

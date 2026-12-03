@@ -91,6 +91,7 @@ const text = () => container.textContent ?? '';
 const button = (name: string) => [...container.querySelectorAll('button')].find((b) => b.textContent?.startsWith(name));
 const link = (name: string) => [...container.querySelectorAll('a')].find((a) => a.textContent === name);
 const click = (el: Element | undefined) => act(async () => (el as HTMLElement).click());
+const reads = () => calls.filter((c) => c.url === '/v1/labs/current' && c.method === 'GET').length;
 const posts = () => calls.filter((c) => c.url === '/v1/labs' && c.method === 'POST');
 const START = 'Start on a hosted machine';
 
@@ -232,12 +233,54 @@ describe('L3 Start on a hosted machine', () => {
     expect(posts()).toHaveLength(0);
   });
 
-  it.each(['queued', 'preparing', 'ready', 'stopping'] as const)('links to the hosted lab instead of the button while one is %s', async (state) => {
+  it.each(['queued', 'preparing', 'stopping'] as const)('links to the hosted lab instead of the button while one is %s', async (state) => {
     current = lab(state);
     await mount(`/t/${ID}`);
     await until(() => link('Your hosted lab') !== undefined);
     expect(link('Your hosted lab')?.getAttribute('href')).toBe('/lab');
     expect(button(START)).toBeUndefined();
+  });
+
+  it.each(['ready', 'running'] as const)('says Open the terminal while the lab for this ticket is %s, whatever hosted_default is', async (state) => {
+    current = { ...lab(state), item_id: ID };
+    hostedDefault = false;
+    await mount(`/t/${ID}`);
+    await until(() => link('Open the terminal') !== undefined);
+    expect(container.querySelectorAll('a[href="/lab"]')).toHaveLength(1);
+    expect(link('Open the terminal')?.getAttribute('href')).toBe('/lab');
+    expect(button(START)).toBeUndefined();
+  });
+
+  it('draws exactly one terminal link when hosted_default is true too', async () => {
+    current = { ...lab('running'), item_id: ID };
+    await mount(`/t/${ID}`);
+    await until(() => link('Open the terminal') !== undefined);
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(container.querySelectorAll('a[href="/lab"]')).toHaveLength(1);
+  });
+
+  it('also says Open the terminal on another ticket while a lab is ready', async () => {
+    current = lab('ready');
+    await mount(`/t/${ID}`);
+    await until(() => link('Open the terminal') !== undefined);
+    expect(link('Open the terminal')?.getAttribute('href')).toBe('/lab');
+  });
+
+  it('shows no terminal link while the lab is not ready or running', async () => {
+    current = lab('preparing');
+    await mount(`/t/${ID}`);
+    await until(() => reads() > 0);
+    await until(() => link('Your hosted lab') !== undefined);
+    expect(link('Open the terminal')).toBeUndefined();
+  });
+
+  it('shows no terminal link and reads no lab while hosted_open is false', async () => {
+    current = { ...lab('ready'), item_id: ID };
+    hostedOpen = false;
+    await mount(`/t/${ID}`);
+    await until(() => container.textContent?.includes('dojo start') === true);
+    expect(link('Open the terminal')).toBeUndefined();
+    expect(reads()).toBe(0);
   });
 
   it('offers the button again when the current lab has ended', async () => {

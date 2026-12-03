@@ -2,6 +2,17 @@ import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './api';
 import { errorCode } from './settings';
 
+/** The month's hosted hours (technical-design 3.12); `out` is under a minute left. */
+export interface Quota {
+  plan: string;
+  month: string;
+  used_s: number;
+  allowance_s: number;
+  left_s: number;
+  state: 'ok' | 'low' | 'out';
+  resets_at: string;
+}
+
 export interface Me {
   id: string;
   username: string;
@@ -14,6 +25,8 @@ export interface Me {
   hosted_open?: boolean;
   /** The learner chose hosted labs (O3 or Settings); absent on an older API, read as false. */
   hosted_default?: boolean;
+  /** Hosted hours this month, read fresh on every call; absent on an older API. */
+  quota?: Quota;
 }
 
 export const ME_KEY = ['me'] as const;

@@ -10,6 +10,16 @@ import { resetReadBlock } from '../lib/read';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const term = vi.hoisted(() => ({ mounts: 0, props: null as { label: string; onLeave: () => void; onStatus?: (s: { kind: string; reason?: string }) => void } | null }));
+vi.mock('../components/LazyTerminal', () => ({
+  LazyTerminal: (p: NonNullable<typeof term.props>) => {
+    term.mounts++;
+    term.props = p;
+    return <div data-testid="terminal">{p.label}</div>;
+  },
+}));
+let phone = false;
+
 class FakeES {
   static all: FakeES[] = [];
   readyState = 1;
@@ -106,6 +116,10 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   FakeES.all = [];
+  term.mounts = 0;
+  term.props = null;
+  phone = false;
+  vi.stubGlobal('matchMedia', (q: string) => ({ matches: phone, media: q, addEventListener: () => {}, removeEventListener: () => {} }));
   vi.stubGlobal('EventSource', FakeES);
   current = null;
   meBody = me;
@@ -237,6 +251,110 @@ describe('H1 ready', () => {
   });
 });
 
+const up = (over: Partial<HostedLab> = {}) => lab({ state: 'ready', expires_at: '2027-01-20T14:32:00Z', ...over }, ['done', 'done', 'done', 'done']);
+const quota = { plan: 'free', month: '2027-01', used_s: 12000, allowance_s: 36000, left_s: 24000, state: 'ok', resets_at: '2027-02-01T00:00:00Z' };
+const terminal = () => container.querySelector('[data-testid=terminal]');
+
+describe('H1 ready and running with the terminal', () => {
+  it.each(['ready', 'running'] as const)('mounts the labeled terminal next to the ticket while %s, with Stop and the hours line', async (state) => {
+    current = up({ state });
+    meBody = { ...me, quota };
+    await mount();
+    expect(terminal()?.textContent).toBe('Hosted machine, no internet');
+    expect(text()).toContain('Fix the permissions');
+    expect(text()).toMatch(/Stops at \d{2}:\d{2}/);
+    expect(button('Stop')).toBeDefined();
+    await until(() => text().includes('Hosted hours left this month: 6 h 40 min.'));
+  });
+
+  it('shows the low and out hours lines', async () => {
+    current = up();
+    meBody = { ...me, quota: { ...quota, state: 'low', left_s: 5400 } };
+    await mount();
+    await until(() => text().includes('Hosted hours left this month: 1 h 30 min. They are running low.'));
+  });
+
+  it('opens no terminal under 768 px and says to use a computer', async () => {
+    phone = true;
+    current = up();
+    await mount();
+    expect(terminal()).toBeNull();
+    expect(term.mounts).toBe(0);
+    expect(text()).toContain('Your machine is ready.');
+    expect(text()).toContain('The terminal needs a computer: open this page on one.');
+    expect(button('Stop')).toBeDefined();
+  });
+
+  it('opens no terminal while the lab is not ready', async () => {
+    current = lab();
+    await mount();
+    expect(term.mounts).toBe(0);
+  });
+
+  it('moves focus to Stop when the terminal says to leave', async () => {
+    current = up();
+    await mount();
+    await act(async () => term.props?.onLeave());
+    expect(document.activeElement).toBe(button('Stop'));
+  });
+
+  it('keeps focus where it is when a ready lab becomes running', async () => {
+    current = up();
+    await mount();
+    const box = document.createElement('input');
+    container.append(box);
+    box.focus();
+    current = up({ state: 'running', quota_ends_at: '2027-01-20T15:40:00Z' });
+    await act(async () => FakeES.all.at(-1)!.emit('machine', '{"id":"l1","state":"running"}'));
+    await until(() => reads() >= 2, 400);
+    expect(document.activeElement).toBe(box);
+  });
+
+  it('warns about idle and about the hours in a polite live region', async () => {
+    const soon = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
+    current = up({ state: 'running', idle_stop_at: soon(2), quota_ends_at: soon(8) });
+    await mount();
+    const region = container.querySelector('[role=status][aria-live=polite].flex');
+    expect(region?.textContent).toMatch(/Nothing typed for a while\. This machine stops at \d{2}:\d{2} unless you type\./);
+    expect(region?.textContent).toMatch(/Your hosted hours run out at \d{2}:\d{2}\. The machine stops then\./);
+  });
+
+  it('shows no warning far from the stop', async () => {
+    current = up({ state: 'running', idle_stop_at: new Date(Date.now() + 14 * 60_000).toISOString() });
+    await mount();
+    expect(text()).not.toContain('Nothing typed');
+  });
+
+  it('reads the lab again when the terminal reports the machine ended', async () => {
+    current = up();
+    await mount();
+    const before = reads();
+    current = ended('idle');
+    await act(async () => term.props?.onStatus?.({ kind: 'ended', reason: 'idle' }));
+    await until(() => reads() > before);
+    await until(() => text().includes('It stopped after 15 minutes without typing.'));
+  });
+});
+
+describe('H1 ended by idle or quota', () => {
+  it('idle keeps the stopped text and offers Start again', async () => {
+    current = ended('idle');
+    await mount();
+    expect(text()).toContain('Your machine has stopped.');
+    expect(text()).toContain('It stopped after 15 minutes without typing. Your work in the repo is safe.');
+    expect(button('Start again')).toBeDefined();
+  });
+
+  it('quota names the month and the reset date and offers no Start again', async () => {
+    current = ended('quota');
+    meBody = { ...me, quota: { ...quota, state: 'out', left_s: 0 } };
+    await mount();
+    expect(text()).toContain('You have used your hosted hours for January. They reset on 1 February. Local labs on your own computer have no limit.');
+    expect(button('Start again')).toBeUndefined();
+    expect(live()).toBe('Your machine has stopped.');
+  });
+});
+
 describe('H1 ended', () => {
   it('says the work is safe and starts the same ticket again', async () => {
     current = ended('stopped');
@@ -281,6 +399,15 @@ describe('H1 ended', () => {
     await click(button('Start again'));
     await until(() => text().includes('several machines in a row'));
     expect(button('Start again')?.disabled).toBe(false);
+  });
+
+  it('words a start refused with hours_used with the month and reset date', async () => {
+    current = ended('stopped');
+    meBody = { ...me, quota: { ...quota, state: 'out', left_s: 0 } };
+    await mount();
+    next = { status: 403, body: { error: 'hours_used', resets_at: '2027-02-01T00:00:00Z' } };
+    await click(button('Start again'));
+    await until(() => text().includes('You have used your hosted hours for January. They reset on 1 February.'));
   });
 });
 
