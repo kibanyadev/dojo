@@ -500,7 +500,7 @@ var grantCases = []struct {
 	{"dojo_admin", "SELECT count(*) FROM notification_prefs", false},
 	{"dojo_admin", "INSERT INTO notification_prefs (org_id) SELECT id FROM orgs WHERE false", false},
 	{"dojo_admin", "UPDATE notification_prefs SET push = true WHERE false", false},
-	// system_flags, written_work and ai_reviews (migration 00027): flags are read-only for both services until A3;
+	// system_flags, written_work and ai_reviews (migration 00027): flags are read-only for dojo_api; dojo_admin updates value and updated_at only (00036, A3);
 	// the review worker writes written_work and ai_reviews as dojo_api; dojo_admin has no grant on those two;
 	// prune_ai_reviews() is owner-only.
 	{"dojo_api", "SELECT key, value, updated_at FROM system_flags", true},
@@ -509,7 +509,10 @@ var grantCases = []struct {
 	{"dojo_api", "UPDATE system_flags SET value = 'false' WHERE false", false},
 	{"dojo_api", "DELETE FROM system_flags WHERE false", false},
 	{"dojo_admin", "INSERT INTO system_flags (key, value) VALUES ('x', 'true')", false},
-	{"dojo_admin", "UPDATE system_flags SET value = 'false' WHERE false", false},
+	{"dojo_admin", "UPDATE system_flags SET value = 'false', updated_at = now() WHERE false", true},
+	{"dojo_admin", "UPDATE system_flags SET key = 'x' WHERE false", false},
+	{"dojo_admin", "DELETE FROM system_flags WHERE false", false},
+	{"dojo_admin", "TRUNCATE system_flags", false},
 	{"dojo_api", "SELECT learner_id, item_id, draft, draft_saved_at, body, first_submitted_at, submitted_at, submit_count, review_state, review, review_tries, review_next_at, reviewed_at FROM written_work", true},
 	{"dojo_api", "INSERT INTO written_work (org_id, learner_id, item_id, draft, draft_saved_at, body, first_submitted_at, submitted_at, submit_count, review_state, review_next_at) SELECT org_id, id, 'a/b', '', now(), 'x', now(), now(), 1, 'pending', now() FROM learners WHERE false", true},
 	{"dojo_api", "INSERT INTO written_work (org_id, learner_id, item_id, review) SELECT org_id, id, 'a/b', '{}' FROM learners WHERE false", false},
@@ -572,6 +575,32 @@ var grantCases = []struct {
 	{"dojo_admin", "UPDATE machines SET quota_ends_at = now() WHERE false", false},
 	{"dojo_api", "SELECT prune_machines()", false},
 	{"dojo_admin", "SELECT prune_machines()", false},
+	// hosted_sessions (migration 00035): the API reads, opens and closes sessions and never deletes; dojo_admin
+	// reads; queue_hours_mail() is the API's, prune_hosted_sessions() is owner-only.
+	{"dojo_api", "SELECT id, org_id, learner_id, machine_id, created_at, updated_at, started_at, ended_at, seconds, counted_as, pack_id FROM hosted_sessions", true},
+	{"dojo_api", "INSERT INTO hosted_sessions (org_id, learner_id, machine_id, started_at, counted_as) SELECT org_id, id, NULL, now(), 'allowance' FROM learners WHERE false", true},
+	{"dojo_api", "INSERT INTO hosted_sessions (org_id, learner_id, started_at, ended_at) SELECT org_id, id, now(), now() FROM learners WHERE false", false},
+	{"dojo_api", "INSERT INTO hosted_sessions (org_id, learner_id, started_at, seconds) SELECT org_id, id, now(), 1 FROM learners WHERE false", false},
+	{"dojo_api", "INSERT INTO hosted_sessions (org_id, learner_id, started_at, pack_id) SELECT org_id, id, now(), NULL FROM learners WHERE false", false},
+	{"dojo_api", "INSERT INTO hosted_sessions (org_id, learner_id, started_at, updated_at) SELECT org_id, id, now(), now() FROM learners WHERE false", false},
+	{"dojo_api", "UPDATE hosted_sessions SET updated_at = now(), ended_at = now(), seconds = 1 WHERE false", true},
+	{"dojo_api", "UPDATE hosted_sessions SET started_at = now() WHERE false", false},
+	{"dojo_api", "UPDATE hosted_sessions SET learner_id = learner_id WHERE false", false},
+	{"dojo_api", "UPDATE hosted_sessions SET counted_as = 'pack' WHERE false", false},
+	{"dojo_api", "UPDATE hosted_sessions SET machine_id = NULL WHERE false", false},
+	{"dojo_api", "DELETE FROM hosted_sessions WHERE false", false},
+	{"dojo_api", "TRUNCATE hosted_sessions", false},
+	{"dojo_admin", "SELECT id, learner_id, machine_id, started_at, ended_at, seconds, counted_as FROM hosted_sessions", true},
+	{"dojo_admin", "INSERT INTO hosted_sessions (org_id, learner_id, started_at) SELECT org_id, id, now() FROM learners WHERE false", false},
+	{"dojo_admin", "UPDATE hosted_sessions SET seconds = 1 WHERE false", false},
+	{"dojo_admin", "DELETE FROM hosted_sessions WHERE false", false},
+	{"dojo_admin", "TRUNCATE hosted_sessions", false},
+	{"dojo_api", "SELECT queue_hours_mail(gen_random_uuid(), now())", true},
+	{"dojo_admin", "SELECT queue_hours_mail(gen_random_uuid(), now())", false},
+	{"dojo_api", "SELECT prune_hosted_sessions()", false},
+	{"dojo_admin", "SELECT prune_hosted_sessions()", false},
+	{"dojo_api", "UPDATE system_flags SET value = 'true'::jsonb WHERE false", false},
+	{"dojo_api", "SELECT value FROM system_flags WHERE key IN ('free_hosted_h', 'supporter_soft_cap_h', 'supporter_hard_cap_h')", true},
 }
 
 // Connects by the container address: the image trusts loopback, other addresses use scram.
