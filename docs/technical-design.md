@@ -3206,7 +3206,7 @@ after M0b.
 | Web | `app/src/components/Terminal.tsx` (lazy chunk), `app/src/pages/Lab.tsx` | The terminal and the new H1 states. |
 
 **The gateway.** Public key authentication only (no password, keyboard-interactive or `none`),
-`golang.org/x/crypto/ssh` default algorithms, handshake within 10 s, `MaxAuthTries` 3.
+`golang.org/x/crypto/ssh` default algorithms, handshake within 10 s, `MaxAuthTries` 3. The gateway also refuses every key past the third offered on one connection (`maxKeyOffers`), because x/crypto v0.59 stops counting failed key queries against `MaxAuthTries` until a separate budget of the same size is spent (the library still caps a connection at 128 auth requests).
 
 - **User and lookup.** The user must be a canonical lower-case UUID, or the connection is refused
   before any lookup. `Backend.List` (this scope, kind `lab`) gives the instance and its private IP; the

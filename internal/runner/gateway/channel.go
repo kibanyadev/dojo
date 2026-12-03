@@ -102,10 +102,20 @@ func proxyChannel(nch ssh.NewChannel, onward *ssh.Client, tr Tracker, id string)
 		_, _ = io.Copy(oc, countReader{lc, tr, id})
 		_ = oc.CloseWrite()
 	}()
-	go func() { out.Wait(); _ = lc.Close() }() // the machine side ended: close the learner's channel, which ends lreqs
+	// handling guards each learner request from forwarding to its reply. The machine may answer a start request, write,
+	// send exit-status and close in one burst; closing the learner's channel before the reply is sent makes the
+	// client's Start fail with EOF and drop the exit status.
+	var handling sync.Mutex
+	go func() { // the machine side ended: close the learner's channel (after any pending reply), which ends lreqs
+		out.Wait()
+		handling.Lock()
+		_ = lc.Close()
+		handling.Unlock()
+	}()
 
 	started := false
 	for r := range lreqs {
+		handling.Lock()
 		payload, ok := filter(r, &started)
 		if ok {
 			var sent bool
@@ -121,6 +131,7 @@ func proxyChannel(nch ssh.NewChannel, onward *ssh.Client, tr Tracker, id string)
 		if r.WantReply {
 			_ = r.Reply(ok, nil)
 		}
+		handling.Unlock()
 	}
 	_ = oc.Close() // the learner's channel ended: unblock the machine side
 	out.Wait()

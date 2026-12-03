@@ -276,21 +276,33 @@ func TestOnlyPublicKeyAuth(t *testing.T) {
 	}
 }
 
-func TestMaxAuthTries(t *testing.T) {
+func TestMaxKeyOffers(t *testing.T) {
 	h := newHarness(t, nil)
-	var signers []ssh.Signer
-	for i := 0; i < 5; i++ {
-		signers = append(signers, newSigner(t))
+	offer := func(wrong int) error {
+		var signers []ssh.Signer
+		for i := 0; i < wrong; i++ {
+			signers = append(signers, newSigner(t))
+		}
+		c, err := h.dial(testID, append(signers, h.learner)...)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err
 	}
-	signers = append(signers, h.learner) // the right key is the sixth offer
-	if _, err := h.dial(testID, signers...); err == nil {
-		t.Fatal("the sixth offer must be past MaxAuthTries")
+	if err := offer(maxKeyOffers - 1); err != nil {
+		t.Fatalf("the last allowed offer was refused: %v", err)
+	}
+	if err := offer(maxKeyOffers); err == nil {
+		t.Fatal("the offer past maxKeyOffers must be refused, even with the right key")
+	}
+	if err := offer(10); err == nil {
+		t.Fatal("many wrong keys then the right one must be refused")
 	}
 }
 
 func TestPerMachineLimit(t *testing.T) {
 	h := newHarness(t, nil)
-	for i := 0; i < perMachine; i++ {
+	for i := 0; i < defaultPerMachine; i++ {
 		h.connect(t)
 	}
 	c, err := h.dial(testID, h.learner)
@@ -305,7 +317,7 @@ func TestPerMachineLimit(t *testing.T) {
 			t.Fatal("a fifth connection on one machine was served")
 		}
 	}
-	if got := h.tracker.Snapshot()[0].Sessions; got != perMachine {
+	if got := h.tracker.Snapshot()[0].Sessions; got != defaultPerMachine {
 		t.Fatalf("sessions = %d", got)
 	}
 }
@@ -557,6 +569,47 @@ func TestRejectedStartClosesTheChannel(t *testing.T) {
 		case <-done:
 		case <-time.After(3 * time.Second):
 			t.Fatalf("%s: the channel stayed open after the machine refused", typ)
+		}
+		_ = s.Close()
+	}
+}
+
+var defaultPerMachine = Limits{}.withDefaults().PerMachine
+
+// The machine may answer a start request, write output, send exit-status and close in one burst.
+// The learner must still get the reply first, then data, exit-status and the close, every time.
+func TestStartReplyPrecedesChannelCloseUnderBurst(t *testing.T) {
+	h := newHarness(t, nil)
+	c := h.connect(t)
+	for i := range 300 {
+		s, err := c.NewSession()
+		if err != nil {
+			t.Fatalf("run %d: %v", i, err)
+		}
+		var stdout, stderr strings.Builder
+		s.Stdout, s.Stderr = &stdout, &stderr
+		err = s.Run("check.sh")
+		var ee *ssh.ExitError
+		if !errors.As(err, &ee) || ee.ExitStatus() != 3 {
+			t.Fatalf("exec run %d: want exit status 3, got %v", i, err)
+		}
+		if stdout.String() != "out:check.sh" || stderr.String() != "err" {
+			t.Fatalf("exec run %d: stdout=%q stderr=%q", i, stdout.String(), stderr.String())
+		}
+		_ = s.Close()
+
+		s, err = c.NewSession()
+		if err != nil {
+			t.Fatalf("run %d: %v", i, err)
+		}
+		in, _ := s.StdinPipe()
+		out, _ := s.StdoutPipe()
+		if err := s.Shell(); err != nil {
+			t.Fatalf("shell run %d: %v", i, err)
+		}
+		_ = in.Close()
+		if got, _ := io.ReadAll(out); len(got) != 0 {
+			t.Fatalf("shell run %d: got %q", i, got)
 		}
 		_ = s.Close()
 	}
