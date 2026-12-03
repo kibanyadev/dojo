@@ -32,6 +32,9 @@ type HostedSSH struct {
 	Dir      string // the ssh directory holding dojo_config and dojo_known_hosts
 }
 
+// hostedSSHBin overrides the ssh command of every hosted backend; tests point it at a fake.
+var hostedSSHBin string
+
 var errNoHostedOp = errors.New("a hosted lab has no such operation: use dojo start and dojo stop")
 
 func (h *HostedSSH) bin() string {
@@ -128,7 +131,7 @@ func (a *App) hostedEntry(ctx context.Context, st *state.State, lab *hostedLabVi
 			return nil, err
 		}
 	}
-	h := &HostedSSH{Gateway: *lab.SSH, Identity: priv, Dir: dir}
+	h := &HostedSSH{Bin: hostedSSHBin, Gateway: *lab.SSH, Identity: priv, Dir: dir}
 	if err := h.Gateway.Validate(); err != nil {
 		return nil, err
 	}
@@ -236,7 +239,12 @@ func (a *App) sshHosted(ctx context.Context) (handled bool, err error) {
 		return true, err
 	}
 	fmt.Fprintln(a.Out, "You're on your hosted machine (no internet). Type exit to leave.")
-	return true, h.Shell(ctx)
+	err = h.Shell(ctx)
+	if err != nil && ctx.Err() == nil {
+		var exit *exec.ExitError
+		a.hostedExitReason(ctx, errors.As(err, &exit) && exit.ExitCode() == 255 || !errors.As(err, &exit))
+	}
+	return true, err
 }
 
 // HostedBackend is the backend of the learner's running hosted lab, with the ssh entry refreshed.

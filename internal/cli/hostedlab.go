@@ -39,6 +39,7 @@ type hostedLabView struct {
 		State string `json:"state"`
 	} `json:"steps"`
 	ExpiresAt *time.Time         `json:"expires_at"`
+	EndedAt   *time.Time         `json:"ended_at"`
 	EndReason string             `json:"end_reason"`
 	SSH       *sshconfig.Gateway `json:"ssh"`
 }
