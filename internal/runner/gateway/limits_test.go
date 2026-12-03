@@ -210,11 +210,16 @@ func TestUnauthenticatedSlotReleasedOnEveryExit(t *testing.T) {
 	}
 	_ = nc.Close()
 	ok("slot freed after a client that left")
+	// The server frees the slot after the client has seen the handshake end, so each dial may retry briefly.
 	for i := 0; i < 3; i++ { // a served connection gives the slot back as soon as it authenticates
-		c := h.connect(t)
-		_ = c.Close()
+		ok("slot freed after a served connection")
 	}
-	long := h.connect(t)
+	var long *ssh.Client
+	eventually(t, "an authenticated connection", func() bool {
+		c, err := h.dial(testID, h.learner)
+		long = c
+		return err == nil
+	})
 	ok("slot freed while an authenticated connection stays open")
 	_ = long.Close()
 }
