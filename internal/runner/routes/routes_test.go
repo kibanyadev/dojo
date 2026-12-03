@@ -24,7 +24,7 @@ const ed25519Key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsa
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 func newHandler(f *fakeBackend) http.Handler {
-	return New(Config{Name: "container", Backend: f, Scope: "dojo-it", CertExpires: time.Date(2027, 2, 3, 4, 5, 6, 0, time.UTC), Log: quiet})
+	return New(Config{Name: "container", Backend: f, Scope: "dojo-it", CertExpires: time.Date(2027, 2, 3, 4, 5, 6, 0, time.UTC), GatewayHostKey: "ssh-ed25519 AAAA", Log: quiet})
 }
 
 func call(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
@@ -57,7 +57,7 @@ func TestHealth(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || got["backend"] != "container" || got["scope"] != "dojo-it" || got["cert_expires_at"] != "2027-02-03T04:05:06Z" {
+	if len(got) != 4 || got["gateway_host_key"] != "ssh-ed25519 AAAA" || got["backend"] != "container" || got["scope"] != "dojo-it" || got["cert_expires_at"] != "2027-02-03T04:05:06Z" {
 		t.Fatalf("body = %v", got)
 	}
 }

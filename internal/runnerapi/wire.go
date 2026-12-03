@@ -7,6 +7,8 @@ type Health struct {
 	Backend       string     `json:"backend"`
 	Scope         string     `json:"scope"`
 	CertExpiresAt *time.Time `json:"cert_expires_at,omitempty"`
+	// GatewayHostKey is the SSH gateway's public host key in authorized-keys form (R28).
+	GatewayHostKey string `json:"gateway_host_key,omitempty"`
 }
 
 // Machine is one entry of GET /v1/machines.
