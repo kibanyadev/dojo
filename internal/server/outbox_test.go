@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/kibanyadev/dojo/internal/mail"
@@ -75,6 +76,7 @@ type fakeReader struct {
 	pathRoles []repo.ListCatalogPathRolesRow
 	roles     []repo.ListCatalogRolesRow
 	chosen    string
+	flags     map[string]string
 	err       error
 }
 
@@ -92,6 +94,13 @@ func (f fakeReader) ListCatalogPathRoles(context.Context) ([]repo.ListCatalogPat
 
 func (f fakeReader) ListCatalogRoles(context.Context) ([]repo.ListCatalogRolesRow, error) {
 	return f.roles, nil
+}
+
+func (f fakeReader) GetSystemFlag(_ context.Context, key string) ([]byte, error) {
+	if v, ok := f.flags[key]; ok {
+		return []byte(v), nil
+	}
+	return nil, pgx.ErrNoRows
 }
 
 func (f fakeReader) GetLearnerChosenPathSlug(context.Context, pgtype.UUID) (string, error) {
@@ -127,8 +136,8 @@ func TestSweepSendsOnlyTemplatedKinds(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("sent %d, %v", n, err)
 	}
-	if len(q.listed) != 1 || q.listed[0] != "E1" {
-		t.Fatalf("asked for kinds %v: only E1 has a template", q.listed)
+	if len(q.listed) != 2 || q.listed[0] != "E1" || q.listed[1] != "E4" {
+		t.Fatalf("asked for kinds %v: only E1 and E4 have a template", q.listed)
 	}
 	got := m.sent[0]
 	if got.From != "carmen@dojo.test" || got.To != "ada@example.test" || got.Subject != "Welcome to Dojo" {

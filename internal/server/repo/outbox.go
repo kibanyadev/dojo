@@ -52,6 +52,7 @@ type Email struct {
 	ID        pgtype.UUID
 	LearnerID pgtype.UUID
 	Kind      string
+	Ref       string
 	To        string
 }
 
@@ -93,7 +94,7 @@ func (s *Store) DeliverEmail(ctx context.Context, id pgtype.UUID, send func(cont
 	if err != nil {
 		return Skipped, fmt.Errorf("read row: %w", err)
 	}
-	if err := send(ctx, Email{ID: row.ID, LearnerID: row.LearnerID, Kind: row.Kind, To: row.ToAddress.String}); err != nil {
+	if err := send(ctx, Email{ID: row.ID, LearnerID: row.LearnerID, Kind: row.Kind, Ref: row.Ref, To: row.ToAddress.String}); err != nil {
 		return Skipped, err
 	}
 	marked, err := q.MarkEmailSent(ctx, id)

@@ -44,6 +44,7 @@ type OutboxReader interface {
 	ListCatalogPathRoles(ctx context.Context) ([]repo.ListCatalogPathRolesRow, error)
 	ListCatalogRoles(ctx context.Context) ([]repo.ListCatalogRolesRow, error)
 	GetLearnerChosenPathSlug(ctx context.Context, id pgtype.UUID) (string, error)
+	GetSystemFlag(ctx context.Context, key string) ([]byte, error)
 }
 
 // Outbox delivers queued email over a mail.Sender. Only kinds with a template are sent; the rest wait
@@ -68,7 +69,7 @@ func (o *Outbox) now() time.Time {
 }
 
 // templated lists the kinds that have a template.
-var templated = []string{"E1"}
+var templated = []string{"E1", "E4"}
 
 // Sweep sends the unsent rows once and returns how many it sent. A row that fails is logged and left
 // queued; the sweep goes on with the next one.
@@ -134,6 +135,8 @@ func logSendFailure(id, kind string, err error) time.Duration {
 		}
 	case errors.Is(err, mail.ErrBadAddress), errors.Is(err, mail.ErrBadSubject):
 		class, wait, level = "invalid_address", permanentBackoff, slog.LevelWarn
+	case errors.Is(err, errBadRef):
+		class, wait, level = "template", permanentBackoff, slog.LevelWarn
 	case errors.Is(err, errTemplate):
 		class = "template"
 	case errors.As(err, &ne), errors.Is(err, context.DeadlineExceeded):
@@ -146,7 +149,11 @@ func logSendFailure(id, kind string, err error) time.Duration {
 
 // send renders and sends one row. It runs inside DeliverEmail's transaction, under the row's lock.
 func (o *Outbox) send(ctx context.Context, e repo.Email) error {
-	if e.Kind != "E1" {
+	switch e.Kind {
+	case "E1":
+	case "E4":
+		return o.sendHoursLow(ctx, e)
+	default:
 		return fmt.Errorf("no template for %s", e.Kind)
 	}
 	if !e.LearnerID.Valid {
