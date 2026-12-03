@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kibanyadev/dojo/internal/runner/activity"
 	"github.com/kibanyadev/dojo/internal/runner/backend"
 	"github.com/kibanyadev/dojo/internal/runner/control"
 )
@@ -65,6 +66,7 @@ func TestHealthOnlyServesNoMachineRoute(t *testing.T) {
 	h := HealthOnly(Config{Name: "container", Backend: newFake(), Scope: "s", Log: quiet})
 	wantCode(t, call(h, "GET", "/v1/health", ""), 200, "")
 	wantCode(t, call(h, "GET", "/v1/machines", ""), 404, "not_found")
+	wantCode(t, call(h, "GET", "/v1/sessions", ""), 404, "not_found")
 	wantCode(t, call(h, "DELETE", "/v1/machines/"+uuid.NewString(), ""), 404, "not_found")
 }
 
@@ -396,4 +398,65 @@ func TestDestroy(t *testing.T) {
 	wantCode(t, call(h, "DELETE", "/v1/machines/"+id.String(), ""), 502, "backend_error")
 	f.err = context.DeadlineExceeded
 	wantCode(t, call(h, "DELETE", "/v1/machines/"+id.String(), ""), 504, "timeout")
+}
+
+func TestSessions(t *testing.T) {
+	f := newFake()
+	tr := activity.New(func() time.Time { return time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC) })
+	h := New(Config{Name: "container", Backend: f, Scope: "dojo-it", Log: quiet, Activity: tr})
+	rec := call(h, "GET", "/v1/sessions", "")
+	wantCode(t, rec, 200, "")
+	if strings.TrimSpace(rec.Body.String()) != `{"machines":[]}` {
+		t.Fatalf("empty body = %s", rec.Body.String())
+	}
+	a, b, gone := uuid.New(), uuid.New(), uuid.New()
+	f.add(a)
+	f.add(b)
+	tr.Open(a.String())
+	tr.Open(a.String())
+	tr.Open(gone.String()) // machine no longer in the backend
+	tr.Open(b.String())
+	rec = call(h, "GET", "/v1/sessions", "")
+	wantCode(t, rec, 200, "")
+	var got struct {
+		Machines []struct {
+			ID             string `json:"id"`
+			Sessions       int    `json:"sessions"`
+			FirstSessionAt string `json:"first_session_at"`
+			LastActivityAt string `json:"last_activity_at"`
+		} `json:"machines"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Machines) != 2 {
+		t.Fatalf("machines = %+v", got.Machines)
+	}
+	for _, m := range got.Machines {
+		if m.ID == gone.String() || m.FirstSessionAt != "2026-12-03T10:00:00Z" || m.LastActivityAt != "2026-12-03T10:00:00Z" || (m.ID == a.String()) != (m.Sessions == 2) {
+			t.Fatalf("entry = %+v", m)
+		}
+	}
+	f.err = errDocker
+	wantCode(t, call(h, "GET", "/v1/sessions", ""), 502, "backend_error")
+	wantCode(t, call(h, "POST", "/v1/sessions", ""), 405, "method_not_allowed")
+}
+
+func TestDestroyForgetsActivity(t *testing.T) {
+	f := newFake()
+	tr := activity.New(nil)
+	h := New(Config{Name: "container", Backend: f, Scope: "dojo-it", Log: quiet, Activity: tr})
+	id := uuid.New()
+	f.add(id)
+	tr.Open(id.String())
+	f.err = errDocker
+	wantCode(t, call(h, "DELETE", "/v1/machines/"+id.String(), ""), 502, "backend_error")
+	if len(tr.Snapshot()) != 1 {
+		t.Fatal("a failed destroy must keep the entry")
+	}
+	f.err = nil
+	wantCode(t, call(h, "DELETE", "/v1/machines/"+id.String(), ""), 204, "")
+	if len(tr.Snapshot()) != 0 {
+		t.Fatal("destroy kept the entry")
+	}
 }
