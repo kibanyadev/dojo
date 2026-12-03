@@ -23,6 +23,7 @@ COPY internal/ai ./internal/ai
 COPY internal/webpush ./internal/webpush
 COPY internal/runnerapi ./internal/runnerapi
 COPY internal/sshkey ./internal/sshkey
+COPY internal/flags ./internal/flags
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/dojo-api ./cmd/dojo-api
 
 FROM ${GO_IMAGE} AS build-admin

@@ -2,13 +2,13 @@ package repo
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/kibanyadev/dojo/internal/flags"
 )
 
 // maxAdmissionsPerStep bounds one admission transaction, so a long queue never holds the class 4 lock for long;
@@ -105,8 +105,12 @@ func (s *Store) BalancePool(ctx context.Context) (PoolResult, error) {
 // flagTrue reads a boolean system flag inside the transaction; anything but a stored true reads as closed.
 func flagTrue(ctx context.Context, q *Queries, key string) bool {
 	raw, err := q.GetSystemFlag(ctx, key)
-	var on bool
-	return err == nil && json.Unmarshal(raw, &on) == nil && on
+	return err == nil && decodeBoolFlag(key, raw)
+}
+
+func decodeBoolFlag(key string, raw []byte) bool {
+	v, ok := flags.Decode(key, raw)
+	return ok && v.Kind == flags.KindBool && v.Bool
 }
 
 // admitQueueHeads admits the head of the line while there is room (the rule POST uses) and notifies the
