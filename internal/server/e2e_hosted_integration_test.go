@@ -134,7 +134,7 @@ func TestE2EHostedLabLifecycle(t *testing.T) {
 	newApp := func(out *syncBuf) *cli.App {
 		return &cli.App{
 			Out: out, Now: time.Now,
-			HTTP:  &http.Client{Timeout: 15 * time.Second, Transport: ipTransport{newBrowser(t).ip}},
+			HTTP:  &http.Client{Timeout: 15 * time.Second, Transport: s3Redirect{api: ipTransport{newBrowser(t).ip}}},
 			Login: cli.LoginConfig{APIURL: apiURL(t)},
 		}
 	}
