@@ -3269,6 +3269,13 @@ The terminal route clears the server's read and write deadlines after the upgrad
   row (`ready` or `running`), the runner dial, then the upgrade. The handler clears its deadlines with
   `http.ResponseController`, as the stream route does. Caddy passes the upgrade under `/v1/*` with no
   change; the Astro dev proxy for `/v1` sets `ws: true` for `make dev`.
+  A `destroyed` or `failed` lab is `404 not_found` (it is no active lab). The API validates client frames
+  before relaying them (input over 16 KiB, text that is not a bounded `resize`: close `4001`), reads the row
+  once when the runner stream ends without a normal close, and maps `end_reason` to the `closed` reason:
+  `canceled` (the learner's stop) is `stopped`, `stopped`, `idle`, `quota`, `expired`, `suspended` and `lost`
+  pass through, anything else is `ended`. A stream that breaks while the row is still live closes `4002`. The API also reads the row every 3 seconds
+  while a stream is open and closes `4000` with the reason once the lab is stopping or gone (or another lab has
+  replaced it), because a destroyed machine leaves the runner's SSH connection silent rather than closed.
 - **`POST /v1/labs`** reads the quota after the item and before the admission transaction.
 - **The `lab` object** adds `idle_stop_at`, `quota_ends_at` and `ssh`:
 

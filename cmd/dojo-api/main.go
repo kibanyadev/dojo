@@ -129,7 +129,8 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		labs = &server.Labs{Starter: store, Reader: store, Canceler: store, Open: hostedOpen, Gateway: gateway}
+		labs = &server.Labs{Starter: store, Reader: store, Canceler: store, Open: hostedOpen, Gateway: gateway,
+			Terminals: runner, Origin: strings.TrimRight(os.Getenv("PUBLIC_ORIGIN"), "/")}
 		go logRunnerHealth(ctx, runner)
 		machineEvery, machineBatch, err := server.ParseMachine(os.Getenv)
 		if err != nil {
