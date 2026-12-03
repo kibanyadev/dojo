@@ -477,3 +477,49 @@ func getUpgrade(url string) (*http.Response, error) {
 	req.Header.Set("Upgrade", "websocket")
 	return http.DefaultClient.Do(req)
 }
+
+func (e *termEnv) destroy(t *testing.T) int {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodDelete, e.srv.URL+"/v1/machines/"+e.id.String(), nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeBody(resp)
+	return resp.StatusCode
+}
+
+func TestTerminalClosesWhenTheMachineIsDestroyed(t *testing.T) {
+	e := newTermEnv(t, nil)
+	a, b := e.dial(t), e.dial(t)
+	eventually(t, "two sessions", func() bool { return sessions(e.tr, e.id) == 2 })
+	if got := e.destroy(t); got != http.StatusNoContent {
+		t.Fatalf("destroy = %d", got)
+	}
+	wantClose(t, a, 4002)
+	wantClose(t, b, 4002)
+	select {
+	case <-e.shell.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shell left open")
+	}
+	eventually(t, "slots freed", func() bool { return sessions(e.tr, e.id) == 0 })
+}
+
+func TestTerminalSurvivesAFailedDestroy(t *testing.T) {
+	e := newTermEnv(t, nil)
+	c := e.dial(t)
+	eventually(t, "a session", func() bool { return sessions(e.tr, e.id) == 1 })
+	e.f.err = errDocker
+	if got := e.destroy(t); got != http.StatusBadGateway {
+		t.Fatalf("destroy = %d", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Write(ctx, websocket.MessageBinary, []byte("x")); err != nil {
+		t.Fatalf("a failed destroy closed the terminal: %v", err)
+	}
+	if sessions(e.tr, e.id) != 1 {
+		t.Fatal("a failed destroy dropped the session")
+	}
+}

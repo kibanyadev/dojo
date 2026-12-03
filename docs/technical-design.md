@@ -3238,6 +3238,9 @@ after M0b.
 
 The terminal route clears the server's read and write deadlines after the upgrade (the mTLS server's
 `WriteTimeout` of 3.11 would cut the stream). It counts toward R42 and R29.
+Destroying a machine (the destroy route or the reaper) closes its open terminals with `4002` and its gateway
+connections at once, and the control SSH probes the machine every 15 s and drops it after 3 misses, so a stream never
+outlives its machine or holds an R42 slot (R24, R27, R29).
 
 **Terminal frames.** The same on both hops.
 

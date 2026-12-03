@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -144,7 +145,42 @@ func TestTerminalInsideRunner(t *testing.T) {
 			if got := websocket.CloseStatus(err); got != websocket.StatusNormalClosure {
 				t.Fatalf("close after exit = %d (%v), want 1000", got, err)
 			}
-			return
+			break
+		}
+	}
+
+	// Destroying the machine ends an open terminal within seconds and frees its slot (R42, 3.12).
+	open, err := dial()
+	if err != nil {
+		t.Fatalf("dial before destroy: %v", err)
+	}
+	defer open.CloseNow()
+	if err := open.Write(ctx, websocket.MessageBinary, []byte("echo up\n")); err != nil {
+		t.Fatal(err)
+	}
+	readUntil(t, ctx, open, "up\r\n")
+	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, srv.URL+"/v1/machines/"+id.String(), nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("destroy = %d", resp.StatusCode)
+	}
+	rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
+	defer rcancel()
+	for {
+		if _, _, err := open.Read(rctx); err != nil {
+			if got := websocket.CloseStatus(err); got != 4002 {
+				t.Fatalf("close after destroy = %d (%v), want 4002 within 10 s", got, err)
+			}
+			break
+		}
+	}
+	for _, e := range tr.Snapshot() {
+		if e.ID == id.String() && e.Sessions != 0 {
+			t.Fatalf("sessions after destroy = %d, want 0", e.Sessions)
 		}
 	}
 }
