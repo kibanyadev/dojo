@@ -137,6 +137,11 @@ func (s *Store) startLab(ctx context.Context, p StartLabParams) (StartLabResult,
 		return StartLabResult{}, fmt.Errorf("active lab: %w", err)
 	}
 
+	// R34: hours are checked once at the start, after the repeat answer (a repeat is not a start) and before admission.
+	if err := checkHours(ctx, tx, l.ID); err != nil {
+		return StartLabResult{}, err
+	}
+
 	load, err := q.CountMachineLoad(ctx)
 	if err != nil {
 		return StartLabResult{}, fmt.Errorf("count machines: %w", err)

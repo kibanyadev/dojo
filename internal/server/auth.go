@@ -80,6 +80,8 @@ type Auth struct {
 	Labs *Labs
 	// HostedOpen reports hosted_labs_open for GET /v1/me; nil (no runner configured) is always false.
 	HostedOpen func(context.Context) bool
+	// Quota reads the learner's hosted hours for GET /v1/me (design 3.12); nil leaves the object out.
+	Quota func(context.Context, pgtype.UUID) (repo.Quota, error)
 }
 
 // ParseOrigin validates PUBLIC_ORIGIN for the environment (local, pre or pro) and reports
@@ -257,16 +259,17 @@ func writeError(w http.ResponseWriter, code int, name string) {
 }
 
 type meResponse struct {
-	ID               string  `json:"id"`
-	Username         string  `json:"username"`
-	GithubLogin      string  `json:"github_login"`
-	GithubID         int64   `json:"github_id"`
-	Email            *string `json:"email"`
-	Language         string  `json:"language"`
-	UsageStats       bool    `json:"usage_stats"`
-	AnalyticsConsent *bool   `json:"analytics_consent"`
-	HostedDefault    bool    `json:"hosted_default"`
-	HostedOpen       *bool   `json:"hosted_open,omitempty"` // GET only (design 3.11)
+	ID               string      `json:"id"`
+	Username         string      `json:"username"`
+	GithubLogin      string      `json:"github_login"`
+	GithubID         int64       `json:"github_id"`
+	Email            *string     `json:"email"`
+	Language         string      `json:"language"`
+	UsageStats       bool        `json:"usage_stats"`
+	AnalyticsConsent *bool       `json:"analytics_consent"`
+	HostedDefault    bool        `json:"hosted_default"`
+	HostedOpen       *bool       `json:"hosted_open,omitempty"` // GET only (design 3.11)
+	Quota            *repo.Quota `json:"quota,omitempty"`       // GET only (design 3.12)
 }
 
 func (a Auth) me(w http.ResponseWriter, r *http.Request) {
@@ -284,6 +287,15 @@ func (a Auth) me(w http.ResponseWriter, r *http.Request) {
 	out := newMeResponse(l)
 	open := a.HostedOpen != nil && a.HostedOpen(r.Context())
 	out.HostedOpen = &open
+	if a.Quota != nil {
+		q, err := a.Quota(r.Context(), p.learner)
+		if err != nil {
+			slog.Error("quota read failed", "route", r.Pattern, "error", err)
+			writeError(w, http.StatusInternalServerError, "server_error")
+			return
+		}
+		out.Quota = &q
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

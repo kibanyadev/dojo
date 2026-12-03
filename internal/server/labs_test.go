@@ -61,6 +61,8 @@ func TestPostLabsAnswers(t *testing.T) {
 		{"cookie sends a key", true, `{"item_id":"a/b","ssh_public_key":"x"}`, repo.StartLabResult{}, nil, 400, `"bad_request"`, 0},
 		{"unknown item", true, `{"item_id":"a/b"}`, repo.StartLabResult{}, repo.ErrUnknownItem, 404, `"not_found"`, 1},
 		{"lab open", true, `{"item_id":"a/b"}`, repo.StartLabResult{}, &repo.LabOpenError{ItemID: "c/d"}, 409, `{"error":"lab_open","item_id":"c/d"}`, 1},
+		{"hours used", true, `{"item_id":"a/b"}`, repo.StartLabResult{}, &repo.HoursUsedError{ResetsAt: time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)}, 403, `{"error":"hours_used","resets_at":"2027-02-01T00:00:00Z"}`, 1},
+		{"fair use", true, `{"item_id":"a/b"}`, repo.StartLabResult{}, repo.ErrFairUse, 403, `{"error":"fair_use_reached"}`, 1},
 		{"new start", true, `{"item_id":"a/b"}`, repo.StartLabResult{Lab: queued, Created: true}, nil, 202, `"queue_position":3`, 1},
 		{"repeat", true, `{"item_id":"a/b"}`, repo.StartLabResult{Lab: queued}, nil, 200, `"state":"queued"`, 1},
 	}

@@ -3263,7 +3263,13 @@ The terminal route clears the server's read and write deadlines after the upgrad
   row (`ready` or `running`), the runner dial, then the upgrade. The handler clears its deadlines with
   `http.ResponseController`, as the stream route does. Caddy passes the upgrade under `/v1/*` with no
   change; the Astro dev proxy for `/v1` sets `ws: true` for `make dev`.
-- **`POST /v1/labs`** reads the quota after the item and before the admission transaction.
+- **`POST /v1/labs`** reads the quota after the item and before the admission transaction, in the start's own
+  transaction and after the answer for a repeat of the active start, which is not a start (200, even with the hours
+  gone). The month sum and the flag parse are `queue_hours_mail`'s: an integer of 1 to 4 digits, else 0.
+- **The seam for the activity poll** is `repo.QuotaEndsAt(ctx, db, learner, startedAt)`: `startedAt` plus the seconds
+  left in the month of `startedAt` (`repo.ReadQuota` at that time). The poll calls it on its own transaction before
+  inserting the session, so the new row's own elapsed time is not counted twice, and writes the result to
+  `machines.quota_ends_at`.
 - **The `lab` object** adds `idle_stop_at`, `quota_ends_at` and `ssh`:
 
 ```json
