@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kibanyadev/dojo/internal/runner/activity"
 	"github.com/kibanyadev/dojo/internal/runner/docker"
 	"github.com/kibanyadev/dojo/internal/runner/reaper"
 	"github.com/kibanyadev/dojo/internal/runner/routes"
@@ -131,8 +132,8 @@ func newHandler(cfg config, certExpires time.Time) http.Handler {
 }
 
 // newAPIHandler is the mTLS listener's: health and every machine route.
-func newAPIHandler(cfg config, certExpires time.Time, be routes.Backend) http.Handler {
-	return routes.New(routes.Config{Name: cfg.Backend, Backend: be, Scope: cfg.Scope, CertExpires: certExpires})
+func newAPIHandler(cfg config, certExpires time.Time, be routes.Backend, act *activity.Tracker, shells routes.ShellOpener) http.Handler {
+	return routes.New(routes.Config{Name: cfg.Backend, Backend: be, Scope: cfg.Scope, CertExpires: certExpires, Activity: act, Shells: shells})
 }
 
 func serve(cfg config) error {
@@ -152,6 +153,11 @@ func serve(cfg config) error {
 	if err := be.Probe(ctx); err != nil {
 		return err
 	}
+	shells, err := newShells(cfg)
+	if err != nil {
+		return err
+	}
+	act := activity.New(nil) // one tracker for every route, and for the gateway later (R29)
 	ln, err := listenRunnerAPI(ctx, dc, cfg.Port)
 	if err != nil {
 		return err
@@ -160,7 +166,7 @@ func serve(cfg config) error {
 	// WriteTimeout covers the whole handler: it must outlast the longest route (create, 150 s).
 	servers := []*http.Server{
 		{Addr: cfg.Health, Handler: newHandler(cfg, exp), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second},
-		{Handler: newAPIHandler(cfg, exp, be), TLSConfig: tlsCfg, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: apiWriteTimeout, IdleTimeout: 60 * time.Second},
+		{Handler: newAPIHandler(cfg, exp, be, act, shells), TLSConfig: tlsCfg, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: apiWriteTimeout, IdleTimeout: 60 * time.Second},
 	}
 	errc := make(chan error, len(servers))
 	go func() { errc <- servers[0].ListenAndServe() }()

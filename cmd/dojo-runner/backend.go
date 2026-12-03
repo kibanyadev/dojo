@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,7 +9,9 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/kibanyadev/dojo/internal/runner/container"
+	"github.com/kibanyadev/dojo/internal/runner/control"
 	"github.com/kibanyadev/dojo/internal/runner/docker"
+	"github.com/kibanyadev/dojo/internal/runner/routes"
 )
 
 // newBackend builds the container backend from the runner's secrets (control key and host-key seed) and its own container name.
@@ -21,17 +24,44 @@ func newBackend(cfg config, dc *docker.Client) (*container.Backend, error) {
 }
 
 func backendFrom(cfg config, dc *docker.Client, self string) (*container.Backend, error) {
+	key, seed, err := controlSecrets(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return container.NewDocker(dc, container.Config{Scope: cfg.Scope, Image: cfg.LabImage, Self: self, ControlKey: key, HostSeed: seed})
+}
+
+func controlSecrets(cfg config) (ssh.Signer, []byte, error) {
 	pemKey, err := os.ReadFile(filepath.Join(cfg.SecretsDir, "control_ed25519"))
 	if err != nil {
-		return nil, fmt.Errorf("read control key: %w", err)
+		return nil, nil, fmt.Errorf("read control key: %w", err)
 	}
 	key, err := ssh.ParsePrivateKey(pemKey)
 	if err != nil {
-		return nil, fmt.Errorf("parse control key: %w", err)
+		return nil, nil, fmt.Errorf("parse control key: %w", err)
 	}
 	seed, err := os.ReadFile(filepath.Join(cfg.SecretsDir, "host-seed"))
 	if err != nil {
-		return nil, fmt.Errorf("read host seed: %w", err)
+		return nil, nil, fmt.Errorf("read host seed: %w", err)
 	}
-	return container.NewDocker(dc, container.Config{Scope: cfg.Scope, Image: cfg.LabImage, Self: self, ControlKey: key, HostSeed: seed})
+	return key, seed, nil
+}
+
+// newShells opens the terminal's shells with the same control key and host-key seed as the backend.
+func newShells(cfg config) (routes.ShellOpener, error) {
+	key, seed, err := controlSecrets(cfg)
+	if err != nil {
+		return nil, err
+	}
+	c, err := control.NewClient(key, seed)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, addr, machineID string, cols, rows int) (routes.Shell, error) {
+		sh, err := c.Shell(ctx, addr, machineID, cols, rows)
+		if err != nil {
+			return nil, err
+		}
+		return sh, nil
+	}, nil
 }

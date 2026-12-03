@@ -3243,6 +3243,10 @@ The terminal route clears the server's read and write deadlines after the upgrad
   `expired`, `suspended`, `lost` or `ended`; `4001` protocol error; `4002` the runner stream broke
   (reason `runner`). Read limit 64 KiB; a ping every 30 s (inside the ALB's 60 s idle timeout), closed
   after 75 s without a pong.
+- The runner closes `1000` when the shell exits with a status and `4002` (reason `runner`) when the
+  onward SSH breaks first, and sends no `closed` frame: the reason of a machine ending is the API's, from
+  the row. A binary frame over 16 KiB closes `4001`; one over the 64 KiB read limit is closed `1009` by
+  the library.
 - The API relays frames unchanged. When the runner's stream ends without a reason, the API reads the
   row's `end_reason` and sends it.
 - WebSocket library: `github.com/coder/websocket` on both hops, pinned in `go.mod` and justified in its
