@@ -142,6 +142,11 @@ func run(args []string) error {
 			return err
 		}
 		go server.RunReconciler(ctx, &server.Reconciler{Store: store, Runner: runner}, reconcileEvery)
+		activityEvery, err := server.ParseActivity(os.Getenv)
+		if err != nil {
+			return err
+		}
+		go server.RunActivityPoller(ctx, &server.ActivityPoller{Store: store, Runner: runner}, activityEvery)
 	}
 
 	pushCfg, err := server.ParsePush(os.Getenv)
