@@ -1,10 +1,10 @@
 package sshkey
 
 import (
-	"crypto/dsa" //nolint:staticcheck // a real DSA key proves the type allowlist refuses it
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -186,13 +186,10 @@ func TestParseRSABoundary(t *testing.T) {
 }
 
 // Real keys that x/crypto parses, refused only by the type allowlist.
+// DSA is no longer parsed by x/crypto (v0.59), so the "dsa" case in TestParseRejects covers it.
 func TestParseRejectsTypesOutsideTheAllowlist(t *testing.T) {
-	var params dsa.Parameters
-	if err := dsa.GenerateParameters(&params, rand.Reader, dsa.L1024N160); err != nil {
-		t.Fatal(err)
-	}
-	priv := &dsa.PrivateKey{PublicKey: dsa.PublicKey{Parameters: params}}
-	if err := dsa.GenerateKey(priv, rand.Reader); err != nil {
+	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
 		t.Fatal(err)
 	}
 	_, edPriv, err := ed25519.GenerateKey(rand.Reader)
@@ -203,12 +200,12 @@ func TestParseRejectsTypesOutsideTheAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert := &ssh.Certificate{Key: signer.PublicKey(), CertType: ssh.UserCert, ValidBefore: ssh.CertTimeInfinity}
+	cert := &ssh.Certificate{Key: signer.PublicKey(), CertType: ssh.UserCert, ValidPrincipals: []string{"learner"}, ValidBefore: ssh.CertTimeInfinity}
 	if err := cert.SignCert(rand.Reader, signer); err != nil {
 		t.Fatal(err)
 	}
 	cases := map[string]string{
-		"dsa":         line(t, &priv.PublicKey, ""),
+		"ml-dsa-65":   line(t, mlPriv.PublicKey(), ""),
 		"certificate": strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert))),
 	}
 	for name, in := range cases {
