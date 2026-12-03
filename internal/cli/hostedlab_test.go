@@ -42,6 +42,7 @@ type fakeHosted struct {
 }
 
 func (f *fakeHosted) serve(t *testing.T) string {
+	bundle := testBundle(t, testCatalog, "white/a")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -72,6 +73,8 @@ func (f *fakeHosted) serve(t *testing.T) string {
 				return
 			}
 			_, _ = w.Write([]byte(f.labs[i]))
+		case "GET /v1/tickets/white/a/bundle", "GET /dl/white/a":
+			serveBundle(w, r, bundle, "v1", "http://"+r.Host+"/dl/white/a")
 		case "DELETE /v1/labs/current":
 			f.deleted++
 			if f.delCode != 0 {
