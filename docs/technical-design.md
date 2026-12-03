@@ -56,7 +56,6 @@ flowchart LR
     runner[Runner + gateway<br/>dojo-runner, ECS] --> ec2[(EC2 lab and exam machines<br/>private, no egress)]
     runner --> checker[(One-use checker)]
   end
-  browser -- WebSocket terminal --> runner
   term -. ssh exam / ssh dojo hosted .-> runner
 ```
 
@@ -85,7 +84,7 @@ Each row says why for this project. Nothing is here because another Kiban projec
 | Public pages | Astro, static output, Tailwind 4, shadcn/ui tokens | The distribution plan rests on search ("prácticas ASIR/SMR"), so public pages must be real HTML with no JavaScript needed to read them. |
 | Signed-in app | One React SPA, its own Vite build in `app/` served by Caddy at `/app` with an index.html fallback (it shares only the design tokens with Astro, no mounting), React Router, TanStack Query, xterm.js | The app keeps state across screens: the command palette (K1), the inbox bell (N1), the live check mirror and the exam clock must survive navigation. Per-page islands would reload them on every move. No SEO is needed behind sign-in. |
 | Live updates | Server-sent events (`GET /v1/stream`) from the API, `LISTEN/NOTIFY` between tasks | The web mirrors what the CLI reports (O3 "this page updates while you run it", L3 check results, H1 progress). One-way push is all that is needed; SSE passes CloudFront and the ALB without extra setup. Fallback: polling every 10 s. |
-| Browser terminal | xterm.js, WebSocket to the runner, the runner opens SSH to the machine | Brief and design decision 2026-11-20. The runner holds the only route to the private machines. |
+| Browser terminal | xterm.js, WebSocket to the API, which streams it to the runner over mTLS; the runner opens SSH to the machine | Brief and design decision 2026-11-20. The runner holds the only route to the private machines; the API in front keeps the runner off the public edge (section 3.12, R23). |
 | Hosting, web and API | CloudFront in front of S3 (static) and an ALB (`/v1/*`, WebSocket); API on ECS Fargate (ARM) | All-in on AWS (decided 2026-11-20). Fargate: no host to patch. Not Lambda or App Runner: the API holds SSE and long-lived connections. One origin for site and API: no CORS, `SameSite` cookies just work, and the domain choice no longer constrains the design. The ALB accepts only CloudFront (managed prefix list plus a secret header). This choice does not depend on the parked one-shared-platform decision: everything here is Dojo's own account and is easy to move. |
 | Region | `eu-south-2` (Spain) for both accounts, if Bedrock (and SES) are available there | Learners are in Spain; prices from the research (2026-11-19) match between the two regions for `t3.small`. Availability of the Bedrock model and SES in `eu-south-2` is not verified: M0b checks it. Fallback, decided now: Bedrock (and SES if needed) in `eu-west-1`, or the EU cross-region inference profile, with everything else staying in `eu-south-2`. |
 | Hosted machines | EC2 `t3.small` from a Packer AMI, private subnet, no public IP, no egress, no instance profile, IMDS off, separate account | Per-machine isolation, per-second billing, security groups enforced outside the guest. Measured cost about EUR 0.025 per hosted hour. Fly Machines, E2B and Hetzner were compared and lost on systemd, egress control or checker access (ledger 2026-11-20). See ADR 0001. |
@@ -139,11 +138,10 @@ Implementations: a container backend for compose (M5a, contracts in section 3.11
   90 s) and H1 says so.
 - **Gateway:** the runner runs a small Go SSH server on a public endpoint. `dojo ssh` and
   `dojo exam` connect with the learner's own key, which is accepted only for that learner's open
-  machine, then proxy to the private IP. The browser terminal does the same from a WebSocket to the
-  runner (a `term.` hostname in `pre` and `pro`, the `/term` path on Caddy locally),
-  authenticated by a one-minute ticket the API mints from the session. The CLI writes an
-  `ssh exam` and `ssh dojo` host entry as it does today. Public endpoint type (NLB or a single
-  Elastic IP on a Fargate task) is chosen in M5b on cost.
+  machine, then proxy to the private IP. The browser terminal is a WebSocket to the API, on the
+  session cookie, which streams it to the runner over mTLS (section 3.12, R23). The CLI writes an
+  `ssh exam` and `ssh dojo` host entry as it does today. The public endpoint is an NLB TCP listener
+  on port 22 (section 3.12, R25).
 - **Metering:** a `hosted_sessions` row opens when the terminal first opens and closes when the
   machine ends. Free hosted lab sessions are capped at 90 minutes and stop after 15 minutes idle
   (decided 2026-11-20). The role exam is never metered: it does not draw on hosted hours, on any
@@ -413,9 +411,9 @@ only for the role exam and for laptops that cannot run labs.
 | `dojo doctor` | Checks the computer can run labs and, for O4, the SSH key, signing, practice repo and ruleset; a fix to copy per problem; reports results to the API as one `doctor.run` event (section 3.9). | Offline works, results queue. Outdated CLI is reported. |
 | `dojo login` | GitHub device flow (section 3.1), stores the CLI token in the OS keychain or `DOJO_HOME` (file `token`, 0600; the keychain is a later card). `--force` logs in again. Address, GitHub host and client id come from flags or `DOJO_API_URL`, `DOJO_GITHUB_URL`, `DOJO_GITHUB_CLIENT_ID`; the API address and client id have no built-in default until the domain exists. | Code expired (`expired_token` or `token_expired`): retry. Denied on GitHub: retry. No account yet: sign up on the website first. Already logged in: says who. |
 | `dojo logout` | `DELETE /v1/auth/cli`, then deletes the token file (also on `401`, the token was already dead). | API unreachable: the file stays, the command fails and points to `--local`, which only forgets the token on this computer. |
-| `dojo start <id>` | Fetches the ticket bundle from the API with the CLI token, so the first start of a ticket needs `dojo login`; a bundle already cached on this computer starts logged out or offline, and its events queue and send after the next login (section 3.8; a ticket already started or passed restarts the same ticket, `--again` is not a variant), starts the lab (a hosted machine, `--hosted` or a laptop that cannot, goes through `POST /v1/labs` from M5a, section 3.11; until hosted labs open to learners in M5b both print that hosted labs are coming soon), runs the ticket's `setup.sh`, writes `AGENTS.md` and `CLAUDE.md` (`@AGENTS.md`) into the lab and repo (PR 6d), reports `ticket.started`, then `lab.started` or `lab.failed`. `DOJO_KATAS=<dir>` stays as a local development override: it reads the catalog from that directory, skips the API and sends no ticket events. | Not logged in and no cached bundle: says `dojo login`. Not enough disk or memory: says how much and offers a hosted lab. Offline: starts from a cached bundle if present (the first fetch needs the network once), else says so. Out of hosted hours: on Free, names the pack and Supporter options; a Supporter at the 100 h hard stop is told the fair-use limit is reached and the date it resets. |
+| `dojo start <id>` | Fetches the ticket bundle from the API with the CLI token, so the first start of a ticket needs `dojo login`; a bundle already cached on this computer starts logged out or offline, and its events queue and send after the next login (section 3.8; a ticket already started or passed restarts the same ticket, `--again` is not a variant), starts the lab (a hosted machine, `--hosted` or a laptop that cannot, goes through `POST /v1/labs` from M5a, section 3.11; until hosted labs open to learners in M5b both print that hosted labs are coming soon), runs the ticket's `setup.sh`, writes `AGENTS.md` and `CLAUDE.md` (`@AGENTS.md`) into the lab and repo (PR 6d), reports `ticket.started`, then `lab.started` or `lab.failed`. `DOJO_KATAS=<dir>` stays as a local development override: it reads the catalog from that directory, skips the API and sends no ticket events. | Not logged in and no cached bundle: says `dojo login`. Not enough disk or memory: says how much and offers a hosted lab. Offline: starts from a cached bundle if present (the first fetch needs the network once), else says so. Out of hosted hours: on Free, names the reset date and, from M8, the pack and Supporter options (section 3.12); a Supporter at the 100 h hard stop is told the fair-use limit is reached and the date it resets. |
 | `dojo ssh` | Opens a root shell on the lab (local, or through the gateway for a hosted one). | No lab running: says `dojo start <id>`. |
-| `dojo check` | Reboots the lab so only persistent fixes pass, runs the checks, keeps the last output (PR 6d), reports pass or fail and the output as a `check.run` event, and from M3 on a pass writes a signed commit into the local clone of the practice repo and pushes it (the repo is set up in O4, so M2 reports the pass without a commit and `passed_commit` stays empty; contract in section 3.9). `--repo PATH` picks and remembers the clone. | `--quick` skips the reboot. Offline: result saved and sent later. |
+| `dojo check` | Reboots the lab so only persistent fixes pass, runs the checks, keeps the last output (PR 6d), reports pass or fail and the output as a `check.run` event, and from M3 on a pass writes a signed commit into the local clone of the practice repo and pushes it (the repo is set up in O4, so M2 reports the pass without a commit and `passed_commit` stays empty; contract in section 3.9). `--repo PATH` picks and remembers the clone. On a hosted lab it runs `check.sh` over the gateway without the reboot (section 3.12, R37). | `--quick` skips the reboot. Offline: result saved and sent later. |
 | `dojo stop` | Stops the lab, frees memory, reports `lab.stopped`. Hosted: ends the machine and the session. | Work stays in the repo. |
 | `dojo status` | What is running and the current ticket id; `--quota` shows hosted hours (E4). | Nothing running: says so. |
 | `dojo exam` | `check` runs preflight; bare `exam` connects to the hosted exam machine over SSH; `submit` ends the exam. | Refuses with the missing rule (section 2.7). No AI, no hints on this machine. |
@@ -545,11 +543,11 @@ stateDiagram-v2
 ### 2.8 Hosted lab (a laptop that cannot run labs)
 
 `learners.hosted_default` (set from O3 or `--hosted`) makes `dojo start` ask the API for a hosted
-machine. The same H1 progress screen appears in the web and the CLI; the ticket page shows the
-browser terminal next to the ticket ("hosted machine, no internet"); `dojo ssh` works through the
-gateway; `dojo check` runs `check.sh` on the machine over SSH and the result is self-reported like
-a local one. Free is 10 hours a month; at 80 percent and at 100 percent the learner gets E4 and
-sees "Buy 10 hours" and "Become a supporter". Packs are used last, after the monthly allowance.
+machine. The same H1 progress screen appears in the web and the CLI; H1 (`/lab`) shows the
+browser terminal next to the ticket ("hosted machine, no internet") and L3 links to it; `dojo ssh` works through the
+gateway; `dojo check` runs `check.sh` on the machine over SSH, without a reboot, and the result is self-reported like
+a local one (section 3.12). Free is 10 hours a month; at 80 percent and at 100 percent the learner gets E4 and,
+from M8, sees "Buy 10 hours" and "Become a supporter". Packs are used last, after the monthly allowance.
 Sessions stop at the 90 minute cap or after 15 minutes idle. Supporters have fair use: a soft cap
 of 60 hours a month and a hard stop at 100 (section 1.3). When the machine ceilings are hit,
 starts wait in a queue with a clear message (section 1.3). The role exam machine is never drawn
@@ -784,8 +782,8 @@ each migration states the grants for `dojo_api` and `dojo_admin` (section 3.7).
 | `exam_appeals` | `attempt_id` (unique: one per attempt), `reason`, `state` (open, upheld, overturned), `resolved_by`, `resolution_note`, `resolved_at` | A person decides. |
 | `exam_defence` | `attempt_id`, `question`, `answer`, `review` | Three rows; feedback only, never scored. |
 | `role_passes` | `learner_id`, `role_id`, `attempt_id`, `exam_result` | Foreign key `(attempt_id, learner_id, role_id, exam_result)` to `exam_attempts`, with `exam_result = 'passed'` and every column not null, so a pass needs a published passed attempt by the same learner for the same role. Foundations passes have no attempt and live in `ticket_progress` rules. |
-| `machines` | `learner_id` (null while warm), `kind` (lab, exam), `item_id` or `attempt_id` (M6a), `state` (creating, warm, queued, preparing, ready, running, paused, stopping, checking, destroyed, failed), `step`, `queued_at`, `instance_id`, `private_ip`, `ready_at`, `expires_at`, `ended_at`, `end_reason`, `last_activity_at` (M5b) | The runner reports; the API writes. A start over a ceiling is a `queued` row; the position shown on H1 and by `dojo start` is its rank by `queued_at` among queued lab rows. Exact columns, the worker and the grants in section 3.11 (migration 00032). |
-| `hosted_sessions` | `learner_id`, `machine_id`, `started_at`, `ended_at`, `seconds`, `counted_as` (allowance, pack, exam), `pack_id` | Source of the monthly quota (calendar month, UTC). Created in M5b, when the terminal first opens a session (section 3.11, R17). |
+| `machines` | `learner_id` (null while warm), `kind` (lab, exam), `item_id` or `attempt_id` (M6a), `state` (creating, warm, queued, preparing, ready, running, paused, stopping, checking, destroyed, failed), `step`, `queued_at`, `instance_id`, `private_ip`, `ready_at`, `expires_at`, `ended_at`, `end_reason`, `last_activity_at` and `quota_ends_at` (M5b) | The runner reports; the API writes. A start over a ceiling is a `queued` row; the position shown on H1 and by `dojo start` is its rank by `queued_at` among queued lab rows. Exact columns, the worker and the grants in section 3.11 (migration 00032); the M5b columns in section 3.12 (migration 00034). |
+| `hosted_sessions` | `learner_id`, `machine_id`, `started_at`, `ended_at`, `seconds`, `counted_as` (allowance, pack, exam), `pack_id` | Source of the monthly quota (calendar month of `started_at`, UTC). Created in M5b, when the first connection opens a session (section 3.11, R17; contract in section 3.12, migration 00035). |
 | `subscriptions`, `hour_packs`, `billing_customers`, `stripe_events` | customer id; subscription `price_kind` (founding, standard), `interval`, `status`, `current_period_end`, `cancel_at`; pack `seconds_total`, `seconds_left`, `expires_at`, `payment_ref`; event `id` unique | Written only by the webhook handler. |
 | `ai_hints` | `learner_id`, `item_id`, `seq`, `check_event_id`, `tokens_in`, `tokens_out`, `model`, `body`, `rejected_reason` | Counts per ticket and per day; drives the spend cap. |
 | `ai_reviews` | `learner_id` (set null on delete), `item_id`, `submit_count`, `model`, `tokens_in`, `tokens_out`, `outcome` (ok, invalid, error) | One row per review call: the hidden daily cap of 20 counts it and the monthly spend estimate sums it with `ai_hints`. No learner text. Pruned after 12 months by `prune_ai_reviews()` (section 3.10, migration 00027). |
@@ -798,7 +796,7 @@ each migration states the grants for `dojo_api` and `dojo_admin` (section 3.7).
 | `path_waitlist` | `learner_id`, `path_id` (unique together) | The "Tell me when" list for planned paths (section 3.9, migration 00018). |
 | `doctor_results` | `learner_id`, `check_id`, `status`, `text`, `fix`, `source` (`cli`, `learner`), `checked_at` | Latest result per `dojo doctor` check, written by the events projection and by the two self-confirmed steps (section 3.9, migration 00019). |
 | `record_items` | `learner_id`, `ref` (ticket or practice item), `shown` | What the learner chose to show on a shared record. |
-| `system_flags` | `key`, `value` | `maintenance`, `ai_enabled`, `ai_reviews_enabled`, `pass_review_required`, `min_cli_version`, `max_concurrent_machines`, `max_free_lab_machines`, `supporter_soft_cap_h` (60), `supporter_hard_cap_h` (100), `ai_cap_month`, and from M5a `hosted_labs_open` and `warm_pool_size` (section 3.11). No org. Created in M4 (migration 00027) with `ai_reviews_enabled` seeded true; each later key is seeded by the migration of the milestone that first reads it (`pass_review_required` seeded on); changed only from A3 (M5b on) or `trip_ai_cap()`. |
+| `system_flags` | `key`, `value` | `maintenance`, `ai_enabled`, `ai_reviews_enabled`, `pass_review_required`, `min_cli_version`, `max_concurrent_machines`, `max_free_lab_machines`, `supporter_soft_cap_h` (60), `supporter_hard_cap_h` (100), `ai_cap_month`, from M5a `hosted_labs_open` and `warm_pool_size` (section 3.11), and from M5b `free_hosted_h` (10; section 3.12). No org. Created in M4 (migration 00027) with `ai_reviews_enabled` seeded true; each later key is seeded by the migration of the milestone that first reads it (`pass_review_required` seeded on); changed only from A3 (M5b on) or `trip_ai_cap()`. |
 | `catalog_secrets` | `item_id`, `hint_guard` (patterns), `catalog_version` | API only: no endpoint returns it, never in a bundle, never readable by a learner or a CLI. Loaded at deploy from the private catalog repo (section 1.6). Created in M7 with the output guard that is its only reader; M2 does not create it. |
 | `teardown_jobs` | `resources` (machine, volume and snapshot ids), `attempts`, `done_at` | No learner id. Also used at the normal end of an exam. |
 | `operators` | `github_id` (unique), `github_login`, `added_by`, `added_at`, `revoked_at` | Operator service only; `dojo_api` has no grant. No `org_id` (platform level, like `system_flags`); migration 00008. `dojo_admin` inserts `github_id`, `github_login`, `added_by` and updates only `revoked_at`, which is one-way (a trigger refuses any change once it is set); no service role deletes. The audit FK keeps an operator row, and so its `github_login`, until that operator's audit rows are pruned after 2 years (flag for the legal review). The first row is written by `dojo-admin bootstrap` with the migration role. |
@@ -840,7 +838,7 @@ request within 30 days is a manual backup restore, not a soft delete.
 `/v1/tickets/:id/*` (bundle, progress, written hints; M2 routes in section 3.8), `/v1/hints/ai`,
 `/v1/items/:id/*` (writing, quiz, story and feedback; it replaces the planned `/v1/quiz` and `/v1/writing`),
 `/v1/practice`, `/v1/belt`, `/v1/checks`, `/v1/inbox/*`, `/v1/push/*`, `/v1/me/notifications` (M4, section 3.10),
-`/v1/labs` (hosted start, current lab and stop from M5a, section 3.11; the terminal ticket in M5b), `/v1/exams/*`, `/v1/billing/*`,
+`/v1/labs` (hosted start, current lab and stop from M5a, section 3.11; the terminal WebSocket in M5b, section 3.12), `/v1/exams/*`, `/v1/billing/*`,
 `/v1/reports`, `/v1/telemetry`, `/v1/webhooks/{stripe,ses}`, `/v1/health`.
 
 `POST /v1/telemetry` takes a JSON body of at most 8 KB: `cli_version` and `os` once, and `events`, 1 to 20 of
@@ -3142,6 +3140,411 @@ renumbers (3.10 rule). Size watch: PRs 7, 14, 17 and 18 are the largest; a build
 about 300 lines splits it again along the same seams (for example the uploads out of PR 7) and
 records the split here.
 
+### 3.12 Gateway, terminal and hours contracts (M5b)
+
+Decided 2026-12-03 (PR 0 of M5b). Same rule as 3.8 to 3.11: later milestones add fields, states and
+event names and do not rewrite these. Everything is checked by integration tests on the local stack
+(section 1.7): the real runner and gateway, real machines on the container backend, real mTLS, a real
+SSH client, a real WebSocket through Caddy and Mailpit for E4, no mocks. Migrations are numbered from
+00034. New API routes answer errors as in 3.11; only the new codes are listed. Rulings continue the
+numbering of 3.11 (R23 on), because S1 to S4 are screen codes.
+
+**What M5b builds, and what it does not.** M5b makes a ready hosted machine usable and metered: the
+SSH gateway, the browser terminal, `dojo ssh` and `dojo check` on hosted labs, `hosted_sessions`, idle
+stop, monthly hosted hours with the Supporter fair-use caps in the quota, `dojo status --quota`, E4,
+and operator A3, through which `hosted_labs_open` is opened. It builds no plan, pack or Stripe code
+(M8): every learner is Free, and the quota keeps the seam for the rest (R35). Exam machines, pause and
+the clock are M6a; the `ec2` backend and the NLB are M0b. M5b is done when, on the local stack, an
+operator opens hosted labs in A3 (with a reason, audited) and a learner starts a hosted lab, reaches it
+with `dojo ssh` (and `ssh dojo`) through the gateway with their own key, runs `dojo check` there with
+the result reported like a local one, and opens the browser terminal on `/lab`; the first connection
+opens a `hosted_sessions` row and the lab shows `running`; 15 minutes without typing stop it (`idle`);
+the month's time is counted and shown by `dojo status --quota`, H1 and `/v1/me`; a start with no hours
+left is refused; a session stops when the hours run out (`quota`); and E4 reaches Mailpit at 80 and at
+100 percent, once each. `hosted_labs_open` stays seeded `false`: `pre` and `pro` are opened from A3
+after M0b.
+
+**Rulings.** Each one is a decision of this section, with its reason.
+
+| # | Ruling | Why |
+|---|---|---|
+| R23 | The browser terminal is a WebSocket to the API (`GET /v1/labs/current/terminal`), which opens one stream to the runner over mTLS and copies bytes both ways. No browser reaches the runner: no `term.` hostname, no `/term` path on Caddy, no terminal ticket. This replaces the route of 1.1 and 1.3. | The API already holds the cookie session, the Origin rule and the per-learner budgets; the runner stays behind mTLS (R1, R21), and no signing key is shared between the two. Terminal traffic is keystrokes and screen text, small next to what the API already serves. |
+| R24 | The terminal stream is the one long-lived runner call. It sits outside R2: it changes no machine state, and a broken stream is closed and reopened by the page. | A terminal is a stream, not a step; nothing in the database depends on it. |
+| R25 | The SSH gateway is a Go SSH server in the runner process, in its own package and on its own listener (`DOJO_GATEWAY_PORT`, default 2222), bound to the runner's address on the compose network labeled `dojo.network=gateway` (found at start as in R21), never a wildcard. The runner runs with `net.ipv4.ip_forward=0`. In `pre` and `pro` an NLB TCP listener on port 22 forwards to it with the client IP preserved. | The gateway needs exactly what the runner has (a route into every machine network and the control key), so a separate task would hold the same root-on-every-machine power. An internal compose network cannot publish a port, so the gateway network is a normal one; with forwarding off, a machine that routes through the runner reaches nothing. Fargate cannot hold an Elastic IP and a task's public IP changes on restart, which would break the pinned host entry (R28); the NLB costs about USD 18 a month per environment. Port 22 may be blocked on a school network: the browser terminal is the way in there. |
+| R26 | The SSH user is the lab's `runner_id`. The gateway accepts a public key only if it equals, in canonical form, the `learner.pub` on that machine, read through the control SSH once per connection. An unknown or ended machine, an empty `learner.pub` and a wrong key are refused alike. The gateway keeps no key table. | The machine is the record: it holds the one key the API authorized for it (R10), a runner restart loses nothing (R1), and a stopped lab applies at the next connection. Routing by key alone would mix up two accounts that registered the same public key. |
+| R27 | The gateway reaches the machine as root with the control key. It accepts `session` channels only, and on them `pty-req`, `window-change`, `shell`, `exec`, `signal` and the `sftp` subsystem; it refuses `env`, agent and X11 forwarding, every global request (`tcpip-forward`) and `direct-tcpip`. | `dojo ssh` opens a root shell (2.5) and `dojo check` needs `exec`; the machine has no egress, so forwarding could only open paths into our side. The learner's private key never leaves their computer. |
+| R28 | The gateway host key is derived like a machine's (R12) with info `"dojo gateway ssh host key v1"`, served as `gateway_host_key` by the runner's health route, and pinned by the CLI in a dojo-owned known-hosts file. | No trust on first use and nothing to store; the seed already survives every certificate renewal. |
+| R29 | Activity is measured in the runner, per machine: a session opening (SSH or terminal) and any byte the learner sends (keystrokes, a paste, an `exec` script). Output from the machine never counts. | A forgotten `top` or `watch` would otherwise hold a machine, and the learner's hours, for the full 90 minutes. |
+| R30 | The runner keeps activity in memory only and serves it on the runner route `GET /v1/sessions`. One API task at a time (`pg_try_advisory_xact_lock(4, 2)`) polls it every `DOJO_MACHINE_ACTIVITY_SECONDS` (default 30, 5 to 300), writes `machines.last_activity_at`, opens sessions and decides idle stops, and only after a poll that succeeded. | The runner never calls the API (R1). A runner restart drops every connection anyway, so lost activity costs nothing; deciding only after a good poll means an unreachable runner never stops a learner who is typing. |
+| R31 | A `ready` or `running` lab with no activity for 15 minutes stops with `idle`, counted from `ready_at` when nobody ever connected. 15 and 90 minutes are constants, not flags. | Decided 2026-11-20 (1.3). The 90 minutes are part of R7's invariant, which a flag could break; the 15 minutes are a product rule that changes with a release, not a switch. |
+| R32 | A hosted session opens when the runner first reports a session on the machine: the poll inserts the `hosted_sessions` row and moves the machine to `running` in one transaction. It closes in the same transaction as the machine leaving `ready` or `running` for `stopping`, `destroyed` or `failed`, through a trigger on `machines`. One open session per machine. | 1.3: a session opens with the terminal and closes when the machine ends. Every ending path (stop, timers, idle, quota, suspension, the reconciler) passes through that update, so the trigger cannot be skipped; the destroy that follows is not the learner's time. |
+| R33 | A session counts entirely in the UTC calendar month of its `started_at`. | A session lasts at most 90 minutes, so the error is bounded, and the quota stays one sum per month. |
+| R34 | Free hosted time is `system_flags.free_hosted_h` (seeded 10) hours a month. A start is refused with `403 hours_used` when less than 60 seconds are left. When a session opens, `machines.quota_ends_at` is `started_at` plus the seconds left; a timer stops a `running` lab at that time with `quota`. | A learner holds one lab (R5) and only their own session spends their hours, so checking once at the start and once at the open is exact. A flag lets the operator cut free time if spend spikes; a missing or malformed value reads as 0, which stops starts, like the flags of 3.11. |
+| R35 | Until M8 every learner is Free. The quota resolves the plan in one function that returns `free` in M5b; the Supporter caps (`supporter_soft_cap_h` 60, `supporter_hard_cap_h` 100) are seeded and served, packs read as 0 seconds, and `403 fair_use_reached` is defined. Nothing reads `subscriptions`, `hour_packs` or `comp_grants`, which do not exist yet. Every M5b session is `counted_as = allowance`; M8 decides how a session that runs from the allowance into a pack becomes two rows (close one, open the next). | No plan code before the plans exist, but the wire shape is final, so the CLI, H1 and E4 do not change in M8. |
+| R36 | E4 is queued by one SQL function, `queue_hours_mail(learner, at)`, called by the session-close trigger and by the poll for every open session. It queues only the highest threshold reached (80, or 100 once under 60 seconds are left, as R34 counts it) that has no row yet; `ref` is `<learner id>:<YYYY-MM>:<80 or 100>`. E4 is a service email with no S3 toggle, and until M8 it names the reset date and local labs, not packs or Supporter. | One rule for both callers, and `(kind, ref)` sends each mail once. Offering what cannot be bought yet is a broken promise. |
+| R37 | `dojo check` on a hosted lab runs `check.sh` over the gateway without a reboot, and its result is a verdict like a local full check. | A reboot is a backend operation (a container restart, an EC2 reboot) with no runner step yet, and practice is self-reported (3.2); the exam reads its state outside the guest (M6b). A `reboot` step is the seam if a ticket needs it. |
+| R38 | A successful hosted start in the CLI sets the current ticket and fetches and caches its bundle, as a local start does. | `dojo check` needs `check.sh`, and `dojo hint` and `dojo status` need the current ticket. This changes 3.11's "fetches no bundle"; the bundle route and its budget are unchanged. |
+| R39 | A3 changes only the `value` of keys that already exist, through a typed registry (`internal/flags`) with a type and bounds per key; `supporter_soft_cap_h` may not exceed `supporter_hard_cap_h`. A change shows the current and new value, needs a reason, carries the value the form was drawn from (a change made meanwhile is refused), and writes `admin_audit` in the same transaction. A key outside the registry is shown read-only. | Flags gate money and capacity (3.7 counts any flag change as destructive). Keys arrive only with their migrations, so `dojo_admin` needs no insert or delete. |
+| R40 | The terminal WebSocket takes the cookie session only. Its `Origin` must equal `PUBLIC_ORIGIN`, and its `Sec-Fetch-Site`, when sent, must be `same-origin`; either failing is `403 csrf_rejected`. A bearer is `403 forbidden`. | A browser cannot add the CSRF header to a WebSocket handshake, so the Origin check is the CSRF check. The CLI reaches the machine over SSH, never through this route. |
+| R41 | The terminal is xterm.js: `@xterm/xterm` and `@xterm/addon-fit` only, at exact versions, loaded by a dynamic import on `/lab` only. The terminal lives on H1 (`/lab`) next to the ticket brief; L3 links to it. | Two packages and no other addon (1.2 supply chain), and no terminal code in another page's bundle. One page holds the one socket a lab needs. |
+| R42 | The runner allows at most 4 open connections per machine, SSH and terminal together; the gateway at most 256 authenticated and 64 unauthenticated connections in all, and 30 new connections a minute per client IP. | One learner with a few tabs and a check fits; a script that opens hundreds does not. |
+| R43 | The API announces the gateway: `DOJO_GATEWAY_ADDR` (`host:port`; required in `pre` and `pro`, `localhost:2222` locally). Without it the lab object has no `ssh` block. | The address a learner dials is a public name the runner cannot know. A random published port cannot be announced, so integration lanes pick a free port and pass it to both sides. |
+
+**Pieces.**
+
+| Piece | Where | What it does |
+|---|---|---|
+| Gateway | `internal/runner/gateway` | The SSH server: listener, key check (R26), channel policy (R27), limits (R42). Imports only an interface for the instance lookup and the control SSH. |
+| Activity | `internal/runner/activity` | The in-memory tracker of R29, fed by the gateway and the terminal route. |
+| Terminal (runner) | `internal/runner/routes` | The terminal route: a pty session over the control SSH, bridged to a WebSocket. |
+| Control SSH | `internal/runner/control` | Adds `ReadFile` (a fixed command that prints one allowlisted path, at most 16 KiB) and the gateway host key derivation. |
+| Wire types | `internal/runnerapi` | Sessions and health additions, the terminal dial for the API. |
+| API side | `internal/server` (`terminal.go`, `machineactivity.go`, `quota.go`, `email_e4.go`), `internal/server/repo` | The terminal route, the activity poll, the quota, the quota timer, E4. |
+| Flag registry | `internal/flags` | Keys, types, bounds and the operator-facing effect line; read by the API's flag readers and by A3. |
+| A3 | `internal/admin` (`flags.go`) | `/flags` screens. |
+| CLI | `internal/cli` (`hostedssh.go`), `internal/sshconfig` | The hosted `lab.Backend` (`Shell` and `Run` through the system `ssh`), the gateway host entry and known-hosts file, `status --quota`. |
+| Web | `app/src/components/Terminal.tsx` (lazy chunk), `app/src/pages/Lab.tsx` | The terminal and the new H1 states. |
+
+**The gateway.** Public key authentication only (no password, keyboard-interactive or `none`),
+`golang.org/x/crypto/ssh` default algorithms, handshake within 10 s, `MaxAuthTries` 3.
+
+- **User and lookup.** The user must be a canonical lower-case UUID, or the connection is refused
+  before any lookup. `Backend.List` (this scope, kind `lab`) gives the instance and its private IP; the
+  key is read with `control.ReadFile` once per connection, parsed with `internal/sshkey` and compared
+  with `ssh.PublicKey.Marshal`. Every offered key is checked against that one read.
+- **Onward.** One control SSH connection to the machine per learner connection. Each accepted channel
+  opens a matching session on the machine; the requests of R27 pass through, exit status and signals
+  come back. `pty-req` terms `xterm`, `xterm-256color`, `screen`, `screen-256color`, `tmux`,
+  `tmux-256color`, `vt100` and `linux` pass; any other becomes `xterm-256color`. Columns are 10 to
+  500, rows 5 to 200, an `exec` command at most 64 KiB, at most 4 channels per connection.
+- **Liveness.** A keepalive every 30 s; a connection with 3 unanswered is closed. When the machine is
+  destroyed the onward connection breaks and the gateway closes the learner's.
+- **Logs.** Connection id, `runner_id`, client IP, outcome, duration. Never key material, commands or
+  bytes.
+
+**Runner API additions.** Same rules as 3.11.
+
+| Route | Answer |
+|---|---|
+| `GET /v1/health` | adds `"gateway_host_key": "ssh-ed25519 AAAA..."` (authorized-keys form, no comment) |
+| `GET /v1/sessions` | `200 {"machines": [{"id", "sessions", "first_session_at", "last_activity_at"}]}`: every machine of this scope with a session since the runner started; `sessions` is the number open now. An entry goes when its machine is destroyed. |
+| `GET /v1/machines/{id}/terminal?cols=&rows=` | WebSocket upgrade (frames below), a pty session (`xterm-256color`, the given size) running `bash -l` as root over the control SSH. `400 bad_request` (bounds as above), `404 not_found`, `409 full` (R42), `502 backend_error`. |
+
+The terminal route clears the server's read and write deadlines after the upgrade (the mTLS server's
+`WriteTimeout` of 3.11 would cut the stream). It counts toward R42 and R29.
+
+**Terminal frames.** The same on both hops.
+
+- Client to server: binary frames are input bytes, at most 16 KiB each; text frames are JSON
+  `{"type": "resize", "cols", "rows"}` within the bounds above. Anything else closes with `4001`.
+- Server to client: binary frames are output; one text frame `{"type": "closed", "reason": "<reason>"}`
+  comes before any close the machine caused.
+- Close codes: `1000` the shell exited; `4000` the machine ended, reason `stopped`, `idle`, `quota`,
+  `expired`, `suspended`, `lost` or `ended`; `4001` protocol error; `4002` the runner stream broke
+  (reason `runner`). Read limit 64 KiB; a ping every 30 s (inside the ALB's 60 s idle timeout), closed
+  after 75 s without a pong.
+- The API relays frames unchanged. When the runner's stream ends without a reason, the API reads the
+  row's `end_reason` and sends it.
+- WebSocket library: `github.com/coder/websocket` on both hops, pinned in `go.mod` and justified in its
+  PR (no dependencies of its own; `golang.org/x/net/websocket` itself points to it).
+
+**API routes.**
+
+| Route | Credential | Budget | Answer | New errors |
+|---|---|---|---|---|
+| `GET /v1/labs/current/terminal?cols=&rows=` | cookie only (R40) | terminal: 10 opens a minute per learner | `101` and the stream | `400 bad_request` (not an upgrade, `cols` or `rows` missing or out of bounds), `403 forbidden` (a bearer), `403 csrf_rejected` (the Origin or `Sec-Fetch-Site` check, the code the auth and onboarding routes already use), `403 account_suspended`, `404 not_found` (no active lab, or no runner configured), `409 lab_not_ready` (queued, preparing, stopping), `502 runner_unavailable`, `503 terminal_full` (the runner's `409 full`) |
+| `POST /v1/labs` | as 3.11 | as 3.11 | as 3.11 | `403 hours_used` (`{"error": "hours_used", "resets_at": "..."}`), `403 fair_use_reached` (a Supporter at the hard cap; unreachable until M8) |
+
+- **Terminal order of checks:** authentication, a suspended learner, Origin, the budget, the query, the learner's active
+  row (`ready` or `running`), the runner dial, then the upgrade. The handler clears its deadlines with
+  `http.ResponseController`, as the stream route does. Caddy passes the upgrade under `/v1/*` with no
+  change; the Astro dev proxy for `/v1` sets `ws: true` for `make dev`.
+- **`POST /v1/labs`** reads the quota after the item and before the admission transaction.
+- **The `lab` object** adds `idle_stop_at`, `quota_ends_at` and `ssh`:
+
+```json
+{"id": "0194f0f2-...", "state": "running", "...": "the fields of 3.11",
+ "idle_stop_at": "2027-01-20T14:47:00Z", "quota_ends_at": "2027-01-20T15:40:00Z",
+ "ssh": {"host": "localhost", "port": 2222, "user": "0194f0f3-...", "host_key": "ssh-ed25519 AAAA..."}}
+```
+
+  `state` adds `running`. `ssh` is set only while `ready` or `running`, with `DOJO_GATEWAY_ADDR`
+  configured and the gateway host key known (read from the runner's health at start and again on the
+  next request after a failure); `user` is the row's `runner_id`. `idle_stop_at` is
+  `coalesce(last_activity_at, ready_at)` plus 15 minutes while `ready` or `running`, else null.
+  `quota_ends_at` is set while `running`. `end_reason` adds `idle` and `quota`. "Stops at" on every
+  surface is the earlier of `expires_at` and `quota_ends_at`.
+- **`GET /v1/me` adds `quota`** for an active learner, read fresh on every call:
+
+```json
+"quota": {"plan": "free", "month": "2027-01", "used_s": 12000, "allowance_s": 36000, "left_s": 24000,
+          "pack_left_s": 0, "soft_cap_s": null, "hard_cap_s": null, "state": "ok",
+          "resets_at": "2027-02-01T00:00:00Z"}
+```
+
+  `used_s` sums the month's `allowance` sessions, an open one up to now. Free: `allowance_s` is
+  `free_hosted_h` times 3,600, the caps are null. Supporter (from M8): `allowance_s` is the hard cap
+  and both caps are set. `left_s` is `max(0, allowance_s - used_s)` plus `pack_left_s`. `state` is
+  `ok`, `low` (Free at 80 percent, Supporter past the soft cap) or `out` (`left_s` under 60). Exam
+  time is never in it.
+
+**The activity poll.** One pass, under the class 4 lock `(4, 2)` held while calling the runner and
+never with a row lock, like the reconciler; row writes run in their own short transactions, each
+guarded on the state and `runner_id` it read.
+
+1. `GET /v1/sessions` (10 s). A failure is logged and ends the pass.
+2. A `ready` row with a reported session: insert the session (`started_at` is
+   `least(greatest(first_session_at, ready_at), clock_timestamp())`, so a runner clock ahead of the
+   database never puts a session in the future), set `running`, `last_activity_at` and `quota_ends_at` (from the
+   quota read in the same transaction), and send `event: machine`.
+3. A `running` row: `last_activity_at` becomes the later of its value and the report.
+4. Idle (R31): a `ready` or `running` row with `coalesce(last_activity_at, ready_at)` 15 minutes or
+   more in the past moves to `stopping` with `idle`, with `event: machine`.
+5. `queue_hours_mail` for every learner with an open session.
+
+Reports for ids no row holds are ignored. The poll sends `event: machine` only when a state changes,
+never for a new activity time.
+
+**Timers.** 3.11's expiry already covers `running`, and so does the suspension timer. One timer is
+added after expiry, so a tie reads `expired`: a `running` row whose `quota_ends_at` has passed moves
+to `stopping` with `quota`.
+
+**Table `hosted_sessions` (migration 00035).**
+
+| Column | Rule |
+|---|---|
+| `id` | uuid, `uuidv7()`. |
+| `org_id`, `learner_id` | Not null; `learner_id` cascades on delete. |
+| `machine_id` | References `machines (id)` `ON DELETE SET NULL`, so `prune_machines()` (30 days) never takes a session out of its month. |
+| `started_at` | Not null (R32); never later than the database clock at insert (the poll, step 2). |
+| `ended_at`, `seconds` | Null together while open (CHECK); `seconds` is `ended_at - started_at` in whole seconds, 0 to 14,400. |
+| `counted_as` | `allowance`, `pack` or `exam`, default `allowance` (R35; exam rows from M6a). |
+| `pack_id` | uuid, null; CHECK it is set only with `pack`. No foreign key until M8 creates `hour_packs`. |
+
+Indexes: unique `(machine_id)` where `ended_at IS NULL` (one open session per machine);
+`(learner_id, started_at)` for the month sum; `(started_at)` for the prune.
+`prune_hosted_sessions()` deletes rows started more than 13 months ago (fixed, one `DELETE`, `EXECUTE`
+revoked from everyone), called from `db/jobs/nightly.sql`.
+
+**The close trigger and E4 function (migration 00035).**
+
+- `close_hosted_session()`, `AFTER UPDATE OF state ON machines FOR EACH ROW WHEN (OLD.state IN
+  ('ready', 'running') AND NEW.state IN ('stopping', 'destroyed', 'failed'))`: on the machine's open
+  session sets `ended_at` to `greatest(clock_timestamp(), started_at)`, `seconds` to
+  `greatest(0, extract(epoch FROM ended_at - started_at))::int` and `updated_at`, so no clock skew can
+  fail the CHECK inside the ending update (which would block a stop, a timer or the reconciler), then calls
+  `queue_hours_mail` for it. `SECURITY INVOKER`, pinned `search_path`; it runs as `dojo_api`, which is
+  granted exactly the columns it writes.
+- `queue_hours_mail(learner uuid, at timestamptz)`: `SECURITY INVOKER`, pinned `search_path`, `EXECUTE`
+  to `dojo_api` only. It sums the learner's `allowance` sessions of the UTC month of `at` (open ones up
+  to `clock_timestamp()`), reads `free_hosted_h` (missing, malformed or 0: it queues nothing), and
+  inserts the highest threshold reached that has no row yet (100 when under 60 seconds are left, the
+  point where R34 refuses a start; else 80 at 80 percent), with the learner's address copied, `ON
+  CONFLICT (kind, ref) DO NOTHING`. A learner with no address gets nothing. M8 replaces the function to
+  resolve the plan, as the Go quota does.
+
+**Flags (seeded by 00035).** Read fresh where used, like the ceilings. A missing or malformed value
+reads as 0.
+
+| Key | Seed | Meaning |
+|---|---|---|
+| `free_hosted_h` | `10` | Free hosted hours a month (R34). |
+| `supporter_soft_cap_h` | `60` | Past it a Supporter is asked to buy a pack (1.3); served from M5b, applied from M8. |
+| `supporter_hard_cap_h` | `100` | A Supporter's hard stop (1.3); served from M5b, applied from M8. |
+
+**A3 system switches.** In the operator service, behind sign-in, with the 3.7 CSRF and Origin rules.
+
+- `GET /flags`: every `system_flags` row: key, value, the effect line, and the last change from
+  `admin_audit` (operator login, time, reason). A key outside the registry reads "Not editable here".
+- `GET /flags/{key}`: the current value, the effect line, a field for the new value (a checkbox for a
+  boolean, a number field with its bounds), a reason box and Change, which stays disabled until both
+  are filled.
+- `POST /flags/{key}`: form fields `value`, `expected` (the JSON value the page showed), `reason` (1 to
+  500 characters) and `csrf_token`. One `admin.WithAudit` transaction reads the row `FOR UPDATE`, checks
+  `expected` and the registry (and the soft and hard pair), updates `value` and `updated_at`, and writes
+  action `flag.set`, target type `flag`, target id the key, before `{"value": <old>}`, after
+  `{"value": <new>}`. Refusals redraw the form: "That value is out of range (0 to 500).", "The soft
+  cap cannot be above the hard cap (100).", "Someone changed this flag since you opened it. It is now
+  8.", "Write a reason." Success returns to `/flags` with "Changed hosted_labs_open to true."
+
+| Key | Type | Bounds | Effect line |
+|---|---|---|---|
+| `hosted_labs_open` | boolean | | "Learners can start hosted labs. Reaches every API task within 30 seconds; running labs are not stopped when it closes." |
+| `max_concurrent_machines` | integer | 0 to 500 | "Every running machine, warm ones included. Lowering it stops nothing: new starts wait in line." |
+| `max_free_lab_machines` | integer | 0 to 500 | "Lab machines learners hold. Lowering it stops nothing: new starts wait in line." |
+| `warm_pool_size` | integer | 0 to 50 | "Spare machines kept running so a start is fast. Each costs money while it waits." |
+| `free_hosted_h` | integer | 0 to 100 | "Free hosted hours a month. Applies to the next start; a running session keeps its stop time." |
+| `supporter_soft_cap_h` | integer | 1 to 744, at most the hard cap | "Supporter hours after which we ask for an hour pack." |
+| `supporter_hard_cap_h` | integer | 1 to 744, at least the soft cap | "Supporter hours after which hosted machines stop for the month." |
+| `ai_reviews_enabled` | boolean | | "Writing-task and feedback reviews. Reaches every API task within 30 seconds." |
+
+Later keys join the registry with the milestone that seeds them. A2 also shows the learner's hosted
+hours this month and their current machine (3.7).
+
+**E4.** Sent by the outbox (3.3) once `E4` is in its templated kinds, from `hello@` the domain. The
+reader takes the month and threshold from `ref`, the allowance from `free_hosted_h` at send time, and
+writes month and dates in English, UTC.
+
+- 80: subject "Most of your hosted hours for January are used". Body: "You have used 8 of your 10
+  hosted hours for January. When they run out, your hosted machine stops and you cannot start another
+  until 1 February. Local labs on your own computer have no limit. See your hours with dojo status
+  --quota or on <origin>/app/lab."
+- 100: subject "Your hosted hours for January are used up". Body: "You have used all 10 hosted hours
+  for January. Hosted machines are off for you until 1 February, when the hours reset. Local labs on
+  your own computer have no limit."
+
+**CLI.**
+
+- **`dojo start` (hosted).** After a `202` or `200` it sets the current ticket and fetches the bundle
+  (R38). Out of hours prints "You have used your 10 hosted hours for January. They reset on 1
+  February. Local labs on your own computer have no limit." and exits 1. When the lab is ready it
+  writes the `ssh dojo` entry from the lab's `ssh` block (replacing a local lab's entry in
+  `dojo_config`) and the host key in `dojo_known_hosts` (0600, dojo-owned, beside `dojo_config`), then
+  prints "Your hosted machine is ready. It stops at 14:32, or after 15 minutes without typing." and
+  "Connect with dojo ssh or ssh dojo." The entry:
+
+```
+Host dojo
+  HostName localhost
+  Port 2222
+  User <runner_id>
+  IdentityFile <the key the start sent>
+  IdentitiesOnly yes
+  UserKnownHostsFile <ssh dir>/dojo_known_hosts
+  StrictHostKeyChecking yes
+```
+
+- **`dojo ssh` (hosted).** It reads `GET /v1/labs/current`. `ready` or `running`: it refreshes the
+  entry, prints "You're on your hosted machine (no internet). Type exit to leave." and runs the system
+  `ssh -F <ssh dir>/dojo_config dojo` on the terminal (`-F`, so a broad `Host *` in the learner's own
+  config cannot interfere). Queued or preparing: "Your hosted machine is not ready yet. dojo status
+  shows where it is." A skipped `key` step: "This hosted machine has no SSH key on it, because it was
+  started from the web. Use the terminal on the lab page, or run dojo stop and start it again here."
+  No `ssh` binary: "dojo ssh needs the ssh command (OpenSSH)." When `ssh` exits non-zero the CLI reads
+  the lab once: ended `idle` prints "Your hosted machine stopped after 15 minutes without typing. Your
+  work in the repo is safe.", `quota` "Your hosted hours for January are used up, so the machine
+  stopped. They reset on 1 February.", `expired` "Your hosted machine reached its 90 minute limit."; a
+  lab still running prints "If ssh said Permission denied: the machine has the key of the computer that
+  started it. Run dojo stop, then dojo start --hosted here."
+- **`dojo check` (hosted).** "Checking on your hosted machine. Hosted labs check without a reboot."
+  It runs `ssh -F <ssh dir>/dojo_config dojo bash -s` with `check.sh` on stdin (120 s), then does what
+  a local full check does: the `check.run` event, the last output, the pass commit (R37). `--quick` is
+  accepted and changes nothing.
+- **`dojo status`.** The hosted line gives the earlier stop time and, while running, "or after 15
+  minutes without typing". `--quota` reads `/v1/me`: "Hosted hours this month: 3 h 20 min used of 10 h,
+  6 h 40 min left. They reset on 1 February."; `out`: "Hosted hours this month: all 10 h used. They
+  reset on 1 February. Local labs on your own computer have no limit."; with caps set (M8): "Hosted
+  hours this month: 61 h used. Fair use: past 60 h we ask you to buy an hour pack, and hosted machines
+  stop at 100 h. They reset on 1 February." Logged out: "Hosted hours need dojo login." No answer:
+  "Hosted hours: unknown (the API did not answer)." Durations read "45 min", "3 h 20 min", "10 h".
+
+**Web.** H1 at `/lab` adds these states to 3.11's. While `ready` or `running` the page refetches
+`GET /v1/labs/current` every 60 s, so `idle_stop_at` stays fresh, and reads the quota from `/v1/me`.
+
+| State | H1 shows |
+|---|---|
+| ready, running (computer) | The ticket title and brief on the left; on the right the terminal labeled "Hosted machine, no internet", "Stops at 14:32" and Stop; below, "Hosted hours left this month: 6 h 40 min." |
+| ready, running (under 768 px) | "Your machine is ready. The terminal needs a computer: open this page on one." and Stop. No socket opens. |
+| idle warning | From 3 minutes before `idle_stop_at`: "Nothing typed for a while. This machine stops at 14:47 unless you type." |
+| quota warning | From 10 minutes before `quota_ends_at`: "Your hosted hours run out at 14:40. The machine stops then." |
+| connection dropped, lab still active | "The connection to your machine dropped." and Reconnect, after one automatic retry at 2 s. |
+| ended `idle` | "It stopped after 15 minutes without typing." with 3.11's stopped text. |
+| ended `quota`, or a start refused with `hours_used` (also on L3) | "You have used your hosted hours for January. They reset on 1 February. Local labs on your own computer have no limit." No Start again. |
+
+The terminal uses JetBrains Mono (already a dependency), 5,000 lines of scrollback, and a "Screen
+reader mode" switch (xterm's `screenReaderMode`, remembered per browser in `localStorage`, every read
+and write in a try/catch). Tab belongs to the shell, so the line above the terminal says "Press
+Ctrl+Shift+X to leave the terminal" and that shortcut moves focus to Stop. Warnings are a polite live
+region and always text (section 4). The socket URL is the page's own origin with `ws` or `wss`. L3 with
+a ready or running hosted lab shows "Open the terminal", a link to `/lab`.
+
+**Deleting an account and suspension.** `hosted_sessions.learner_id` cascades, so `delete_learner`
+needs no change. A suspended learner's running lab is stopped by 3.11's timer, which closes the session
+through the trigger; their terminal open is `403 account_suspended`.
+
+**Tables and migrations.** Each migration states its grants (3.7); the renumbering rule of 3.10
+applies.
+
+| Migration | Change | `dojo_api` | `dojo_admin` |
+|---|---|---|---|
+| 00034 (PR 1) | `machines.last_activity_at`, `machines.quota_ends_at` (timestamptz, null); `end_reason` CHECK adds `idle` and `quota` (both end `destroyed`) | `UPDATE (last_activity_at, quota_ends_at)` added | none new (`SELECT` already) |
+| 00035 (PR 2) | `hosted_sessions` with its CHECKs and indexes; `close_hosted_session()` and its trigger; `queue_hours_mail()`; `prune_hosted_sessions()` in `db/jobs/nightly.sql`; flags `free_hosted_h`, `supporter_soft_cap_h`, `supporter_hard_cap_h` | `SELECT`; `INSERT (org_id, learner_id, machine_id, started_at, counted_as)`; `UPDATE (updated_at, ended_at, seconds)`; no `DELETE`; `EXECUTE` on `queue_hours_mail` | `SELECT` (A2) |
+| 00036 (PR 3) | `system_flags` writable by the operator service | none (still `SELECT` only) | `UPDATE (value, updated_at)`; no `INSERT` or `DELETE` |
+
+The grants test covers all three, including `dojo_api` refused on `UPDATE system_flags` and on
+`DELETE FROM hosted_sessions`, and `dojo_admin` refused on `INSERT INTO system_flags`.
+
+**Test plan.** On the local stack. Tests open `hosted_labs_open` and age rows (`ready_at`,
+`last_activity_at`, `quota_ends_at`, closed sessions) with the migration-role connection, as in 3.11;
+no clock override exists in the product.
+
+- Gateway: a Go SSH client against the published port gets a root shell (`id -u` is 0) with the
+  authorized key; another machine's `runner_id`, an unknown one, a wrong key and a lab with an empty
+  `learner.pub` are refused alike; `tcpip-forward`, `direct-tcpip`, `env` and agent requests are
+  refused; `sftp` works; the 5th connection to one machine is refused; the host key equals the health
+  route's `gateway_host_key`.
+- Isolation, added to 3.11's: a machine cannot reach the gateway listener, and a machine that routes
+  through the runner's address reaches neither the internet nor `api` (`ip_forward` 0).
+- Terminal: a WebSocket through Caddy with a session cookie echoes a command, resizes, and closes with
+  `4000` and `stopped` when the lab is stopped; a wrong `Origin`, a bearer, no lab, a queued lab and an
+  11th open in a minute get their codes.
+- Activity and sessions: the first SSH connection opens one session and `running`; typing moves
+  `last_activity_at`, output alone does not; an aged row stops with `idle` and its session closes with
+  its seconds; a ready row nobody joins stops after its aged `ready_at`; a failed activity poll stops
+  nothing.
+- Clock skew: a runner whose clock is ahead (a `first_session_at` in the future) gets a session that
+  starts at the database time, and stopping that lab, its timers and the reconciler still end it with
+  `seconds` 0 or more.
+- Quota: closed sessions summing to 9 h 58 min make the next session's `quota_ends_at` two minutes
+  after it opens, the aged row stops with `quota`, the next start is `403 hours_used`; a session started
+  on the last day of a month counts in that month (SQL with fixed times); `/v1/me` `quota` matches the
+  sums in each case.
+- E4: 80 and 100 percent each arrive in Mailpit once, across repeated polls and the close trigger; only
+  100 when both are crossed at once; none for a learner with no address.
+- A3: a flag change writes the row and its audit row in one transaction; a stale `expected`, a value
+  out of bounds, a soft cap over the hard cap and an empty reason change nothing; opening
+  `hosted_labs_open` reaches `POST /v1/labs`.
+- CLI: `dojo start --hosted`, `dojo ssh` (non-interactive through a pseudo-terminal), `dojo check`
+  passing a fixture ticket with its `check.run` event, `dojo status --quota`.
+- End to end: A3 opens hosted labs, the CLI starts, connects, checks; the browser end-to-end profile
+  opens `/app/lab`, types `echo ok` and reads `ok`; idle and quota stops follow.
+
+**Build order.** Small PRs, one concern each, under about 300 lines of code where possible, tests and
+docs in each; one open PR per lane; integration lanes pass `IT_PROJECT=dojo-it-<lane>` and, from PR 8,
+pick their own gateway port (R43).
+
+| PR | Lane | Concern | Needs |
+|---|---|---|---|
+| 1 | api | Migration 00034 | |
+| 2 | api | Migration 00035 (`hosted_sessions`, the trigger, `queue_hours_mail`, the prune, the three flags), the grants test | 1 |
+| 3 | admin | Migration 00036 and `internal/flags` (the registry, parsing and bounds) | |
+| 4 | api | The API's flag readers (`ai_reviews_enabled`, `hosted_labs_open`, the ceilings) move onto `internal/flags` | 3 |
+| 5 | runner | `control.ReadFile`, the gateway host key (R28), `gateway_host_key` on health | |
+| 6 | runner | `internal/runner/activity` and `GET /v1/sessions` | |
+| 7 | gateway | The gateway server: listener by label, the key check, channel policy, limits; unit tests against an in-process SSH server | 5, 6 |
+| 8 | gateway | Compose: the `gateway` network, the published port, `ip_forward` 0, `DOJO_GATEWAY_ADDR` on the API, the per-lane port in `make test-integration`; integration tests of the gateway and the two isolation checks | 7 |
+| 9 | runner | The terminal route over mTLS and `github.com/coder/websocket` | 6 |
+| 10 | api | Runner adapter additions (sessions, terminal dial, host key cache), the `lab` object fields, `running` in the view | 1, 5, 6 |
+| 11 | api | The quota (plan function, month sum, `/v1/me` `quota`), `403 hours_used` on `POST /v1/labs`, the quota timer | 2, 10 |
+| 12 | api | The activity poll (lock `(4, 2)`): sessions, `last_activity_at`, idle stop, `queue_hours_mail` | 11 |
+| 13 | api | `GET /v1/labs/current/terminal`: checks, budget, relay, close reasons; the Astro dev proxy `ws: true` | 9, 10 |
+| 14 | mail | The E4 template and its sender wiring | 2 |
+| 15 | cli | The hosted `lab.Backend` over the system `ssh`, the gateway entry and known-hosts file, `dojo ssh`, the start's current ticket and bundle (R38), ready copy | 8, 10 |
+| 16 | cli | `dojo check` on a hosted lab, the reasons after `ssh` exits | 15 |
+| 17 | cli | `dojo status --quota`, the out-of-hours start copy | 11, 15 |
+| 18 | web | `@xterm/xterm` and `@xterm/addon-fit` (pinned, justified), `Terminal.tsx` as a lazy chunk, the frame protocol, reconnect, screen reader mode | |
+| 19 | web | H1 ready and running with the terminal, warnings, new endings, hours line (the `quota` of `/v1/me`), phone copy; L3 "Open the terminal" | 11, 13, 18 |
+| 20 | admin | A3 `/flags` screens with confirm, reason and audit | 2, 3 |
+| 21 | admin | A2 hosted hours and current machine | 2 |
+| 22 | api | End-to-end integration test: A3 opens, CLI start, `dojo ssh`, `dojo check`, the browser terminal, idle and quota stops, E4 | 4, 8, 12, 13, 14, 16, 17, 19, 20, 21 |
+| 23 | docs | Close-out: README and runbook for `DOJO_GATEWAY_PORT`, `DOJO_GATEWAY_ADDR`, `DOJO_MACHINE_ACTIVITY_SECONDS`, A3 and opening `hosted_labs_open`; `docs/plan.md` M5b done; the card's `next_gate` | 22 |
+
+Lanes start in parallel at once: api (1), admin (3), runner (5, 6), web (18); mail starts after PR 2,
+gateway after PRs 5 and 6. Migration order is 00034 (PR 1), 00035 (PR 2), 00036 (PR 3); if PR 3 merges
+first it takes 00034 and the others renumber. Size watch: PRs 7, 12, 13 and 15 are the largest; a
+builder who finds one over about 300 lines splits it along the same seams (for example the limits out
+of PR 7) and records the split here.
+
 ## 4. Accessibility carried into the build
 
 - Dialogs (palette, install sheet, danger zone) trap focus, restore it on close, close on Escape.
@@ -3244,6 +3647,20 @@ not designed here.
   cgroup2 mount is then read-only and systemd exits. `writable-cgroups=true` fixes it without
   `SYS_ADMIN`, at the cost recorded in R18.
 
+**Inside this document, resolved by the M5b contracts (section 3.12, 2026-12-03).**
+
+- Sections 1.1 and 1.3 sent the browser terminal straight to the runner (a `term.` hostname, a
+  one-minute ticket). It goes through the API, which streams it to the runner over mTLS (R23).
+- Section 1.3 left the gateway's public endpoint to M5b: an NLB on port 22, since a Fargate task cannot
+  keep an Elastic IP (R25).
+- Section 2.8 put the terminal on the ticket page; it lives on H1 (`/lab`) next to the ticket, and L3
+  links to it (R41).
+- Sections 2.5 and 2.8 had a hosted `dojo check` reboot like a local one; there is no reboot step for
+  hosted machines yet, so it checks without one (R37).
+- Sections 2.5 and 2.8 offered "Buy 10 hours" and "Become a supporter" when hours run low; nothing can
+  be bought before M8, so until then the copy names the reset date and local labs (R36).
+- Section 3.11 had a hosted start fetch no bundle; `dojo check` needs `check.sh`, so it does (R38).
+
 ## 7. Open questions
 
 Answered on 2026-11-20 and applied above: exam rubric scoring with operator confirmation of passes
@@ -3339,9 +3756,9 @@ parallel (section 5).
   limits, H1 on the web and in the CLI (migrations 00032 and 00033). Hosted labs stay closed to
   learners (`hosted_labs_open` false) until M5b. The `ec2` backend, the Packer AMI and the first
   isolation test on EC2 are M0b.
-- **M5b: Gateway and browser terminal.** SSH gateway, the browser terminal, `dojo ssh` and
+- **M5b: Gateway and browser terminal.** The contracts and the PR order are in section 3.12. SSH gateway, the browser terminal, `dojo ssh` and
   `dojo check` on hosted labs, `hosted_sessions` and idle stop, opening `hosted_labs_open`, free hours, Supporter fair-use caps in the quota, `dojo status
-  --quota` and E4. Operator A3 system switches (the machine ceilings and caps start here).
+  --quota` and E4. Operator A3 system switches (the machine ceilings and caps start here). Migrations 00034 to 00036.
 - **M6a: Exam clock and results.** Exam definition and items, preflight, work-day screens and
   states, server clock and sweeper, answer autosave, submit, defend, results published
   automatically through `publish_attempt` (the local compose seed turns `pass_review_required`

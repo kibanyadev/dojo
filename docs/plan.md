@@ -31,7 +31,7 @@ the order, the target dates and the status. Tracked on the [kibanyadev GitHub Pr
 | M3 | Onboarding O0 to O5, `dojo doctor` checks, welcome email (Mailpit) | 2027-01-03 | done |
 | M4 | Between tickets: writing tasks, quizzes, simulated feedback round, practice, inbox, belt marks, PWA | 2027-01-17 | done |
 | M5a | Runner and pool on the local container backend only, mTLS, queue and ceilings, lifetime cap, H1 (web and CLI); hosted labs stay closed to learners until M5b (contracts in design 3.11) | 2027-01-24 | done |
-| M5b | SSH gateway, browser terminal, hosted sessions and idle stop, hosted hours and quotas, hosted labs open; operator A3 system switches | 2027-01-31 | |
+| M5b | SSH gateway, browser terminal, hosted sessions and idle stop, hosted hours and quotas, hosted labs open; operator A3 system switches (contracts in design 3.12) | 2027-01-31 | |
 | M6a | Exam clock, work-day screens and states, submit, results, role pass, track record; operator void | 2027-02-14 | |
 | M6b | Checker spike, outside-the-guest checks, rubric, passes pending review, operator A1 review queue, appeals | 2027-02-28 | |
 | M7 | AI hint button on the local AI stand-in, caps and output guard | 2027-03-07 | |
