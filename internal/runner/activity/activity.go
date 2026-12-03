@@ -32,7 +32,10 @@ func New(now func() time.Time) *Tracker {
 }
 
 // Open records a session opening on the machine: it counts as activity.
-func (t *Tracker) Open(id string) {
+func (t *Tracker) Open(id string) { t.TryOpen(id, 0) }
+
+// TryOpen is Open unless limit sessions (limit > 0) are already open on the machine (R42); it reports whether it opened.
+func (t *Tracker) TryOpen(id string, limit int) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	at := t.now().UTC()
@@ -41,8 +44,12 @@ func (t *Tracker) Open(id string) {
 		e = &Entry{ID: id, FirstSessionAt: at}
 		t.m[id] = e
 	}
+	if limit > 0 && e.Sessions >= limit {
+		return false
+	}
 	e.Sessions++
 	e.LastActivityAt = at
+	return true
 }
 
 // Close records a session ending. It is not activity, and an unknown machine or one with no open session is ignored.

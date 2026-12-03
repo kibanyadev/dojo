@@ -30,7 +30,7 @@ func (q *Queries) EmailTryLock(ctx context.Context, arg EmailTryLockParams) (boo
 }
 
 const getEmailForSend = `-- name: GetEmailForSend :one
-SELECT id, learner_id, kind, to_address FROM email_outbox
+SELECT id, learner_id, kind, ref, to_address FROM email_outbox
 WHERE id = $1 AND sent_at IS NULL AND to_address IS NOT NULL
 `
 
@@ -38,6 +38,7 @@ type GetEmailForSendRow struct {
 	ID        pgtype.UUID
 	LearnerID pgtype.UUID
 	Kind      string
+	Ref       string
 	ToAddress pgtype.Text
 }
 
@@ -49,6 +50,7 @@ func (q *Queries) GetEmailForSend(ctx context.Context, id pgtype.UUID) (GetEmail
 		&i.ID,
 		&i.LearnerID,
 		&i.Kind,
+		&i.Ref,
 		&i.ToAddress,
 	)
 	return i, err

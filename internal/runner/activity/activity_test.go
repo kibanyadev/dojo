@@ -114,3 +114,25 @@ func TestConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestTryOpenHonorsTheLimit(t *testing.T) {
+	tr := New(nil)
+	for i := 0; i < 4; i++ {
+		if !tr.TryOpen("m", 4) {
+			t.Fatalf("open %d refused", i)
+		}
+	}
+	if tr.TryOpen("m", 4) {
+		t.Fatal("fifth open accepted")
+	}
+	if got := tr.Snapshot()[0].Sessions; got != 4 {
+		t.Fatalf("sessions = %d, want 4", got)
+	}
+	tr.Close("m")
+	if !tr.TryOpen("m", 4) {
+		t.Fatal("open refused after a close")
+	}
+	if !tr.TryOpen("other", 4) {
+		t.Fatal("the limit is per machine")
+	}
+}
