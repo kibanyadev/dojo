@@ -2,14 +2,15 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { AppFrame } from '../components/AppFrame';
+import { HostedMachine } from '../components/HostedMachine';
 import { Mentor } from '../components/Mentor';
 import { ReportDialog } from '../components/ReportDialog';
 import {
   announcement,
-  clockTime,
   endedOutcome,
   failedOutcome,
   fetchLab,
+  hoursUsedText,
   labProgress,
   LAB_KEY,
   LAB_MESSAGES,
@@ -197,7 +198,13 @@ export function LabPage({ me }: { me: Me }) {
 
 function LabBody({ me }: { me: Me }) {
   const queryClient = useQueryClient();
-  const lab = useQuery({ queryKey: LAB_KEY, queryFn: fetchLab, retry: false });
+  // A ready or running lab is read every minute so `idle_stop_at` stays fresh (3.12).
+  const lab = useQuery({
+    queryKey: LAB_KEY,
+    queryFn: fetchLab,
+    retry: false,
+    refetchInterval: (q) => (q.state.data?.state === 'ready' || q.state.data?.state === 'running' ? 60_000 : false),
+  });
   const data = lab.data;
   const open = me.hosted_open === true;
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -207,7 +214,8 @@ function LabBody({ me }: { me: Me }) {
   const [reporting, setReporting] = useState(false);
 
   // When the state changes under the learner's hands (the button they pressed is gone), focus moves to the new heading.
-  const stateNow = lab.isSuccess ? `${data?.id ?? 'none'}:${data?.state ?? 'none'}` : null;
+  // Ready to running is the learner's own typing: focus stays in the terminal.
+  const stateNow = lab.isSuccess ? `${data?.id ?? 'none'}:${data?.state === 'running' ? 'ready' : (data?.state ?? 'none')}` : null;
   useEffect(() => {
     if (stateNow === null) return;
     if (seen.current !== null && seen.current !== stateNow) headingRef.current?.focus();
@@ -233,7 +241,7 @@ function LabBody({ me }: { me: Me }) {
     }
     // Someone else's start won the race: show whichever lab is running.
     if (result.reason === 'lab_open') void queryClient.invalidateQueries({ queryKey: LAB_KEY });
-    setProblem(LAB_MESSAGES[result.reason]);
+    setProblem(result.reason === 'hours_used' ? hoursUsedText(me.quota) : LAB_MESSAGES[result.reason]);
   }
 
   async function act(run: () => Promise<LabResult>) {
@@ -343,33 +351,19 @@ function LabBody({ me }: { me: Me }) {
         {aside}
       </>
     );
-  } else if (data.state === 'ready') {
+  } else if (data.state === 'ready' || data.state === 'running') {
     title = 'Your machine is ready';
-    body = (
+    const stop = (
       <>
-        <section aria-labelledby="lab-ready" className={card}>
-          <h2 id="lab-ready" className="m-0 text-[17px] font-extrabold">
-            Your machine is ready.
-          </h2>
-          <p className="m-0 text-[15px] text-fg2">{data.item_title}</p>
-          {data.expires_at && (
-            <p className="m-0 flex items-center gap-2 font-mono text-sm text-fg">
-              <Tick />
-              Stops at {clockTime(data.expires_at)}
-            </p>
-          )}
-          <div className="flex flex-wrap items-center gap-3">
-            <button type="button" disabled={busy} aria-busy={busy} onClick={() => void act(stopLab)} className={ghostBtn}>
-              {busy ? 'Stopping...' : 'Stop'}
-            </button>
-            {alert}
-          </div>
-        </section>
-        {aside}
+        <button type="button" disabled={busy} aria-busy={busy} onClick={() => void act(stopLab)} className={ghostBtn}>
+          {busy ? 'Stopping...' : 'Stop'}
+        </button>
+        {alert}
       </>
     );
+    body = <HostedMachine lab={data} stop={stop} onEnded={() => void queryClient.invalidateQueries({ queryKey: LAB_KEY })} />;
   } else if (data.state === 'stopping' || data.state === 'ended') {
-    const out = endedOutcome(data.end_reason);
+    const out = endedOutcome(data.end_reason, me.quota);
     title = out.title.replace(/\.$/, '');
     body = (
       <>
@@ -380,7 +374,7 @@ function LabBody({ me }: { me: Me }) {
           <p className="m-0 text-[15px] leading-[1.55] text-fg2">{data.state === 'stopping' ? 'Your work in the repo is safe.' : out.detail}</p>
           {data.state === 'ended' && (
             <div className="flex flex-wrap items-center gap-3">
-              {retry('Start again')}
+              {data.end_reason !== 'quota' && retry('Start again')}
               {back}
               {alert}
             </div>
@@ -418,7 +412,7 @@ function LabBody({ me }: { me: Me }) {
   return (
     <>
       {live}
-      <Frame title={title} tag={tag} headingRef={headingRef}>
+      <Frame title={title} tag={tag} headingRef={headingRef} aside={data.state !== 'ready' && data.state !== 'running'}>
         {body}
       </Frame>
       {reporting && <ReportDialog kind="broken_ticket" itemId={data.item_id} onClose={() => setReporting(false)} onSignedOut={() => queryClient.setQueryData(ME_KEY, null)} />}

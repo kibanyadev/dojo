@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { announcement, clockTime, endedOutcome, failedOutcome, fetchLab, labProgress, startLab, stopLab, type HostedLab, type StepState } from './lab';
+import { announcement, clockTime, endedOutcome, failedOutcome, fetchLab, hoursLeftText, hoursLine, hoursUsedText, labProgress, labWarnings, startLab, stopLab, stopsAt, type HostedLab, type StepState } from './lab';
+import type { Quota } from './me';
 import { resetReadBlock } from './read';
 
 function lab(over: Partial<HostedLab> = {}, steps: [StepState, StepState, StepState, StepState] = ['done', 'done', 'active', 'waiting']): HostedLab {
@@ -99,6 +100,8 @@ describe('the lab routes', () => {
     expect(await startLab('x/y')).toEqual({ ok: false, reason: 'suspended' });
     answer(401, {});
     expect(await startLab('x/y')).toEqual({ ok: false, reason: 'signed_out' });
+    answer(403, { error: 'hours_used', resets_at: '2027-02-01T00:00:00Z' });
+    expect(await startLab('x/y')).toEqual({ ok: false, reason: 'hours_used' });
     answer(404, {});
     expect(await startLab('x/y')).toEqual({ ok: false, reason: 'not_found' });
     answer(429, {});
@@ -118,5 +121,57 @@ describe('the lab routes', () => {
     expect(await stopLab()).toEqual({ ok: false, reason: 'signed_out' });
     answer(500, {});
     expect(await stopLab()).toEqual({ ok: false, reason: 'failed' });
+  });
+});
+
+const quota = (over: Partial<Quota> = {}): Quota => ({ plan: 'free', month: '2027-01', used_s: 12000, allowance_s: 36000, left_s: 24000, state: 'ok', resets_at: '2027-02-01T00:00:00Z', ...over });
+
+describe('hours', () => {
+  it('words the time left', () => {
+    expect(hoursLeftText(24000)).toBe('6 h 40 min');
+    expect(hoursLeftText(2700)).toBe('45 min');
+    expect(hoursLeftText(36000)).toBe('10 h');
+    expect(hoursLeftText(0)).toBe('0 min');
+  });
+
+  it('shows the hours line in its three states', () => {
+    expect(hoursLine(quota())).toBe('Hosted hours left this month: 6 h 40 min.');
+    expect(hoursLine(quota({ state: 'low', left_s: 5400 }))).toBe('Hosted hours left this month: 1 h 30 min. They are running low.');
+    expect(hoursLine(quota({ state: 'out', left_s: 0 }))).toBe('You have used your hosted hours for January. They reset on 1 February. Local labs on your own computer have no limit.');
+  });
+
+  it('falls back to a generic month when the quota is unknown', () => {
+    expect(hoursUsedText()).toBe('You have used your hosted hours for this month. Local labs on your own computer have no limit.');
+  });
+});
+
+describe('endings and warnings', () => {
+  it('words idle and quota endings', () => {
+    expect(endedOutcome('idle').detail).toBe('It stopped after 15 minutes without typing. Your work in the repo is safe.');
+    expect(endedOutcome('quota', quota()).detail).toBe('You have used your hosted hours for January. They reset on 1 February. Local labs on your own computer have no limit. Your work in the repo is safe.');
+    expect(endedOutcome('idle').title).toBe('Your machine has stopped.');
+  });
+
+  it('warns 3 minutes before idle and 10 before the hours run out, and not earlier', () => {
+    const l = lab({ state: 'running', idle_stop_at: '2027-01-20T14:47:00Z', quota_ends_at: '2027-01-20T14:40:00Z' });
+    const at = (hhmm: string) => Date.parse(`2027-01-20T${hhmm}:00Z`);
+    expect(labWarnings(l, at('14:29'))).toEqual([]);
+    expect(labWarnings(l, at('14:30'))).toEqual([expect.stringMatching(/^Your hosted hours run out at \d\d:\d\d\. The machine stops then\.$/)]);
+    expect(labWarnings(l, at('14:44'))).toHaveLength(2);
+    expect(labWarnings(l, at('14:44'))[0]).toMatch(/^Nothing typed for a while\. This machine stops at \d\d:\d\d unless you type\.$/);
+  });
+
+  it('warns only while the lab is up', () => {
+    expect(labWarnings(lab({ state: 'ended', idle_stop_at: '2027-01-20T14:47:00Z' }), Date.parse('2027-01-20T14:46:00Z'))).toEqual([]);
+  });
+
+  it('stops at the earlier of the limit and the hours', () => {
+    expect(stopsAt(lab({ expires_at: '2027-01-20T15:00:00Z', quota_ends_at: '2027-01-20T14:40:00Z' }))).toBe('2027-01-20T14:40:00Z');
+    expect(stopsAt(lab({ expires_at: '2027-01-20T14:32:00Z', quota_ends_at: null }))).toBe('2027-01-20T14:32:00Z');
+    expect(stopsAt(lab())).toBeNull();
+  });
+
+  it('announces a running lab like a ready one', () => {
+    expect(announcement(lab({ state: 'running' }))).toBe('Your machine is ready.');
   });
 });

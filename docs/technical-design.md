@@ -3471,7 +3471,8 @@ Host dojo
 | State | H1 shows |
 |---|---|
 | ready, running (computer) | The ticket title and brief on the left; on the right the terminal labeled "Hosted machine, no internet", "Stops at 14:32" and Stop; below, "Hosted hours left this month: 6 h 40 min." |
-| ready, running (under 768 px) | "Your machine is ready. The terminal needs a computer: open this page on one." and Stop. No socket opens. |
+| ready, running (under 768 px) | "Your machine is ready. The terminal needs a computer: open this page on one." with the ticket title, "Stops at 14:32", Stop and the warnings below. No socket opens. |
+| hours line, low | When `quota.state` is `low`: "Hosted hours left this month: 1 h 30 min. They are running low." (the normal line plus the second sentence). |
 | idle warning | From 3 minutes before `idle_stop_at`: "Nothing typed for a while. This machine stops at 14:47 unless you type." |
 | quota warning | From 10 minutes before `quota_ends_at`: "Your hosted hours run out at 14:40. The machine stops then." |
 | connection dropped, lab still active | "The connection to your machine dropped." and Reconnect, after one automatic retry at 2 s. |
@@ -3483,7 +3484,7 @@ reader mode" switch (xterm's `screenReaderMode`, remembered per browser in `loca
 and write in a try/catch). Tab belongs to the shell, so the line above the terminal says "Press
 Ctrl+Shift+X to leave the terminal" and that shortcut moves focus to Stop. Warnings are a polite live
 region and always text (section 4). The socket URL is the page's own origin with `ws` or `wss`. L3 with
-a ready or running hosted lab shows "Open the terminal", a link to `/lab`.
+a ready or running hosted lab shows "Open the terminal", a link to `/lab`, on every ticket and whatever the learner's hosted default.
 
 **Deleting an account and suspension.** `hosted_sessions.learner_id` cascades, so `delete_learner`
 needs no change. A suspended learner's running lab is stopped by 3.11's timer, which closes the session
