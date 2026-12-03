@@ -3224,7 +3224,7 @@ after M0b.
 - **Build notes (PR 7).** `pty-req` and `window-change` sizes outside the bounds are clamped, not refused.
   A `signal` passes only for the names of RFC 4254 that a shell can receive. One channel runs one of
   `shell`, `exec` or `subsystem`. The runner starts without a gateway, and logs a warning, when it is on no
-  network labeled `dojo.network=gateway` (the compose network arrives in PR 8); a malformed or doubled gateway
+  network labeled `dojo.network=gateway` (the compose `gateway` network, PR 8); a malformed or doubled gateway
   network stops it. The per-machine limit (4, through `activity.TryOpen`) ships with the server; the totals
   of 256 and 64 and the 30 a minute per IP follow in their own PR.
 

@@ -7,9 +7,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +172,26 @@ stat -c '%n %a %u:%g' /usr/local/lib/dojo /usr/local/lib/dojo/host_ed25519 /usr/
 	}
 	if !strings.Contains(out, "state=running") && !strings.Contains(out, "state=degraded") {
 		t.Errorf("systemd state: %q", out)
+	}
+
+	// ReadFile's size limit is enforced by its real command: 16 KiB reads, one byte more is an error.
+	ctl, err := control.NewClient(key, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const learnerPub = "/usr/local/lib/dojo/learner.pub"
+	for _, c := range []struct {
+		size int
+		ok   bool
+	}{{control.MaxFileSize, true}, {control.MaxFileSize + 1, false}} {
+		fill := "head -c " + strconv.Itoa(c.size) + " /dev/zero | tr '\\0' a > " + learnerPub
+		if res, err := be.Exec(ctx, inst, backend.ExecRequest{Script: []byte(fill), Timeout: 15 * time.Second}); err != nil || res.ExitCode != 0 {
+			t.Fatalf("fill %d: %+v, %v", c.size, res, err)
+		}
+		got, err := ctl.ReadFile(ctx, net.JoinHostPort(inst.PrivateIP, "22"), id.String(), learnerPub)
+		if (err == nil) != c.ok || (c.ok && len(got) != c.size) {
+			t.Errorf("ReadFile of %d bytes = %d bytes, %v; want ok=%v", c.size, len(got), err, c.ok)
+		}
 	}
 
 	if l, err := be.List(ctx); err != nil || len(l) != 1 || l[0].MachineID != id || l[0].PrivateIP != inst.PrivateIP {
