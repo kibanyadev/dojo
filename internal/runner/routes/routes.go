@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kibanyadev/dojo/internal/runner/activity"
 	"github.com/kibanyadev/dojo/internal/runner/backend"
 	"github.com/kibanyadev/dojo/internal/runner/control"
 	"github.com/kibanyadev/dojo/internal/runnerapi"
@@ -66,14 +67,19 @@ type Config struct {
 	// GatewayHostKey is the gateway's public host key, authorized-keys form (R28); empty leaves it out.
 	GatewayHostKey string
 	Log            *slog.Logger
+	Activity       *activity.Tracker // the learners' activity (R29); New makes one when nil
 }
 
 type handler struct{ Config }
 
 // New serves every route.
 func New(cfg Config) http.Handler {
+	if cfg.Activity == nil {
+		cfg.Activity = activity.New(nil)
+	}
 	h := &handler{cfg}
 	mux := h.base()
+	mux.HandleFunc("GET /v1/sessions", h.sessions)
 	mux.HandleFunc("GET /v1/machines", h.list)
 	mux.HandleFunc("PUT /v1/machines/{id}", h.create)
 	mux.HandleFunc("POST /v1/machines/{id}/assign", h.assign)
@@ -350,5 +356,28 @@ func (h *handler) destroy(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, "destroy", id.String(), err)
 		return
 	}
+	h.Activity.Forget(id.String())
 	noContent(w)
+}
+
+// sessions answers the activity of the machines that still exist (R30); an entry of a machine gone by another way is dropped.
+func (h *handler) sessions(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), ListTimeout)
+	defer cancel()
+	list, err := h.Backend.List(ctx)
+	if err != nil {
+		h.fail(w, "sessions", "", err)
+		return
+	}
+	live := make(map[string]bool, len(list))
+	for _, m := range list {
+		live[m.MachineID.String()] = true
+	}
+	h.Activity.Retain(live)
+	snap := h.Activity.Snapshot()
+	out := make([]runnerapi.Session, 0, len(snap))
+	for _, e := range snap {
+		out = append(out, runnerapi.Session{ID: e.ID, Sessions: e.Sessions, FirstSessionAt: e.FirstSessionAt, LastActivityAt: e.LastActivityAt})
+	}
+	reply(w, http.StatusOK, map[string]any{"machines": out})
 }
