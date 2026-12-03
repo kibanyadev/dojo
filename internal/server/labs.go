@@ -42,6 +42,10 @@ type Labs struct {
 	Canceler LabCanceler
 	Open     func(context.Context) bool
 	Gateway  *Gateway // nil leaves the ssh block out
+	// Terminals and Origin (PUBLIC_ORIGIN without a trailing slash) back GET /v1/labs/current/terminal; nil Terminals answers 404.
+	Terminals TerminalDialer
+	Origin    string
+	termLimit Limiter // set by New from RateLimits.Terminal
 }
 
 // object draws a lab row with the gateway block when the lab is reachable.

@@ -3206,7 +3206,7 @@ after M0b.
 | Web | `app/src/components/Terminal.tsx` (lazy chunk), `app/src/pages/Lab.tsx` | The terminal and the new H1 states. |
 
 **The gateway.** Public key authentication only (no password, keyboard-interactive or `none`),
-`golang.org/x/crypto/ssh` default algorithms, handshake within 10 s, `MaxAuthTries` 3.
+`golang.org/x/crypto/ssh` default algorithms, handshake within 10 s, `MaxAuthTries` 3. The gateway also refuses every key past the third offered on one connection (`maxKeyOffers`), because x/crypto v0.59 stops counting failed key queries against `MaxAuthTries` until a separate budget of the same size is spent (the library still caps a connection at 128 auth requests).
 
 - **User and lookup.** The user must be a canonical lower-case UUID, or the connection is refused
   before any lookup. `Backend.List` (this scope, kind `lab`) gives the instance and its private IP; the
@@ -3221,6 +3221,12 @@ after M0b.
   destroyed the onward connection breaks and the gateway closes the learner's.
 - **Logs.** Connection id, `runner_id`, client IP, outcome, duration. Never key material, commands or
   bytes.
+- **Build notes (PR 7).** `pty-req` and `window-change` sizes outside the bounds are clamped, not refused.
+  A `signal` passes only for the names of RFC 4254 that a shell can receive. One channel runs one of
+  `shell`, `exec` or `subsystem`. The runner starts without a gateway, and logs a warning, when it is on no
+  network labeled `dojo.network=gateway` (the compose network arrives in PR 8); a malformed or doubled gateway
+  network stops it. The per-machine limit (4, through `activity.TryOpen`) ships with the server; the totals
+  of 256 and 64 and the 30 a minute per IP follow in their own PR.
 
 **Runner API additions.** Same rules as 3.11.
 
@@ -3263,6 +3269,13 @@ The terminal route clears the server's read and write deadlines after the upgrad
   row (`ready` or `running`), the runner dial, then the upgrade. The handler clears its deadlines with
   `http.ResponseController`, as the stream route does. Caddy passes the upgrade under `/v1/*` with no
   change; the Astro dev proxy for `/v1` sets `ws: true` for `make dev`.
+  A `destroyed` or `failed` lab is `404 not_found` (it is no active lab). The API validates client frames
+  before relaying them (input over 16 KiB, text that is not a bounded `resize`: close `4001`), reads the row
+  once when the runner stream ends without a normal close, and maps `end_reason` to the `closed` reason:
+  `canceled` (the learner's stop) is `stopped`, `stopped`, `idle`, `quota`, `expired`, `suspended` and `lost`
+  pass through, anything else is `ended`. A stream that breaks while the row is still live closes `4002`. The API also reads the row every 3 seconds
+  while a stream is open and closes `4000` with the reason once the lab is stopping or gone (or another lab has
+  replaced it), because a destroyed machine leaves the runner's SSH connection silent rather than closed.
 - **`POST /v1/labs`** reads the quota after the item and before the admission transaction, in the start's own
   transaction and after the answer for a repeat of the active start, which is not a start (200, even with the hours
   gone). The month sum and the flag parse are `queue_hours_mail`'s: an integer of 1 to 4 digits, else 0.

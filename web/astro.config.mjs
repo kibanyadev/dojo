@@ -9,7 +9,7 @@ export default defineConfig({
     // `make dev` points /v1 at the edge and /app at the SPA's Vite dev server (HMR over the same proxy).
     server: {
       proxy: {
-        '/v1': process.env.DOJO_EDGE_URL ?? 'http://127.0.0.1:8080',
+        '/v1': { target: process.env.DOJO_EDGE_URL ?? 'http://127.0.0.1:8080', ws: true },
         '^/app(/|\\?|$)': { target: process.env.DOJO_SPA_URL ?? 'http://127.0.0.1:5174', ws: true },
       },
     },
