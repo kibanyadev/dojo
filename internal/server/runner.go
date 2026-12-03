@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/kibanyadev/dojo/internal/flags"
 	"github.com/kibanyadev/dojo/internal/runnerapi"
@@ -24,6 +28,8 @@ type Runner interface {
 	Setup(ctx context.Context, id string, script []byte) (runnerapi.ExecResult, error)
 	SetKeys(ctx context.Context, id string, keys []string) error
 	Destroy(ctx context.Context, id string) error
+	Sessions(ctx context.Context) ([]runnerapi.Session, error)
+	Terminal(ctx context.Context, id string, cols, rows int) (*websocket.Conn, error)
 }
 
 var _ Runner = (*runnerapi.Client)(nil)
@@ -85,4 +91,52 @@ func NewHostedOpen(r SystemFlagReader, ttl time.Duration) func(context.Context) 
 		}
 		return open
 	}
+}
+
+// Gateway is what the lab object announces of the SSH gateway (R43): the address learners dial and the
+// runner's host key, read from its health on first use and again after a failure (R28).
+type Gateway struct {
+	Host   string
+	Port   int
+	Runner interface {
+		Health(ctx context.Context) (runnerapi.Health, error)
+	}
+	mu  sync.Mutex
+	key string
+}
+
+// ParseGateway reads DOJO_GATEWAY_ADDR (host:port): required in pre and pro, localhost:2222 locally.
+func ParseGateway(get func(string) string, r Runner) (*Gateway, error) {
+	addr := strings.TrimSpace(get("DOJO_GATEWAY_ADDR"))
+	if addr == "" {
+		if env := get("DOJO_ENV"); env == "pre" || env == "pro" {
+			return nil, fmt.Errorf("DOJO_GATEWAY_ADDR is required in %s", env)
+		}
+		addr = "localhost:2222"
+	}
+	host, ps, err := net.SplitHostPort(addr)
+	port, perr := strconv.Atoi(ps)
+	if err != nil || host == "" || perr != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("DOJO_GATEWAY_ADDR must be host:port, got %q", addr)
+	}
+	return &Gateway{Host: host, Port: port, Runner: r}, nil
+}
+
+// HostKey returns the cached gateway host key, asking the runner while none is cached. A failure or an
+// empty key returns "" and is retried on the next call.
+func (g *Gateway) HostKey(ctx context.Context) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.key != "" {
+		return g.key
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	h, err := g.Runner.Health(cctx)
+	if err != nil {
+		slog.Warn("gateway host key unavailable", "error", err)
+		return ""
+	}
+	g.key = h.GatewayHostKey
+	return g.key
 }

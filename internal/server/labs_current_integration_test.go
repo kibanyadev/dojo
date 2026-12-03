@@ -112,6 +112,18 @@ func TestLabsCurrentQueuePositionAndKeySkip(t *testing.T) {
 		string(steps) != `[{"id":"machine","state":"done"},{"id":"boot","state":"done"},{"id":"setup","state":"done"},{"id":"key","state":"skipped"}]` {
 		t.Fatalf("ready: %v", lab)
 	}
+	if lab["idle_stop_at"] == nil || lab["quota_ends_at"] != nil {
+		t.Fatalf("ready hosted fields: %v", lab)
+	}
+	runner := strings.TrimSpace(asOwner(t, "SELECT runner_id FROM machines WHERE learner_id = (SELECT id FROM learners WHERE github_id = 1001)"))
+	if ssh, ok := lab["ssh"].(map[string]any); ok && (ssh["user"] != runner || ssh["port"] == nil || ssh["host_key"] == "") {
+		t.Fatalf("ssh block: %v", ssh)
+	}
+	asOwner(t, "UPDATE machines SET state = 'running', last_activity_at = now(), quota_ends_at = now() + interval '30 minutes' "+
+		"WHERE learner_id = (SELECT id FROM learners WHERE github_id = 1001)")
+	if _, lab = u["ada"].current(t); lab["state"] != "running" || lab["idle_stop_at"] == nil || lab["quota_ends_at"] == nil {
+		t.Fatalf("running: %v", lab)
+	}
 }
 
 // machineEvents reads the stream until `within` and returns the data of every `machine` event; other

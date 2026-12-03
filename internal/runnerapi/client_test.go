@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/kibanyadev/dojo/internal/runnerapi"
 )
 
@@ -277,5 +278,99 @@ func TestNewClientRefusesWeakTLSConfigs(t *testing.T) {
 	}
 	if _, err := runnerapi.NewClient("https://runner:8443", &tls.Config{RootCAs: pool}); err != nil {
 		t.Errorf("a pinned pool is refused: %v", err)
+	}
+}
+
+func TestSessionsDecodesTheReport(t *testing.T) {
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		reply(w, 200, `{"machines":[{"id":"`+mid+`","sessions":2,"first_session_at":"2026-12-03T10:00:00Z","last_activity_at":"2026-12-03T10:05:00Z"}]}`)
+	})
+	ss, err := c.Sessions(context.Background())
+	if err != nil || len(ss) != 1 || ss[0].ID != mid || ss[0].Sessions != 2 || ss[0].FirstSessionAt.Minute() != 0 || ss[0].LastActivityAt.Minute() != 5 {
+		t.Fatalf("sessions: %+v %v", ss, err)
+	}
+	down := stub(t, func(w http.ResponseWriter, r *http.Request) { reply(w, 502, `{}`) })
+	if _, err := down.Sessions(context.Background()); !errors.Is(err, runnerapi.ErrBackend) {
+		t.Fatalf("sessions on 502: %v", err)
+	}
+}
+
+func TestHealthCarriesTheGatewayHostKey(t *testing.T) {
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, `{"backend":"container","scope":"dojo","gateway_host_key":"ssh-ed25519 AAAA"}`)
+	})
+	if h, err := c.Health(context.Background()); err != nil || h.GatewayHostKey != "ssh-ed25519 AAAA" {
+		t.Fatalf("health: %+v %v", h, err)
+	}
+}
+
+func TestTerminalDialsTheStreamOverHTTP1(t *testing.T) {
+	var query, proto string
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		query, proto = r.URL.Path+"?"+r.URL.RawQuery, r.Proto
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = ws.CloseNow() }()
+		_ = ws.Write(r.Context(), websocket.MessageBinary, []byte("hello"))
+		_, b, err := ws.Read(r.Context())
+		if err == nil {
+			_ = ws.Write(r.Context(), websocket.MessageBinary, b)
+		}
+	})
+	ctx := context.Background()
+	ws, err := c.Terminal(ctx, mid, 120, 40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ws.CloseNow() }()
+	if _, b, err := ws.Read(ctx); err != nil || string(b) != "hello" {
+		t.Fatalf("first frame %q %v", b, err)
+	}
+	if err := ws.Write(ctx, websocket.MessageBinary, []byte("ls")); err != nil {
+		t.Fatal(err)
+	}
+	if _, b, err := ws.Read(ctx); err != nil || string(b) != "ls" {
+		t.Fatalf("echo %q %v", b, err)
+	}
+	if query != "/v1/machines/"+mid+"/terminal?cols=120&rows=40" || proto != "HTTP/1.1" {
+		t.Fatalf("dialed %q over %s", query, proto)
+	}
+}
+
+func TestTerminalRefusalsAreTypedAndBadInputNeverDials(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		want error
+	}{{404, runnerapi.ErrNotFound}, {409, runnerapi.ErrFull}, {502, runnerapi.ErrBackend}, {400, runnerapi.ErrBadRequest}} {
+		c := stub(t, func(w http.ResponseWriter, r *http.Request) { reply(w, tc.code, `{"error":"x"}`) })
+		if ws, err := c.Terminal(context.Background(), mid, 80, 24); !errors.Is(err, tc.want) || ws != nil {
+			t.Errorf("%d: %v, want %v", tc.code, err, tc.want)
+		}
+	}
+	var dials atomic.Int32
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) { dials.Add(1) })
+	for _, tc := range []struct {
+		id         string
+		cols, rows int
+	}{{"../x", 80, 24}, {mid, 9, 24}, {mid, 501, 24}, {mid, 80, 4}, {mid, 80, 201}} {
+		if _, err := c.Terminal(context.Background(), tc.id, tc.cols, tc.rows); !errors.Is(err, runnerapi.ErrBadRequest) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+	if dials.Load() != 0 {
+		t.Fatalf("%d dials for bad input", dials.Load())
+	}
+}
+
+func TestTerminalDialTimeoutIsTyped(t *testing.T) {
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	c.SetTimeouts(runnerapi.Timeouts{Call: 50 * time.Millisecond})
+	if _, err := c.Terminal(context.Background(), mid, 80, 24); !errors.Is(err, runnerapi.ErrTimeout) {
+		t.Fatalf("got %v", err)
 	}
 }
