@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 )
 
@@ -23,6 +24,7 @@ var (
 	ErrBackend          = errors.New("runner: backend error")            // 502
 	ErrTimeout          = errors.New("runner: timeout")                  // 504, or our own deadline
 	ErrUnavailable      = errors.New("runner: unavailable")              // transport failure or an answer outside the contract
+	ErrFull             = errors.New("runner: too many connections")     // 409 full (R42)
 	ErrResponseTooLarge = errors.New("runner: answer exceeds the limit") // more than MaxResponseBytes
 )
 
@@ -35,13 +37,13 @@ const (
 
 // Timeouts bound each call. Call, when set, replaces every per-route value (tests).
 type Timeouts struct {
-	Health, List, Create, Assign, Setup, Keys, Destroy, Call time.Duration
+	Health, List, Sessions, Dial, Create, Assign, Setup, Keys, Destroy, Call time.Duration
 }
 
 // DefaultTimeouts are the runner's own limits (3.11: create 150 s, setup 120 s, keys 15 s) plus a margin,
 // so its 504 arrives before our deadline. The design gives none for the rest.
 func DefaultTimeouts() Timeouts {
-	return Timeouts{Health: 5 * time.Second, List: 15 * time.Second, Create: 160 * time.Second,
+	return Timeouts{Health: 5 * time.Second, List: 15 * time.Second, Sessions: 10 * time.Second, Dial: 10 * time.Second, Create: 160 * time.Second,
 		Assign: 15 * time.Second, Setup: 130 * time.Second, Keys: 20 * time.Second, Destroy: 60 * time.Second}
 }
 
@@ -49,6 +51,7 @@ func DefaultTimeouts() Timeouts {
 type Client struct {
 	base string
 	hc   *http.Client
+	ws   *http.Client // HTTP/1.1 only: a WebSocket upgrade does not exist over HTTP/2
 	to   Timeouts
 }
 
@@ -70,7 +73,11 @@ func NewClient(baseURL string, cfg *tls.Config) (*Client, error) {
 	tr := &http.Transport{TLSClientConfig: cfg, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 4,
 		IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second} // no Proxy: never through an environment proxy
 	hc := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &Client{base: "https://" + u.Host, hc: hc, to: DefaultTimeouts()}, nil
+	wcfg := cfg.Clone()
+	wcfg.NextProtos = []string{"http/1.1"}
+	wtr := &http.Transport{TLSClientConfig: wcfg, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second}
+	ws := &http.Client{Transport: wtr, CheckRedirect: hc.CheckRedirect}
+	return &Client{base: "https://" + u.Host, hc: hc, ws: ws, to: DefaultTimeouts()}, nil
 }
 
 // SetTimeouts replaces the call timeouts; zero fields keep the default.
@@ -83,6 +90,8 @@ func (c *Client) SetTimeouts(t Timeouts) {
 	}
 	fill(&t.Health, d.Health)
 	fill(&t.List, d.List)
+	fill(&t.Sessions, d.Sessions)
+	fill(&t.Dial, d.Dial)
 	fill(&t.Create, d.Create)
 	fill(&t.Assign, d.Assign)
 	fill(&t.Setup, d.Setup)
@@ -111,6 +120,47 @@ func (c *Client) List(ctx context.Context) ([]Machine, error) {
 	}
 	err := c.do(ctx, c.limit(c.to.List), http.MethodGet, "/v1/machines", nil, http.StatusOK, &out)
 	return out.Machines, err
+}
+
+// Sessions is GET /v1/sessions: the activity the runner has seen, per machine (R30).
+func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
+	var out struct {
+		Machines []Session `json:"machines"`
+	}
+	err := c.do(ctx, c.limit(c.to.Sessions), http.MethodGet, "/v1/sessions", nil, http.StatusOK, &out)
+	return out.Machines, err
+}
+
+// Terminal dials GET /v1/machines/{id}/terminal as a WebSocket client. The dial is bounded by the Dial
+// timeout; the returned connection lives until the caller closes it (R24). A refusal is a typed error.
+func (c *Client) Terminal(ctx context.Context, id string, cols, rows int) (*websocket.Conn, error) {
+	p, err := machinePath(id, "/terminal")
+	if err != nil {
+		return nil, err
+	}
+	if cols < 10 || cols > 500 || rows < 5 || rows > 200 {
+		return nil, fmt.Errorf("%w: terminal size %dx%d is out of bounds", ErrBadRequest, cols, rows)
+	}
+	dctx, cancel := context.WithTimeout(ctx, c.limit(c.to.Dial))
+	defer cancel()
+	conn, resp, err := websocket.Dial(dctx, fmt.Sprintf("%s%s?cols=%d&rows=%d", c.base, p, cols, rows),
+		&websocket.DialOptions{HTTPClient: c.ws, CompressionMode: websocket.CompressionDisabled})
+	if resp != nil && resp.Body != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if err != nil {
+		switch {
+		case ctx.Err() != nil:
+			return nil, fmt.Errorf("runner GET %s: %w", p, ctx.Err())
+		case dctx.Err() != nil:
+			return nil, fmt.Errorf("runner GET %s: %w", p, ErrTimeout)
+		case resp != nil:
+			return nil, fmt.Errorf("runner GET %s: %w (status %d)", p, statusError(resp.StatusCode), resp.StatusCode)
+		}
+		return nil, fmt.Errorf("runner GET %s: %w: %w", p, ErrUnavailable, err)
+	}
+	conn.SetReadLimit(64 << 10)
+	return conn, nil
 }
 
 // Create is PUT /v1/machines/{id}: idempotent by id, answers once the control SSH is up.
@@ -234,6 +284,8 @@ func statusError(code int) error {
 		return ErrBadRequest
 	case http.StatusNotFound:
 		return ErrNotFound
+	case http.StatusConflict:
+		return ErrFull
 	case http.StatusBadGateway:
 		return ErrBackend
 	case http.StatusGatewayTimeout:

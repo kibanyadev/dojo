@@ -8,6 +8,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/kibanyadev/dojo/internal/catalog"
@@ -93,6 +94,10 @@ func (f *fakeMachineRunner) SetKeys(_ context.Context, _ string, keys []string) 
 	f.log.add("keys")
 	f.keysSent = append(f.keysSent, keys)
 	return nil
+}
+func (f *fakeMachineRunner) Sessions(context.Context) ([]runnerapi.Session, error) { return nil, nil }
+func (f *fakeMachineRunner) Terminal(context.Context, string, int, int) (*websocket.Conn, error) {
+	return nil, runnerapi.ErrUnavailable
 }
 func (f *fakeMachineRunner) Destroy(context.Context, string) error {
 	f.log.add("destroy")

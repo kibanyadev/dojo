@@ -55,7 +55,7 @@ WHERE id = @id AND learner_id = @learner_id AND revoked_at IS NULL;
 -- The lab object's columns; the queue position is the rank by (queued_at, id) among queued lab rows.
 -- name: GetLabView :one
 SELECT m.id, m.item_id, coalesce(i.title, '')::text AS item_title, m.state, m.step, m.from_pool, m.key_authorized,
-       m.created_at, m.ready_at, m.expires_at, m.ended_at, m.end_reason,
+       m.created_at, m.ready_at, m.expires_at, m.ended_at, m.end_reason, m.runner_id, m.last_activity_at, m.quota_ends_at,
        coalesce(CASE WHEN m.state = 'queued' THEN
             (SELECT count(*) FROM machines q WHERE q.kind = 'lab' AND q.state = 'queued' AND (q.queued_at, q.id) <= (m.queued_at, m.id))
         END, 0)::bigint AS queue_position

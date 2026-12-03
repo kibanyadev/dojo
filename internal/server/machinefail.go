@@ -51,6 +51,8 @@ func runnerCode(err error) string {
 		return "unavailable"
 	case errors.Is(err, runnerapi.ErrResponseTooLarge):
 		return "response_too_large"
+	case errors.Is(err, runnerapi.ErrFull):
+		return "full"
 	}
 	return "error"
 }

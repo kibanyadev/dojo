@@ -170,7 +170,7 @@ func (q *Queries) GetLabItem(ctx context.Context, arg GetLabItemParams) (GetLabI
 
 const getLabView = `-- name: GetLabView :one
 SELECT m.id, m.item_id, coalesce(i.title, '')::text AS item_title, m.state, m.step, m.from_pool, m.key_authorized,
-       m.created_at, m.ready_at, m.expires_at, m.ended_at, m.end_reason,
+       m.created_at, m.ready_at, m.expires_at, m.ended_at, m.end_reason, m.runner_id, m.last_activity_at, m.quota_ends_at,
        coalesce(CASE WHEN m.state = 'queued' THEN
             (SELECT count(*) FROM machines q WHERE q.kind = 'lab' AND q.state = 'queued' AND (q.queued_at, q.id) <= (m.queued_at, m.id))
         END, 0)::bigint AS queue_position
@@ -180,19 +180,22 @@ WHERE m.id = $1
 `
 
 type GetLabViewRow struct {
-	ID            pgtype.UUID
-	ItemID        pgtype.Text
-	ItemTitle     string
-	State         string
-	Step          pgtype.Text
-	FromPool      bool
-	KeyAuthorized bool
-	CreatedAt     pgtype.Timestamptz
-	ReadyAt       pgtype.Timestamptz
-	ExpiresAt     pgtype.Timestamptz
-	EndedAt       pgtype.Timestamptz
-	EndReason     pgtype.Text
-	QueuePosition int64
+	ID             pgtype.UUID
+	ItemID         pgtype.Text
+	ItemTitle      string
+	State          string
+	Step           pgtype.Text
+	FromPool       bool
+	KeyAuthorized  bool
+	CreatedAt      pgtype.Timestamptz
+	ReadyAt        pgtype.Timestamptz
+	ExpiresAt      pgtype.Timestamptz
+	EndedAt        pgtype.Timestamptz
+	EndReason      pgtype.Text
+	RunnerID       pgtype.UUID
+	LastActivityAt pgtype.Timestamptz
+	QuotaEndsAt    pgtype.Timestamptz
+	QueuePosition  int64
 }
 
 // The lab object's columns; the queue position is the rank by (queued_at, id) among queued lab rows.
@@ -212,6 +215,9 @@ func (q *Queries) GetLabView(ctx context.Context, id pgtype.UUID) (GetLabViewRow
 		&i.ExpiresAt,
 		&i.EndedAt,
 		&i.EndReason,
+		&i.RunnerID,
+		&i.LastActivityAt,
+		&i.QuotaEndsAt,
 		&i.QueuePosition,
 	)
 	return i, err
