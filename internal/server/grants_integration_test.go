@@ -500,7 +500,7 @@ var grantCases = []struct {
 	{"dojo_admin", "SELECT count(*) FROM notification_prefs", false},
 	{"dojo_admin", "INSERT INTO notification_prefs (org_id) SELECT id FROM orgs WHERE false", false},
 	{"dojo_admin", "UPDATE notification_prefs SET push = true WHERE false", false},
-	// system_flags, written_work and ai_reviews (migration 00027): flags are read-only for both services until A3;
+	// system_flags, written_work and ai_reviews (migration 00027): flags are read-only for dojo_api; dojo_admin updates value and updated_at only (00036, A3);
 	// the review worker writes written_work and ai_reviews as dojo_api; dojo_admin has no grant on those two;
 	// prune_ai_reviews() is owner-only.
 	{"dojo_api", "SELECT key, value, updated_at FROM system_flags", true},
@@ -509,7 +509,10 @@ var grantCases = []struct {
 	{"dojo_api", "UPDATE system_flags SET value = 'false' WHERE false", false},
 	{"dojo_api", "DELETE FROM system_flags WHERE false", false},
 	{"dojo_admin", "INSERT INTO system_flags (key, value) VALUES ('x', 'true')", false},
-	{"dojo_admin", "UPDATE system_flags SET value = 'false' WHERE false", false},
+	{"dojo_admin", "UPDATE system_flags SET value = 'false', updated_at = now() WHERE false", true},
+	{"dojo_admin", "UPDATE system_flags SET key = 'x' WHERE false", false},
+	{"dojo_admin", "DELETE FROM system_flags WHERE false", false},
+	{"dojo_admin", "TRUNCATE system_flags", false},
 	{"dojo_api", "SELECT learner_id, item_id, draft, draft_saved_at, body, first_submitted_at, submitted_at, submit_count, review_state, review, review_tries, review_next_at, reviewed_at FROM written_work", true},
 	{"dojo_api", "INSERT INTO written_work (org_id, learner_id, item_id, draft, draft_saved_at, body, first_submitted_at, submitted_at, submit_count, review_state, review_next_at) SELECT org_id, id, 'a/b', '', now(), 'x', now(), now(), 1, 'pending', now() FROM learners WHERE false", true},
 	{"dojo_api", "INSERT INTO written_work (org_id, learner_id, item_id, review) SELECT org_id, id, 'a/b', '{}' FROM learners WHERE false", false},
