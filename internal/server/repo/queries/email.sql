@@ -16,7 +16,7 @@ SELECT pg_try_advisory_xact_lock(sqlc.arg('class')::int, hashtext(sqlc.arg('id')
 
 -- Re-read under the lock: another task may have sent it between the list and the lock.
 -- name: GetEmailForSend :one
-SELECT id, learner_id, kind, to_address FROM email_outbox
+SELECT id, learner_id, kind, ref, to_address FROM email_outbox
 WHERE id = $1 AND sent_at IS NULL AND to_address IS NOT NULL;
 
 -- name: MarkEmailSent :one

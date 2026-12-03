@@ -35,6 +35,12 @@ func New(ready Readiness, d Deps) http.Handler {
 		mux.HandleFunc("GET "+callbackPath, s.callback)
 		mux.HandleFunc("GET /{$}", s.authenticated(s.landing))
 		mux.HandleFunc("POST /signout", s.authenticated(s.signout))
+		if d.Flags != nil {
+			f := &flagsUI{Flags: d.Flags}
+			mux.HandleFunc("GET /flags", s.authenticated(f.list))
+			mux.HandleFunc("GET /flags/{key}", s.authenticated(f.form))
+			mux.HandleFunc("POST /flags/{key}", s.authenticated(f.act))
+		}
 		if d.Learners != nil {
 			l := &lookup{Learners: d.Learners}
 			mux.HandleFunc("GET /learners", s.authenticated(l.search))

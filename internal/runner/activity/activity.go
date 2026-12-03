@@ -31,11 +31,10 @@ func New(now func() time.Time) *Tracker {
 	return &Tracker{now: now, m: map[string]*Entry{}}
 }
 
-// Open records a session opening on the machine: it counts as activity. It never refuses.
+// Open records a session opening on the machine: it counts as activity.
 func (t *Tracker) Open(id string) { t.TryOpen(id, 0) }
 
-// TryOpen is Open that refuses, and records nothing, when the machine already has limit open sessions;
-// a limit of 0 or less means no limit.
+// TryOpen is Open unless limit sessions (limit > 0) are already open on the machine (R42); it reports whether it opened.
 func (t *Tracker) TryOpen(id string, limit int) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()

@@ -5,6 +5,7 @@
 !internal/server
 !internal/dbpool
 !internal/github
+!internal/flags
 !internal/mail
 !internal/storage
 !internal/mentor

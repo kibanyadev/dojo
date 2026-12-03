@@ -68,6 +68,9 @@ type Config struct {
 	GatewayHostKey string
 	Log            *slog.Logger
 	Activity       *activity.Tracker // the learners' activity (R29); New makes one when nil
+	PingEvery      time.Duration     // terminal ping interval; zero means 30 s
+	PongWithin     time.Duration     // a terminal drops after this long without a pong; zero means 75 s
+	Shells         ShellOpener       // opens the terminal's shell (3.12); nil leaves the terminal route answering 400
 }
 
 type handler struct{ Config }
@@ -80,6 +83,7 @@ func New(cfg Config) http.Handler {
 	h := &handler{cfg}
 	mux := h.base()
 	mux.HandleFunc("GET /v1/sessions", h.sessions)
+	mux.HandleFunc("GET /v1/machines/{id}/terminal", h.terminal)
 	mux.HandleFunc("GET /v1/machines", h.list)
 	mux.HandleFunc("PUT /v1/machines/{id}", h.create)
 	mux.HandleFunc("POST /v1/machines/{id}/assign", h.assign)

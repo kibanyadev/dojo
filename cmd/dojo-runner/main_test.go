@@ -130,12 +130,12 @@ func TestRoutesAreOnlyOnTheAPIHandler(t *testing.T) {
 		t.Fatalf("health listener answered a machine route with %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	newAPIHandler(cfg, exp, nil).ServeHTTP(rec, httptest.NewRequest("DELETE", path, nil))
+	newAPIHandler(cfg, exp, nil, nil, nil).ServeHTTP(rec, httptest.NewRequest("DELETE", path, nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("API handler answered %d, want 400", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	newAPIHandler(cfg, exp, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/v1/health", nil))
+	newAPIHandler(cfg, exp, nil, nil, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/v1/health", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("API handler health = %d", rec.Code)
 	}
