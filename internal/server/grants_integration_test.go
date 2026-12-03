@@ -564,6 +564,15 @@ var grantCases = []struct {
 	{"dojo_admin", "UPDATE machines SET state = 'ready' WHERE false", false},
 	{"dojo_admin", "DELETE FROM machines WHERE false", false},
 	{"dojo_admin", "TRUNCATE machines", false},
+	// 00034: the API updates the two M5b columns and never inserts them; dojo_admin reads and cannot write.
+	{"dojo_api", "SELECT last_activity_at, quota_ends_at FROM machines", true},
+	{"dojo_api", "UPDATE machines SET last_activity_at = now(), quota_ends_at = now() WHERE false", true},
+	{"dojo_api", "UPDATE machines SET last_activity_at = NULL, quota_ends_at = NULL WHERE false", true},
+	{"dojo_api", "INSERT INTO machines (kind, state, last_activity_at) SELECT 'lab', 'warm', now() WHERE false", false},
+	{"dojo_api", "INSERT INTO machines (kind, state, quota_ends_at) SELECT 'lab', 'warm', now() WHERE false", false},
+	{"dojo_admin", "SELECT last_activity_at, quota_ends_at FROM machines", true},
+	{"dojo_admin", "UPDATE machines SET last_activity_at = now() WHERE false", false},
+	{"dojo_admin", "UPDATE machines SET quota_ends_at = now() WHERE false", false},
 	{"dojo_api", "SELECT prune_machines()", false},
 	{"dojo_admin", "SELECT prune_machines()", false},
 }

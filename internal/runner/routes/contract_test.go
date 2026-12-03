@@ -40,7 +40,7 @@ func contractClient(t *testing.T, f *fakeBackend) *runnerapi.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewUnstartedServer(New(Config{Name: "container", Backend: f, Scope: "dojo-it", CertExpires: exp, Log: quiet}))
+	srv := httptest.NewUnstartedServer(New(Config{Name: "container", Backend: f, Scope: "dojo-it", CertExpires: exp, GatewayHostKey: "ssh-ed25519 AAAA", Log: quiet}))
 	srv.TLS = srvCfg
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.StartTLS()
@@ -60,7 +60,7 @@ func TestTheAPIClientTalksToEveryRoute(t *testing.T) {
 	id, learner := uuid.NewString(), uuid.NewString()
 
 	h, err := c.Health(ctx)
-	if err != nil || h.Backend != "container" || h.Scope != "dojo-it" || h.CertExpiresAt == nil || !h.CertExpiresAt.After(time.Now().Add(80*24*time.Hour)) {
+	if err != nil || h.Backend != "container" || h.Scope != "dojo-it" || h.CertExpiresAt == nil || h.GatewayHostKey != "ssh-ed25519 AAAA" || !h.CertExpiresAt.After(time.Now().Add(80*24*time.Hour)) {
 		t.Fatalf("Health = %+v, %v", h, err)
 	}
 	if l, err := c.List(ctx); err != nil || len(l) != 0 {

@@ -46,6 +46,13 @@ func TestMachinesChecks(t *testing.T) {
 	rejects(t, "bad state", machineSQL(l, "kind, item_id, state", "'lab', 'a/b', 'booting'"), "machines_state_check")
 	rejects(t, "bad step", machineSQL(l, "kind, item_id, state, step", "'lab', 'a/b', 'ready', 'done'"), "machines_step_check")
 	rejects(t, "bad end_reason", machineSQL(l, "kind, item_id, state, end_reason", "'lab', 'a/b', 'stopping', 'gone'"), "machines_end_reason_check")
+	for _, r := range []string{"idle", "quota"} {
+		asOwner(t, machineSQL(l, "kind, item_id, state, end_reason, ended_at", "'lab', 'a/b', 'destroyed', '"+r+"', now()"))
+		asOwner(t, "DELETE FROM machines")
+		rejects(t, r+" cannot end failed", machineSQL(l, "kind, item_id, state, end_reason, ended_at", "'lab', 'a/b', 'failed', '"+r+"', now()"), "machines_failed_reason")
+	}
+	asOwner(t, machineSQL(l, "kind, item_id, state, last_activity_at, quota_ends_at", "'lab', 'a/b', 'running', now(), now()"))
+	asOwner(t, "DELETE FROM machines")
 	rejects(t, "item_id too short", machineSQL(l, "kind, item_id, state", "'lab', 'ab', 'ready'"), "machines_item_id_check")
 	rejects(t, "item_id too long", machineSQL(l, "kind, item_id, state", "'lab', '"+strings.Repeat("a", 65)+"', 'ready'"), "machines_item_id_check")
 	rejects(t, "tries 3", machineSQL(l, "kind, item_id, state, tries", "'lab', 'a/b', 'ready', 3"), "machines_tries_check")
