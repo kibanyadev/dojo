@@ -3176,7 +3176,7 @@ after M0b.
 | R28 | The gateway host key is derived like a machine's (R12) with info `"dojo gateway ssh host key v1"`, served as `gateway_host_key` by the runner's health route, and pinned by the CLI in a dojo-owned known-hosts file. | No trust on first use and nothing to store; the seed already survives every certificate renewal. |
 | R29 | Activity is measured in the runner, per machine: a session opening (SSH or terminal) and any byte the learner sends (keystrokes, a paste, an `exec` script). Output from the machine never counts. | A forgotten `top` or `watch` would otherwise hold a machine, and the learner's hours, for the full 90 minutes. |
 | R30 | The runner keeps activity in memory only and serves it on the runner route `GET /v1/sessions`. One API task at a time (`pg_try_advisory_xact_lock(4, 2)`) polls it every `DOJO_MACHINE_ACTIVITY_SECONDS` (default 30, 5 to 300), writes `machines.last_activity_at`, opens sessions and decides idle stops, and only after a poll that succeeded. | The runner never calls the API (R1). A runner restart drops every connection anyway, so lost activity costs nothing; deciding only after a good poll means an unreachable runner never stops a learner who is typing. |
-| R31 | A `ready` or `running` lab with no activity for 15 minutes stops with `idle`, counted from `ready_at` when nobody ever connected. 15 and 90 minutes are constants, not flags. | Decided 2026-11-20 (1.3). The 90 minutes are part of R7's invariant, which a flag could break; the 15 minutes are a product rule that changes with a release, not a switch. |
+| R31 | A `ready` or `running` lab with no activity for 15 minutes stops with `idle`, counted from `ready_at` when nobody ever connected. An open but silent connection is idle too: only input and new connections count (R29). 15 and 90 minutes are constants, not flags. | Decided 2026-11-20 (1.3). The 90 minutes are part of R7's invariant, which a flag could break; the 15 minutes are a product rule that changes with a release, not a switch. |
 | R32 | A hosted session opens when the runner first reports a session on the machine: the poll inserts the `hosted_sessions` row and moves the machine to `running` in one transaction. It closes in the same transaction as the machine leaving `ready` or `running` for `stopping`, `destroyed` or `failed`, through a trigger on `machines`. One open session per machine. | 1.3: a session opens with the terminal and closes when the machine ends. Every ending path (stop, timers, idle, quota, suspension, the reconciler) passes through that update, so the trigger cannot be skipped; the destroy that follows is not the learner's time. |
 | R33 | A session counts entirely in the UTC calendar month of its `started_at`. | A session lasts at most 90 minutes, so the error is bounded, and the quota stays one sum per month. |
 | R34 | Free hosted time is `system_flags.free_hosted_h` (seeded 10) hours a month. A start is refused with `403 hours_used` when less than 60 seconds are left. When a session opens, `machines.quota_ends_at` is `started_at` plus the seconds left; a timer stops a `running` lab at that time with `quota`. | A learner holds one lab (R5) and only their own session spends their hours, so checking once at the start and once at the open is exact. A flag lets the operator cut free time if spend spikes; a missing or malformed value reads as 0, which stops starts, like the flags of 3.11. |
@@ -3318,12 +3318,12 @@ outlives its machine or holds an R42 slot (R24, R27, R29).
 never with a row lock, like the reconciler; row writes run in their own short transactions, each
 guarded on the state and `runner_id` it read.
 
-1. `GET /v1/sessions` (10 s). A failure is logged and ends the pass.
-2. A `ready` row with a reported session: insert the session (`started_at` is
+1. `GET /v1/sessions` (10 s). A failure is logged and ends the pass; so does a failed write in steps 2 and 3, so steps 4 and 5 only follow a report that was read and written in full.
+2. A `ready` row with a reported entry (the runner keeps an entry once a connection opened, even if it closed since): insert the session (`started_at` is
    `least(greatest(first_session_at, ready_at), clock_timestamp())`, so a runner clock ahead of the
    database never puts a session in the future), set `running`, `last_activity_at` and `quota_ends_at` (from the
    quota read in the same transaction), and send `event: machine`.
-3. A `running` row: `last_activity_at` becomes the later of its value and the report.
+3. A `running` row: `last_activity_at` becomes the later of its value and the report, never later than the database clock (the same skew guard as `started_at`, which also covers step 2's `last_activity_at`).
 4. Idle (R31): a `ready` or `running` row with `coalesce(last_activity_at, ready_at)` 15 minutes or
    more in the past moves to `stopping` with `idle`, with `event: machine`.
 5. `queue_hours_mail` for every learner with an open session.
