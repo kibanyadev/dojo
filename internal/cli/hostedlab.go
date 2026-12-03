@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -36,8 +38,9 @@ type hostedLabView struct {
 		ID    string `json:"id"`
 		State string `json:"state"`
 	} `json:"steps"`
-	ExpiresAt *time.Time `json:"expires_at"`
-	EndReason string     `json:"end_reason"`
+	ExpiresAt *time.Time         `json:"expires_at"`
+	EndReason string             `json:"end_reason"`
+	SSH       *sshconfig.Gateway `json:"ssh"`
 }
 
 var stepDone = map[string]string{
@@ -81,22 +84,22 @@ func decodeLab(r *apiReply) (*hostedLabView, error) {
 
 // hostedKey resolves the learner's public key as a local start does. No key anywhere is fine (the
 // machine starts without one); a key the learner chose that cannot be used stops the start.
-func (a *App) hostedKey(st *state.State, flagKey, id string) (string, error) {
+func (a *App) hostedKey(st *state.State, flagKey, id string) (priv, pub string, err error) {
 	chosen := st.SSHKey
 	if flagKey != "" {
 		chosen = flagKey
 	}
 	dir, err := sshconfig.Dir()
 	if err == nil {
-		var pub []byte
-		if _, pub, err = sshconfig.ResolveKey(dir, chosen); err == nil {
-			return string(pub), nil
+		var pubKey []byte
+		if priv, pubKey, err = sshconfig.ResolveKey(dir, chosen); err == nil {
+			return priv, string(pubKey), nil
 		}
 	}
 	if chosen == "" && errors.Is(err, sshconfig.ErrNoKey) {
-		return "", nil
+		return "", "", nil
 	}
-	return "", fmt.Errorf("%w (pick another key with dojo start --key <path> %s)", err, id)
+	return "", "", fmt.Errorf("%w (pick another key with dojo start --key <path> %s)", err, id)
 }
 
 // startHosted starts a hosted lab for id and follows it until ready, failed or Ctrl-C.
@@ -108,7 +111,7 @@ func (a *App) startHosted(ctx context.Context, id, flagKey string) error {
 	if err != nil {
 		return err
 	}
-	pub, err := a.hostedKey(st, flagKey, id)
+	priv, pub, err := a.hostedKey(st, flagKey, id)
 	if err != nil {
 		return err
 	}
@@ -124,6 +127,7 @@ func (a *App) startHosted(ctx context.Context, id, flagKey string) error {
 	if err != nil {
 		return err
 	}
+	a.hostedPriv = priv
 	st.HostedLab = &state.HostedLab{ID: lab.ID, ItemID: id}
 	if err := a.save(st); err != nil {
 		return err
@@ -188,7 +192,7 @@ func (a *App) followHosted(ctx context.Context, lab *hostedLabView) error {
 	}
 	for {
 		if lab != nil {
-			if done, err := a.printHosted(lab, seen, &lastQueue); done {
+			if done, err := a.printHosted(ctx, lab, seen, &lastQueue); done {
 				return err
 			}
 		}
@@ -235,7 +239,7 @@ func (a *App) followHosted(ctx context.Context, lab *hostedLabView) error {
 }
 
 // printHosted prints what is new in lab; done is true once the lab is in a final state.
-func (a *App) printHosted(lab *hostedLabView, seen map[string]bool, lastQueue *int) (done bool, err error) {
+func (a *App) printHosted(ctx context.Context, lab *hostedLabView, seen map[string]bool, lastQueue *int) (done bool, err error) {
 	say := func(key, line string) {
 		if !seen[key] {
 			seen[key] = true
@@ -266,12 +270,7 @@ func (a *App) printHosted(lab *hostedLabView, seen map[string]bool, lastQueue *i
 	}
 	switch lab.State {
 	case "ready":
-		stops := ""
-		if lab.ExpiresAt != nil {
-			stops = " It stops at " + lab.ExpiresAt.Local().Format("15:04") + "."
-		}
-		fmt.Fprintln(a.Out, "Your hosted machine is ready."+stops)
-		return true, nil
+		return true, a.hostedReady(ctx, lab)
 	case "failed":
 		fmt.Fprintln(a.Out, hostedFailure(lab.EndReason))
 		_ = a.dropHosted()
@@ -300,7 +299,22 @@ func (a *App) dropHosted() error {
 		return err
 	}
 	st.HostedLab = nil
-	return a.save(st)
+	if err := a.save(st); err != nil {
+		return err
+	}
+	a.removeHostedEntry()
+	return nil
+}
+
+// removeHostedEntry clears the ssh dojo entry and the pinned gateway key of the lab that ended; a
+// failure leaves a stale entry, which the next start rewrites, so it is not reported.
+func (a *App) removeHostedEntry() {
+	dir, err := sshconfig.Dir()
+	if err != nil {
+		return
+	}
+	_ = sshconfig.Remove(dir)
+	_ = os.Remove(filepath.Join(dir, sshconfig.KnownHostsName))
 }
 
 // stopHosted ends the hosted lab the state file remembers; handled is false when there is none.
