@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -52,5 +53,31 @@ func TestRunnerAddr(t *testing.T) {
 				t.Fatalf("got %q, %v; want %q", got, err, tt.want)
 			}
 		})
+	}
+}
+
+func TestLabeledAddrGateway(t *testing.T) {
+	gw := map[string]string{"dojo.network": "gateway"}
+	api := map[string]string{"dojo.network": "runner-api"}
+	var self docker.ContainerInfo
+	self.NetworkSettings.Networks = map[string]attach{"runner": {"172.20.0.3", "a"}, "gw": {"172.30.0.2", "g"}}
+	got, err := labeledAddr(self, []docker.Network{nw("a", api), nw("g", gw)}, gatewayNetworkValue)
+	if err != nil || got != "172.30.0.2" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	// a stack without the gateway network is the one tolerated case
+	_, err = labeledAddr(self, []docker.Network{nw("a", api)}, gatewayNetworkValue)
+	if !errors.Is(err, errNoNetwork) {
+		t.Fatalf("err = %v, want errNoNetwork", err)
+	}
+	// a malformed one is not
+	self.NetworkSettings.Networks["gw"] = attach{"0.0.0.0", "g"}
+	if _, err = labeledAddr(self, []docker.Network{nw("g", gw)}, gatewayNetworkValue); err == nil || errors.Is(err, errNoNetwork) {
+		t.Fatalf("a wildcard address must fail startup, got %v", err)
+	}
+	self.NetworkSettings.Networks["gw"] = attach{"172.30.0.2", "g"}
+	self.NetworkSettings.Networks["gw2"] = attach{"172.31.0.2", "h"}
+	if _, err = labeledAddr(self, []docker.Network{nw("g", gw), nw("h", gw)}, gatewayNetworkValue); err == nil || errors.Is(err, errNoNetwork) {
+		t.Fatalf("two gateway networks must fail startup, got %v", err)
 	}
 }

@@ -3206,7 +3206,7 @@ after M0b.
 | Web | `app/src/components/Terminal.tsx` (lazy chunk), `app/src/pages/Lab.tsx` | The terminal and the new H1 states. |
 
 **The gateway.** Public key authentication only (no password, keyboard-interactive or `none`),
-`golang.org/x/crypto/ssh` default algorithms, handshake within 10 s, `MaxAuthTries` 3.
+`golang.org/x/crypto/ssh` default algorithms, handshake within 10 s, `MaxAuthTries` 3. The gateway also refuses every key past the third offered on one connection (`maxKeyOffers`), because x/crypto v0.59 stops counting failed key queries against `MaxAuthTries` until a separate budget of the same size is spent (the library still caps a connection at 128 auth requests).
 
 - **User and lookup.** The user must be a canonical lower-case UUID, or the connection is refused
   before any lookup. `Backend.List` (this scope, kind `lab`) gives the instance and its private IP; the
@@ -3221,6 +3221,12 @@ after M0b.
   destroyed the onward connection breaks and the gateway closes the learner's.
 - **Logs.** Connection id, `runner_id`, client IP, outcome, duration. Never key material, commands or
   bytes.
+- **Build notes (PR 7).** `pty-req` and `window-change` sizes outside the bounds are clamped, not refused.
+  A `signal` passes only for the names of RFC 4254 that a shell can receive. One channel runs one of
+  `shell`, `exec` or `subsystem`. The runner starts without a gateway, and logs a warning, when it is on no
+  network labeled `dojo.network=gateway` (the compose network arrives in PR 8); a malformed or doubled gateway
+  network stops it. The per-machine limit (4, through `activity.TryOpen`) ships with the server; the totals
+  of 256 and 64 and the 30 a minute per IP follow in their own PR.
 
 **Runner API additions.** Same rules as 3.11.
 
