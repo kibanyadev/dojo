@@ -90,6 +90,8 @@ type App struct {
 	pushTried bool
 	// hostedCap replaces hostedFollowMax in tests; zero keeps the default.
 	hostedCap time.Duration
+	// hostedPriv is the private key a hosted start sent the public half of.
+	hostedPriv string
 }
 
 // commands are the names usage stats may record; anything else (help, a typo) is never counted.
@@ -212,6 +214,11 @@ func (a *App) run(ctx context.Context, args []string) error {
 		}
 		if isHosted {
 			return a.startHosted(ctx, positional[0], *key)
+		}
+	}
+	if cmd == "ssh" {
+		if done, err := a.sshHosted(ctx); done {
+			return err
 		}
 	}
 	if cmd == "stop" {

@@ -3047,8 +3047,8 @@ The `progress` event of 3.8 fires as usual from the server-made lab events, so L
   any bundle fetch or event. Offline or logged out: "Hosted labs need a connection and dojo login."
   exit 1. `DOJO_KATAS` and a hosted start do not mix: refused with that message.
 - It resolves the key as a local start does (`--key`, a key that cannot be used stops it), then
-  `POST /v1/labs` with the public half. It fetches no bundle, runs nothing and sends no lab event
-  (R4); it writes the mentor files into the repo clone as a local start does.
+  `POST /v1/labs` with the public half. It runs nothing and sends no lab event
+  (R4; M5b also fetches the bundle and sets the current ticket, R38); it writes the mentor files into the repo clone as a local start does.
 - It polls `GET /v1/labs/current` every 3 s (or after `Retry-After`) and prints each change once:
   queued as "All hosted machines are busy. You are number N in line; we will start yours as soon as
   one frees up." (1.3), then one line per step done ("Found a machine", "Machine started", "Server
@@ -3183,7 +3183,7 @@ after M0b.
 | R35 | Until M8 every learner is Free. The quota resolves the plan in one function that returns `free` in M5b; the Supporter caps (`supporter_soft_cap_h` 60, `supporter_hard_cap_h` 100) are seeded and served, packs read as 0 seconds, and `403 fair_use_reached` is defined. Nothing reads `subscriptions`, `hour_packs` or `comp_grants`, which do not exist yet. Every M5b session is `counted_as = allowance`; M8 decides how a session that runs from the allowance into a pack becomes two rows (close one, open the next). | No plan code before the plans exist, but the wire shape is final, so the CLI, H1 and E4 do not change in M8. |
 | R36 | E4 is queued by one SQL function, `queue_hours_mail(learner, at)`, called by the session-close trigger and by the poll for every open session. It queues only the highest threshold reached (80, or 100 once under 60 seconds are left, as R34 counts it) that has no row yet; `ref` is `<learner id>:<YYYY-MM>:<80 or 100>`. E4 is a service email with no S3 toggle, and until M8 it names the reset date and local labs, not packs or Supporter. | One rule for both callers, and `(kind, ref)` sends each mail once. Offering what cannot be bought yet is a broken promise. |
 | R37 | `dojo check` on a hosted lab runs `check.sh` over the gateway without a reboot, and its result is a verdict like a local full check. | A reboot is a backend operation (a container restart, an EC2 reboot) with no runner step yet, and practice is self-reported (3.2); the exam reads its state outside the guest (M6b). A `reboot` step is the seam if a ticket needs it. |
-| R38 | A successful hosted start in the CLI sets the current ticket and fetches and caches its bundle, as a local start does. | `dojo check` needs `check.sh`, and `dojo hint` and `dojo status` need the current ticket. This changes 3.11's "fetches no bundle"; the bundle route and its budget are unchanged. |
+| R38 | A hosted start in the CLI sets the current ticket and fetches and caches its bundle when the lab turns ready (not on the 202 or 200), as a local start does. Once the lab has ended, stopped or failed, the CLI removes the `ssh dojo` entry and `dojo_known_hosts`. | `dojo check` needs `check.sh`, and `dojo hint` and `dojo status` need the current ticket. This changes 3.11's "fetches no bundle"; the bundle route and its budget are unchanged. |
 | R39 | A3 changes only the `value` of keys that already exist, through a typed registry (`internal/flags`) with a type and bounds per key; `supporter_soft_cap_h` may not exceed `supporter_hard_cap_h`. A change shows the current and new value, needs a reason, carries the value the form was drawn from (a change made meanwhile is refused), and writes `admin_audit` in the same transaction. A key outside the registry is shown read-only. | Flags gate money and capacity (3.7 counts any flag change as destructive). Keys arrive only with their migrations, so `dojo_admin` needs no insert or delete. |
 | R40 | The terminal WebSocket takes the cookie session only. Its `Origin` must equal `PUBLIC_ORIGIN`, and its `Sec-Fetch-Site`, when sent, must be `same-origin`; either failing is `403 csrf_rejected`. A bearer is `403 forbidden`. | A browser cannot add the CSRF header to a WebSocket handshake, so the Origin check is the CSRF check. The CLI reaches the machine over SSH, never through this route. |
 | R41 | The terminal is xterm.js: `@xterm/xterm` and `@xterm/addon-fit` only, at exact versions, loaded by a dynamic import on `/lab` only. The terminal lives on H1 (`/lab`) next to the ticket brief; L3 links to it. | Two packages and no other addon (1.2 supply chain), and no terminal code in another page's bundle. One page holds the one socket a lab needs. |
@@ -3422,7 +3422,7 @@ writes month and dates in English, UTC.
 
 **CLI.**
 
-- **`dojo start` (hosted).** After a `202` or `200` it sets the current ticket and fetches the bundle
+- **`dojo start` (hosted).** When the lab turns ready it sets the current ticket and fetches the bundle
   (R38). Out of hours prints "You have used your 10 hosted hours for January. They reset on 1
   February. Local labs on your own computer have no limit." and exits 1. When the lab is ready it
   writes the `ssh dojo` entry from the lab's `ssh` block (replacing a local lab's entry in
@@ -3443,8 +3443,12 @@ Host dojo
 
 - **`dojo ssh` (hosted).** It reads `GET /v1/labs/current`. `ready` or `running`: it refreshes the
   entry, prints "You're on your hosted machine (no internet). Type exit to leave." and runs the system
-  `ssh -F <ssh dir>/dojo_config dojo` on the terminal (`-F`, so a broad `Host *` in the learner's own
-  config cannot interfere). Queued or preparing: "Your hosted machine is not ready yet. dojo status
+  `ssh` on the terminal with explicit options: `-F <ssh dir>/dojo_config` (so a broad `Host *` in the
+  learner's own config cannot interfere), `-o UserKnownHostsFile=<dojo_known_hosts>`, `-o
+  StrictHostKeyChecking=yes`, `-o IdentitiesOnly=yes`, `-i <the learner key>`, `-p <port>` and
+  `<user>@<host>`. The host, port, user and host key of the lab's `ssh` block are validated before
+  anything is written (a plain host name, a port, the lab's UUID, one `ssh-ed25519` key), and every
+  value reaches ssh as one argument, never through a shell. Queued or preparing: "Your hosted machine is not ready yet. dojo status
   shows where it is." A skipped `key` step: "This hosted machine has no SSH key on it, because it was
   started from the web. Use the terminal on the lab page, or run dojo stop and start it again here."
   No `ssh` binary: "dojo ssh needs the ssh command (OpenSSH)." When `ssh` exits non-zero the CLI reads
@@ -3454,7 +3458,7 @@ Host dojo
   lab still running prints "If ssh said Permission denied: the machine has the key of the computer that
   started it. Run dojo stop, then dojo start --hosted here."
 - **`dojo check` (hosted).** "Checking on your hosted machine. Hosted labs check without a reboot."
-  It runs `ssh -F <ssh dir>/dojo_config dojo bash -s` with `check.sh` on stdin (120 s), then does what
+  It runs the same `ssh` command line with `bash -s` as the remote command and `check.sh` on stdin (120 s), then does what
   a local full check does: the `check.run` event, the last output, the pass commit (R37). `--quick` is
   accepted and changes nothing.
 - **`dojo status`.** The hosted line gives the earlier stop time and, while running, "or after 15
