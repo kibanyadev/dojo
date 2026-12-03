@@ -24,3 +24,47 @@ func TestPoolShortfall(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeIntFlag(t *testing.T) {
+	cases := []struct {
+		key, raw string
+		want     int64
+	}{
+		{"warm_pool_size", "3", 3},
+		{"max_concurrent_machines", "500", 500},
+		{"max_concurrent_machines", "501", 0},
+		{"warm_pool_size", "-1", 0},
+		{"warm_pool_size", "2.5", 0},
+		{"warm_pool_size", `"3"`, 0},
+		{"warm_pool_size", "true", 0},
+		{"warm_pool_size", "", 0},
+		{"hosted_labs_open", "true", 0},
+		{"unknown_key", "3", 0},
+	}
+	for _, c := range cases {
+		if got := decodeIntFlag(c.key, []byte(c.raw)); got != c.want {
+			t.Errorf("%s %q: %d, want %d", c.key, c.raw, got, c.want)
+		}
+	}
+}
+
+func TestDecodeBoolFlag(t *testing.T) {
+	cases := []struct {
+		key, raw string
+		want     bool
+	}{
+		{"hosted_labs_open", "true", true},
+		{"hosted_labs_open", "false", false},
+		{"hosted_labs_open", `"true"`, false},
+		{"hosted_labs_open", "1", false},
+		{"hosted_labs_open", "null", false},
+		{"hosted_labs_open", "", false},
+		{"warm_pool_size", "true", false},
+		{"unknown_key", "true", false},
+	}
+	for _, c := range cases {
+		if got := decodeBoolFlag(c.key, []byte(c.raw)); got != c.want {
+			t.Errorf("%s %q: %v, want %v", c.key, c.raw, got, c.want)
+		}
+	}
+}

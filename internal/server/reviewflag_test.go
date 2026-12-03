@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestFlagCacheServesWithinTTLThenReloads(t *testing.T) {
@@ -76,6 +78,37 @@ func TestParseFlagCacheTTL(t *testing.T) {
 	for _, in := range []string{"-1", "x", "301", "1.5"} {
 		if _, err := ParseFlagCacheTTL(in); err == nil {
 			t.Errorf("%q accepted", in)
+		}
+	}
+}
+
+type reviewsFlagRow struct {
+	raw string
+	err error
+}
+
+func (r reviewsFlagRow) GetSystemFlag(context.Context, string) ([]byte, error) {
+	return []byte(r.raw), r.err
+}
+
+func TestLoadReviewsEnabled(t *testing.T) {
+	tests := []struct {
+		name    string
+		row     reviewsFlagRow
+		want    bool
+		wantErr bool
+	}{
+		{"true", reviewsFlagRow{raw: "true"}, true, false},
+		{"false", reviewsFlagRow{raw: "false"}, false, false},
+		{"missing row reads as on", reviewsFlagRow{err: pgx.ErrNoRows}, true, false},
+		{"malformed is an error", reviewsFlagRow{raw: `"yes"`}, false, true},
+		{"not json is an error", reviewsFlagRow{raw: `{`}, false, true},
+		{"database down", reviewsFlagRow{err: errors.New("down")}, false, true},
+	}
+	for _, tc := range tests {
+		got, err := loadReviewsEnabled(tc.row)(context.Background())
+		if got != tc.want || (err != nil) != tc.wantErr {
+			t.Errorf("%s: %v %v", tc.name, got, err)
 		}
 	}
 }
