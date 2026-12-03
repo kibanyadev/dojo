@@ -216,30 +216,32 @@ type Learner struct {
 }
 
 type Machine struct {
-	ID            pgtype.UUID
-	OrgID         pgtype.UUID
-	LearnerID     pgtype.UUID
-	CreatedAt     pgtype.Timestamptz
-	UpdatedAt     pgtype.Timestamptz
-	RunnerID      pgtype.UUID
-	Kind          string
-	ItemID        pgtype.Text
-	State         string
-	Step          pgtype.Text
-	StepAt        pgtype.Timestamptz
-	FromPool      bool
-	KeyAuthorized bool
-	Tries         int16
-	LeaseUntil    pgtype.Timestamptz
-	QueuedAt      pgtype.Timestamptz
-	AssignedAt    pgtype.Timestamptz
-	InstanceID    pgtype.Text
-	PrivateIp     *netip.Addr
-	ReadyAt       pgtype.Timestamptz
-	ExpiresAt     pgtype.Timestamptz
-	EndedAt       pgtype.Timestamptz
-	EndReason     pgtype.Text
-	FailureDetail pgtype.Text
+	ID             pgtype.UUID
+	OrgID          pgtype.UUID
+	LearnerID      pgtype.UUID
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	RunnerID       pgtype.UUID
+	Kind           string
+	ItemID         pgtype.Text
+	State          string
+	Step           pgtype.Text
+	StepAt         pgtype.Timestamptz
+	FromPool       bool
+	KeyAuthorized  bool
+	Tries          int16
+	LeaseUntil     pgtype.Timestamptz
+	QueuedAt       pgtype.Timestamptz
+	AssignedAt     pgtype.Timestamptz
+	InstanceID     pgtype.Text
+	PrivateIp      *netip.Addr
+	ReadyAt        pgtype.Timestamptz
+	ExpiresAt      pgtype.Timestamptz
+	EndedAt        pgtype.Timestamptz
+	EndReason      pgtype.Text
+	FailureDetail  pgtype.Text
+	LastActivityAt pgtype.Timestamptz
+	QuotaEndsAt    pgtype.Timestamptz
 }
 
 type NotificationPref struct {

@@ -445,3 +445,84 @@ func TestExecSilentServerIsErrTimeout(t *testing.T) {
 		t.Fatal("Exec blocked past its timeout")
 	}
 }
+
+func TestDeriveGatewayKey(t *testing.T) {
+	g, err := DeriveGatewayKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := AuthorizedKey(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJIUo/EmLW1UoNRYRqsu1IF42RUbyp4rk3JjvZo2xcu9"
+	if got != want {
+		t.Errorf("gateway key = %s, want %s", got, want)
+	}
+	g2, _ := DeriveGatewayKey(seed)
+	other, _ := DeriveGatewayKey(bytes.Repeat([]byte{8}, SeedSize))
+	m, _ := DeriveHostKey(seed, "m-a")
+	if !bytes.Equal(g, g2) || bytes.Equal(g, other) || bytes.Equal(g, m) {
+		t.Error("gateway key must be stable, seed-bound and distinct from a machine key")
+	}
+	if _, err := DeriveGatewayKey(seed[:31]); err == nil {
+		t.Error("short seed accepted")
+	}
+}
+
+func TestReadFile(t *testing.T) {
+	c, pub := newClient(t)
+	hk, _ := DeriveHostKey(seed, "m1")
+	const path = "/usr/local/lib/dojo/learner.pub"
+	var cmd string
+	addr := fakeSSHD(t, hk, pub, func(c, _ string, out, _ io.Writer, _ ssh.Channel) uint32 {
+		cmd = c
+		io.WriteString(out, "ssh-ed25519 AAAA\n")
+		return 0
+	})
+	got, err := c.ReadFile(context.Background(), addr, "m1", path)
+	if err != nil || string(got) != "ssh-ed25519 AAAA\n" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	for _, want := range []string{"set -e", "wc -c < " + path, "-le 16384", "cat " + path} {
+		if !strings.Contains(cmd, want) {
+			t.Errorf("command %q lacks %q", cmd, want)
+		}
+	}
+}
+
+func TestReadFileFailures(t *testing.T) {
+	const path = "/usr/local/lib/dojo/learner.pub"
+	tests := []struct {
+		name string
+		code uint32
+		out  int
+	}{
+		{"missing file", 1, 0},
+		{"oversize (the fixed command exits non-zero)", 1, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, pub := newClient(t)
+			hk, _ := DeriveHostKey(seed, "m1")
+			addr := fakeSSHD(t, hk, pub, func(_, _ string, out, _ io.Writer, _ ssh.Channel) uint32 {
+				out.Write(bytes.Repeat([]byte("a"), tc.out))
+				return tc.code
+			})
+			if _, err := c.ReadFile(context.Background(), addr, "m1", path); err == nil {
+				t.Fatal("want an error")
+			}
+		})
+	}
+}
+
+func TestReadFileRefusals(t *testing.T) {
+	c, _ := newClient(t)
+	c.DialTimeout = 50 * time.Millisecond
+	for _, p := range []string{"/etc/shadow", "/usr/local/lib/dojo/learner.pub; id", "/usr/local/lib/dojo/../../../etc/passwd", ""} {
+		_, err := c.ReadFile(context.Background(), "127.0.0.1:1", "m1", p)
+		if err == nil || strings.Contains(err.Error(), "dial") {
+			t.Errorf("%q: want refusal before dialing, got %v", p, err)
+		}
+	}
+}
