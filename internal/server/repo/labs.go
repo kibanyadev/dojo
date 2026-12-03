@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/kibanyadev/dojo/internal/flags"
 )
 
 // LabOpenError means the learner already holds a hosted lab for another item (R5).
@@ -33,15 +34,23 @@ type StartLabResult struct {
 	Created bool
 }
 
-// flagInt reads a numeric system flag inside the transaction; a missing or malformed one reads as 0, so a
+// flagInt reads a numeric system flag inside the transaction; a missing, malformed or out-of-bounds one reads as 0, so a
 // bad flag stops admission and never lifts a ceiling (design 3.11, Flags).
 func flagInt(ctx context.Context, q *Queries, key string) int64 {
 	raw, err := q.GetSystemFlag(ctx, key)
-	var n int64
-	if err != nil || json.Unmarshal(raw, &n) != nil || n < 0 {
+	if err != nil {
 		return 0
 	}
-	return n
+	return decodeIntFlag(key, raw)
+}
+
+// decodeIntFlag is the stored value of an integer flag, or 0 when it is not one within its bounds.
+func decodeIntFlag(key string, raw []byte) int64 {
+	v, ok := flags.Decode(key, raw)
+	if !ok || v.Kind != flags.KindInt {
+		return 0
+	}
+	return int64(v.Int)
 }
 
 // StartLab admits a hosted lab under advisory lock (4, 0) (R16): a repeat for the active item, a refusal,
