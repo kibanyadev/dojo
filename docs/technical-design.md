@@ -3317,7 +3317,7 @@ to `stopping` with `quota`.
 | `org_id`, `learner_id` | Not null; `learner_id` cascades on delete. |
 | `machine_id` | References `machines (id)` `ON DELETE SET NULL`, so `prune_machines()` (30 days) never takes a session out of its month. |
 | `started_at` | Not null (R32); never later than the database clock at insert (the poll, step 2). |
-| `ended_at`, `seconds` | Null together while open (CHECK); `seconds` is `ended_at - started_at` in whole seconds, 0 to 14,400. |
+| `ended_at`, `seconds` | Null together while open (CHECK); `ended_at` is never before `started_at` (CHECK); `seconds` is `ended_at - started_at` in whole seconds, 0 to 14,400. |
 | `counted_as` | `allowance`, `pack` or `exam`, default `allowance` (R35; exam rows from M6a). |
 | `pack_id` | uuid, null; CHECK it is set only with `pack`. No foreign key until M8 creates `hour_packs`. |
 
@@ -3331,9 +3331,10 @@ revoked from everyone), called from `db/jobs/nightly.sql`.
 - `close_hosted_session()`, `AFTER UPDATE OF state ON machines FOR EACH ROW WHEN (OLD.state IN
   ('ready', 'running') AND NEW.state IN ('stopping', 'destroyed', 'failed'))`: on the machine's open
   session sets `ended_at` to `greatest(clock_timestamp(), started_at)`, `seconds` to
-  `greatest(0, extract(epoch FROM ended_at - started_at))::int` and `updated_at`, so no clock skew can
-  fail the CHECK inside the ending update (which would block a stop, a timer or the reconciler), then calls
-  `queue_hours_mail` for it. `SECURITY INVOKER`, pinned `search_path`; it runs as `dojo_api`, which is
+  `least(14400, greatest(0, extract(epoch FROM ended_at - started_at)))::int` (a session left open
+  past 4 hours keeps the real `ended_at` and counts 14,400 seconds) and `updated_at`, so no clock skew
+  and no overlong session can fail the CHECK inside the ending update (which would block a stop, a
+  timer or the reconciler), then calls `queue_hours_mail` for it. `SECURITY INVOKER`, pinned `search_path`; it runs as `dojo_api`, which is
   granted exactly the columns it writes.
 - `queue_hours_mail(learner uuid, at timestamptz)`: `SECURITY INVOKER`, pinned `search_path`, `EXECUTE`
   to `dojo_api` only. It sums the learner's `allowance` sessions of the UTC month of `at` (open ones up

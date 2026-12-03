@@ -12,3 +12,5 @@ SELECT prune_ai_reviews() AS ai_reviews_deleted \gset
 \echo prune: ai_reviews deleted :ai_reviews_deleted
 SELECT prune_machines() AS machines_deleted \gset
 \echo prune: machines deleted :machines_deleted
+SELECT prune_hosted_sessions() AS hosted_sessions_deleted \gset
+\echo prune: hosted_sessions deleted :hosted_sessions_deleted
