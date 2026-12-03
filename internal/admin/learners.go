@@ -85,6 +85,8 @@ type LearnerView struct {
 	Roles       []RoleProgress
 	Recent      []TicketProgress
 	History     []HistoryRow
+	Hosted      HostedHours
+	Machine     *MachineView
 }
 
 // HistoryRow is one admin_audit row that targets the learner.
@@ -237,6 +239,9 @@ func (s PGLearners) View(ctx context.Context, op Operator, id, reason string) (L
 		if err := s.progress(ctx, tx, &v); err != nil {
 			return err
 		}
+		if err := hosted(ctx, tx, &v); err != nil {
+			return err
+		}
 		return history(ctx, tx, &v)
 	})
 	if err != nil {
@@ -386,6 +391,21 @@ var learnerPage = template.Must(template.New("learner").Parse(layoutTemplates + 
 <tbody>{{range .V.Recent}}<tr><td>{{.Title}} ({{.ItemID}})</td><td>{{.State}}</td><td>{{if .LabState}}{{.LabState}}{{else}}-{{end}}</td><td>{{.Checks}}</td><td>{{if .LastCheck}}{{.LastCheck}}{{else}}-{{end}}</td><td>{{.Seen}}</td></tr>
 {{end}}</tbody></table></div>{{else}}<p>No tickets started yet.</p>{{end}}
 </section>
+<section class="card" aria-labelledby="hosted"><h2 id="hosted">Hosted hours</h2>
+<dl>
+<dt>{{.V.Hosted.Month}}</dt><dd>{{.V.Hosted.Used}} used of {{.V.Hosted.Allowance}}, {{.V.Hosted.Left}} left</dd>
+<dt>Sessions this month</dt><dd>{{.V.Hosted.Sessions}}</dd>
+<dt>Hours start over</dt><dd>{{.V.Hosted.Resets}}</dd>
+</dl>
+<p class="hint">Counts practice lab time only. Exam time is never counted. Months run on UTC.</p>
+<h3>Current machine</h3>
+{{with .V.Machine}}<dl>
+<dt>What</dt><dd>{{.KindLabel}}{{if .Ticket}} for {{.Ticket}}{{end}}</dd>
+<dt>State</dt><dd>{{.StateLabel}}</dd>
+<dt>Created</dt><dd>{{.Started}}</dd>
+<dt>Stops by</dt><dd>{{.Expires}}</dd>
+</dl>{{else}}<p>No hosted machine right now.</p>{{end}}
+</section>
 <section class="card" aria-labelledby="history"><h2 id="history">Operator history</h2>
 {{if .V.History}}<div class="table-wrap" role="region" aria-label="Operator history" tabindex="0"><table><caption>Latest actions on this learner, newest first</caption>
 <thead><tr><th scope="col">When</th><th scope="col">Operator</th><th scope="col">Action</th><th scope="col">Reason</th></tr></thead>
@@ -393,7 +413,7 @@ var learnerPage = template.Must(template.New("learner").Parse(layoutTemplates + 
 {{end}}</tbody></table></div>{{else}}<p>No operator has acted on this learner yet.</p>{{end}}
 </section>
 <section class="card" aria-labelledby="later"><h2 id="later">Not available yet</h2>
-<p class="hint">Plan, comps, hosted hours, exam attempts, devices and the last doctor report.</p></section>
+<p class="hint">Plan, comps, exam attempts, devices and the last doctor report.</p></section>
 {{template "foot" .}}`))
 
 type fieldOption struct{ Value, Label string }
