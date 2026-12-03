@@ -64,11 +64,13 @@ type Config struct {
 	Backend     Backend
 	Scope       string
 	CertExpires time.Time
-	Log         *slog.Logger
-	Activity    *activity.Tracker // the learners' activity (R29); New makes one when nil
-	PingEvery   time.Duration     // terminal ping interval; zero means 30 s
-	PongWithin  time.Duration     // a terminal drops after this long without a pong; zero means 75 s
-	Shells      ShellOpener       // opens the terminal's shell (3.12); nil leaves the terminal route answering 400
+	// GatewayHostKey is the gateway's public host key, authorized-keys form (R28); empty leaves it out.
+	GatewayHostKey string
+	Log            *slog.Logger
+	Activity       *activity.Tracker // the learners' activity (R29); New makes one when nil
+	PingEvery      time.Duration     // terminal ping interval; zero means 30 s
+	PongWithin     time.Duration     // a terminal drops after this long without a pong; zero means 75 s
+	Shells         ShellOpener       // opens the terminal's shell (3.12); nil leaves the terminal route answering 400
 }
 
 type handler struct{ Config }
@@ -148,7 +150,7 @@ func noContent(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }
 
 func (h *handler) health(w http.ResponseWriter, _ *http.Request) {
 	exp := h.CertExpires.UTC()
-	reply(w, http.StatusOK, runnerapi.Health{Backend: h.Name, Scope: h.Scope, CertExpiresAt: &exp})
+	reply(w, http.StatusOK, runnerapi.Health{Backend: h.Name, Scope: h.Scope, CertExpiresAt: &exp, GatewayHostKey: h.GatewayHostKey})
 }
 
 // fail answers a backend error: our own deadline is a 504, anything else a 502, and the detail goes to the log only.
