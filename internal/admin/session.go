@@ -62,7 +62,7 @@ func (s *signIn) authenticated(next http.HandlerFunc) http.HandlerFunc {
 }
 
 var landingPage = template.Must(template.New("landing").Parse(layoutTemplates + `{{template "top" .}}<header class="bar"><div class="bar-in"><div class="bar-l">{{template "brand"}}
-<nav class="nav" aria-label="Operator tools"><a href="/learners">Learners</a></nav></div>
+<nav class="nav" aria-label="Operator tools"><a href="/learners">Learners</a><a href="/flags">System switches</a></nav></div>
 <form class="signout" method="post" action="/signout"><input type="hidden" name="csrf_token" value="{{.CSRF}}"><button type="submit">Sign out</button></form></div>{{template "note"}}</header>
 <main><h1>Dojo operator</h1>
 <p class="lede">Signed in as {{.Login}}</p>
