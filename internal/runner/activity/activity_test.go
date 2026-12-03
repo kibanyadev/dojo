@@ -114,3 +114,33 @@ func TestConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestTryOpenLimit(t *testing.T) {
+	c := newClock()
+	tr := New(c.now)
+	for i := 0; i < 2; i++ {
+		if !tr.TryOpen("m1", 2) {
+			t.Fatalf("open %d refused under the limit", i)
+		}
+	}
+	c.add(time.Minute)
+	at := tr.Snapshot()[0].LastActivityAt
+	if tr.TryOpen("m1", 2) {
+		t.Fatal("open over the limit accepted")
+	}
+	got := tr.Snapshot()[0]
+	if got.Sessions != 2 || !got.LastActivityAt.Equal(at) {
+		t.Fatalf("a refused open must record nothing: %+v", got)
+	}
+	if !tr.TryOpen("m2", 2) {
+		t.Fatal("limit is per machine")
+	}
+	tr.Close("m1")
+	if !tr.TryOpen("m1", 2) {
+		t.Fatal("a closed session must free its slot")
+	}
+	tr.Open("m1") // Open never refuses
+	if tr.Snapshot()[0].Sessions != 3 {
+		t.Fatal("Open must not refuse")
+	}
+}

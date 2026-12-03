@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kibanyadev/dojo/internal/runner/activity"
 	"github.com/kibanyadev/dojo/internal/runner/docker"
 	"github.com/kibanyadev/dojo/internal/runner/reaper"
 	"github.com/kibanyadev/dojo/internal/runner/routes"
@@ -37,6 +38,7 @@ type config struct {
 	// Socket is the Docker socket inside the container; SecretsDir holds ca.pem, runner.pem and runner-key.pem.
 	Socket, SecretsDir string
 	LabImage           string // DOJO_LAB_IMAGE, the machine image
+	GatewayPort        string // DOJO_GATEWAY_PORT, the SSH gateway (R25)
 	GatewayHostKey     string // the derived gateway host key (R28), set by serve
 }
 
@@ -102,6 +104,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if "127.0.0.1:"+cfg.Port == cfg.Health {
 		return config{}, errors.New("DOJO_RUNNER_PORT and DOJO_RUNNER_HEALTH_PORT are the same port")
 	}
+	cfg.GatewayPort = orDefault(getenv("DOJO_GATEWAY_PORT"), "2222")
+	if n, err := strconv.ParseUint(cfg.GatewayPort, 10, 16); err != nil || n < 1 {
+		return config{}, fmt.Errorf("DOJO_GATEWAY_PORT %q is not a port", cfg.GatewayPort)
+	}
 	cfg.Socket = orDefault(getenv("DOJO_DOCKER_SOCKET"), "/var/run/docker.sock")
 	cfg.SecretsDir = orDefault(getenv("DOJO_RUNNER_SECRETS_DIR"), "/run/dojo-runner")
 	cfg.LabImage = orDefault(getenv("DOJO_LAB_IMAGE"), "dojo-lab:local")
@@ -161,12 +167,16 @@ func serve(cfg config) error {
 		return err
 	}
 	go (&reaper.Reaper{M: be}).Run(ctx)
+	errc := make(chan error, 3) // two HTTP servers and the gateway
+	gwDone, err := startGateway(ctx, cfg, dc, be, activity.New(nil), errc)
+	if err != nil {
+		return err
+	}
 	// WriteTimeout covers the whole handler: it must outlast the longest route (create, 150 s).
 	servers := []*http.Server{
 		{Addr: cfg.Health, Handler: newHandler(cfg, exp), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second},
 		{Handler: newAPIHandler(cfg, exp, be), TLSConfig: tlsCfg, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: apiWriteTimeout, IdleTimeout: 60 * time.Second},
 	}
-	errc := make(chan error, len(servers))
 	go func() { errc <- servers[0].ListenAndServe() }()
 	go func() { errc <- servers[1].Serve(tls.NewListener(ln, tlsCfg)) }()
 	slog.Info("dojo-runner listening", "health", cfg.Health, "mtls", ln.Addr().String(), "backend", cfg.Backend,
@@ -178,7 +188,9 @@ func serve(cfg config) error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return errors.Join(servers[0].Shutdown(shutdown), servers[1].Shutdown(shutdown))
+	err = errors.Join(servers[0].Shutdown(shutdown), servers[1].Shutdown(shutdown))
+	<-gwDone // the gateway stops with ctx
+	return err
 }
 
 // healthcheck probes the local server; the scratch image has no curl for the compose check.
