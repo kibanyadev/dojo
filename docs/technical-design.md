@@ -3243,6 +3243,10 @@ The terminal route clears the server's read and write deadlines after the upgrad
   `expired`, `suspended`, `lost` or `ended`; `4001` protocol error; `4002` the runner stream broke
   (reason `runner`). Read limit 64 KiB; a ping every 30 s (inside the ALB's 60 s idle timeout), closed
   after 75 s without a pong.
+- The runner closes `1000` when the shell exits with a status and `4002` (reason `runner`) when the
+  onward SSH breaks first, and sends no `closed` frame: the reason of a machine ending is the API's, from
+  the row. A binary frame over 16 KiB closes `4001`; one over the 64 KiB read limit is closed `1009` by
+  the library.
 - The API relays frames unchanged. When the runner's stream ends without a reason, the API reads the
   row's `end_reason` and sends it.
 - WebSocket library: `github.com/coder/websocket` on both hops, pinned in `go.mod` and justified in its
@@ -3317,7 +3321,7 @@ to `stopping` with `quota`.
 | `org_id`, `learner_id` | Not null; `learner_id` cascades on delete. |
 | `machine_id` | References `machines (id)` `ON DELETE SET NULL`, so `prune_machines()` (30 days) never takes a session out of its month. |
 | `started_at` | Not null (R32); never later than the database clock at insert (the poll, step 2). |
-| `ended_at`, `seconds` | Null together while open (CHECK); `seconds` is `ended_at - started_at` in whole seconds, 0 to 14,400. |
+| `ended_at`, `seconds` | Null together while open (CHECK); `ended_at` is never before `started_at` (CHECK); `seconds` is `ended_at - started_at` in whole seconds, 0 to 14,400. |
 | `counted_as` | `allowance`, `pack` or `exam`, default `allowance` (R35; exam rows from M6a). |
 | `pack_id` | uuid, null; CHECK it is set only with `pack`. No foreign key until M8 creates `hour_packs`. |
 
@@ -3331,9 +3335,10 @@ revoked from everyone), called from `db/jobs/nightly.sql`.
 - `close_hosted_session()`, `AFTER UPDATE OF state ON machines FOR EACH ROW WHEN (OLD.state IN
   ('ready', 'running') AND NEW.state IN ('stopping', 'destroyed', 'failed'))`: on the machine's open
   session sets `ended_at` to `greatest(clock_timestamp(), started_at)`, `seconds` to
-  `greatest(0, extract(epoch FROM ended_at - started_at))::int` and `updated_at`, so no clock skew can
-  fail the CHECK inside the ending update (which would block a stop, a timer or the reconciler), then calls
-  `queue_hours_mail` for it. `SECURITY INVOKER`, pinned `search_path`; it runs as `dojo_api`, which is
+  `least(14400, greatest(0, extract(epoch FROM ended_at - started_at)))::int` (a session left open
+  past 4 hours keeps the real `ended_at` and counts 14,400 seconds) and `updated_at`, so no clock skew
+  and no overlong session can fail the CHECK inside the ending update (which would block a stop, a
+  timer or the reconciler), then calls `queue_hours_mail` for it. `SECURITY INVOKER`, pinned `search_path`; it runs as `dojo_api`, which is
   granted exactly the columns it writes.
 - `queue_hours_mail(learner uuid, at timestamptz)`: `SECURITY INVOKER`, pinned `search_path`, `EXECUTE`
   to `dojo_api` only. It sums the learner's `allowance` sessions of the UTC month of `at` (open ones up
