@@ -23,6 +23,7 @@ type shellSeen struct {
 	cols, rows uint32
 	command    string
 	winch      [][2]uint32
+	silent     bool // never answer a global request, like a machine that died without closing the socket
 }
 
 func (s *shellSeen) get() (string, uint32, uint32, string, [][2]uint32) {
@@ -63,7 +64,14 @@ func shellSSHD(t *testing.T, hostKey ed25519.PrivateKey, authorized ssh.PublicKe
 				if err != nil {
 					return
 				}
-				go ssh.DiscardRequests(reqs)
+				if seen.silent {
+					go func() {
+						for range reqs {
+						}
+					}()
+				} else {
+					go ssh.DiscardRequests(reqs)
+				}
 				for nch := range chans {
 					ch, creqs, err := nch.Accept()
 					if err != nil {
@@ -214,5 +222,65 @@ func TestShellCloseIsIdempotent(t *testing.T) {
 	buf := make([]byte, 1)
 	if _, err := sh.Read(buf); err == nil {
 		t.Fatal("read after close succeeded")
+	}
+}
+
+func TestShellKeepAliveClosesASilentMachine(t *testing.T) {
+	c, pub := newClient(t)
+	c.KeepAlive = 10 * time.Millisecond
+	hk, _ := DeriveHostKey(seed, "m1")
+	addr := shellSSHD(t, hk, pub, &shellSeen{silent: true})
+	sh, err := c.Shell(context.Background(), addr, "m1", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sh.Close()
+	done := make(chan error, 1)
+	go func() { done <- sh.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a silent machine reported as a clean exit")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a silent machine never ended the shell")
+	}
+}
+
+func TestDialKeepAliveClosesASilentMachine(t *testing.T) {
+	c, pub := newClient(t)
+	c.KeepAlive = 10 * time.Millisecond
+	hk, _ := DeriveHostKey(seed, "m1")
+	addr := shellSSHD(t, hk, pub, &shellSeen{silent: true})
+	cl, err := c.Dial(context.Background(), addr, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cl.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a silent machine never ended the connection")
+	}
+}
+
+func TestKeepAliveKeepsAnAnsweringMachine(t *testing.T) {
+	c, pub := newClient(t)
+	c.KeepAlive = 10 * time.Millisecond
+	hk, _ := DeriveHostKey(seed, "m1")
+	addr := shellSSHD(t, hk, pub, &shellSeen{})
+	sh, err := c.Shell(context.Background(), addr, "m1", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sh.Close()
+	time.Sleep(300 * time.Millisecond) // many probes
+	if _, err := io.WriteString(sh, "hello\n"); err != nil {
+		t.Fatalf("an answering machine was dropped: %v", err)
+	}
+	got := make([]byte, 6)
+	if _, err := io.ReadFull(sh, got); err != nil {
+		t.Fatal(err)
 	}
 }

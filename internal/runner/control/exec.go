@@ -30,6 +30,7 @@ type Client struct {
 	key         ssh.Signer
 	seed        []byte
 	DialTimeout time.Duration
+	KeepAlive   time.Duration // Shell and Dial probe the machine this often; zero means 15 s
 }
 
 // NewClient returns a Client for the runner's control key and host-key seed.
@@ -210,5 +211,51 @@ func (c *Client) Dial(ctx context.Context, addr, machineID string) (*ssh.Client,
 		_ = nc.Close()
 		return nil, err
 	}
+	c.keepAlive(cl)
 	return cl, nil
+}
+
+// DefaultKeepAlive and KeepAliveMisses: a silent machine is dropped after about a minute (3.12, R24).
+const (
+	DefaultKeepAlive = 15 * time.Second
+	KeepAliveMisses  = 3
+)
+
+// keepAlive probes the machine with keepalive@openssh.com until cl closes, and closes cl after
+// KeepAliveMisses probes in a row with no answer, so a machine that died silently ends its streams.
+func (c *Client) keepAlive(cl *ssh.Client) {
+	every := c.KeepAlive
+	if every <= 0 {
+		every = DefaultKeepAlive
+	}
+	done := make(chan struct{})
+	go func() { _ = cl.Wait(); close(done) }()
+	go func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		var pending chan struct{}
+		missed := 0
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+			}
+			if pending != nil {
+				select {
+				case <-pending:
+					missed = 0
+				default:
+					if missed++; missed >= KeepAliveMisses {
+						_ = cl.Close()
+						return
+					}
+					continue
+				}
+			}
+			p := make(chan struct{})
+			pending = p
+			go func() { _, _, _ = cl.SendRequest("keepalive@openssh.com", true, nil); close(p) }()
+		}
+	}()
 }

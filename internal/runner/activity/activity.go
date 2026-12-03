@@ -21,6 +21,8 @@ type Tracker struct {
 	now func() time.Time
 	mu  sync.Mutex
 	m   map[string]*Entry
+	// cancels are the live streams of each machine, ended when it is destroyed.
+	cancels map[string]map[*func()]struct{}
 }
 
 // New returns a tracker reading time from now (time.Now when nil).
@@ -28,7 +30,7 @@ func New(now func() time.Time) *Tracker {
 	if now == nil {
 		now = time.Now
 	}
-	return &Tracker{now: now, m: map[string]*Entry{}}
+	return &Tracker{now: now, m: map[string]*Entry{}, cancels: map[string]map[*func()]struct{}{}}
 }
 
 // Open records a session opening on the machine: it counts as activity.
@@ -79,6 +81,38 @@ func (t *Tracker) Forget(id string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.m, id)
+}
+
+// Attach registers a live stream of the machine; End calls cancel (once, never under the lock, so it must
+// not block). The returned detach removes it when the stream ends by itself.
+func (t *Tracker) Attach(id string, cancel func()) (detach func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.cancels[id] == nil {
+		t.cancels[id] = map[*func()]struct{}{}
+	}
+	k := &cancel
+	t.cancels[id][k] = struct{}{}
+	return func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		delete(t.cancels[id], k)
+		if len(t.cancels[id]) == 0 {
+			delete(t.cancels, id)
+		}
+	}
+}
+
+// End is a machine's destruction: it cancels every attached stream and forgets the machine (R42, 3.12).
+func (t *Tracker) End(id string) {
+	t.mu.Lock()
+	cs := t.cancels[id]
+	delete(t.cancels, id)
+	delete(t.m, id)
+	t.mu.Unlock()
+	for k := range cs {
+		(*k)()
+	}
 }
 
 // Retain drops every entry whose machine is not in live.

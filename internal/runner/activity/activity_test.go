@@ -136,3 +136,39 @@ func TestTryOpenHonorsTheLimit(t *testing.T) {
 		t.Fatal("the limit is per machine")
 	}
 }
+
+func TestEndCancelsAttachedAndForgets(t *testing.T) {
+	tr := New(newClock().now)
+	tr.Open("m1")
+	tr.Open("m2")
+	var a, b, other, detached int
+	tr.Attach("m1", func() { a++ })
+	tr.Attach("m1", func() { b++ })
+	tr.Attach("m2", func() { other++ })
+	tr.Attach("m1", func() { detached++ })()
+	tr.End("m1")
+	tr.End("m1") // a second end finds nothing
+	if a != 1 || b != 1 || other != 0 || detached != 0 {
+		t.Fatalf("cancels a=%d b=%d other=%d detached=%d", a, b, other, detached)
+	}
+	got := tr.Snapshot()
+	if len(got) != 1 || got[0].ID != "m2" {
+		t.Fatalf("snapshot = %+v", got)
+	}
+	tr.Close("m1") // a session's deferred close after the end is ignored
+}
+
+func TestDetachAfterEndIsHarmless(t *testing.T) {
+	tr := New(nil)
+	detach := tr.Attach("m1", func() {})
+	tr.End("m1")
+	detach()
+	detach()
+}
+
+func TestEndRunsCancelsOutsideTheLock(t *testing.T) {
+	tr := New(nil)
+	tr.Open("m1")
+	tr.Attach("m1", func() { tr.Close("m1"); _ = tr.Snapshot() }) // would deadlock under the lock
+	tr.End("m1")
+}

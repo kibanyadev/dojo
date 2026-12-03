@@ -44,6 +44,7 @@ func (c *Client) Shell(ctx context.Context, addr, machineID string, cols, rows i
 	if err == nil {
 		var s *Shell
 		if s, err = startShell(ctx, conn, nc, cols, rows); err == nil {
+			c.keepAlive(conn)
 			if !stop() { // ctx ended while setting up: the socket is already closed
 				_ = s.Close()
 				return nil, wrapCtx(ctx, errors.New("control: setup interrupted"))
