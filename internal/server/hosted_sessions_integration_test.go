@@ -224,7 +224,8 @@ func TestQueueHoursMailThresholds(t *testing.T) {
 	if got := asOwner(t, "SELECT ref = learner_id || ':' || to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM') || ':100' FROM email_outbox WHERE ref LIKE '"+l+":%'"); got != "t" {
 		t.Fatalf("ref shape: %q", got)
 	}
-	if got := asOwner(t, "SELECT to_address FROM email_outbox WHERE ref LIKE '"+l+":%'"); got != "hosted-it@example.test" {
+	// The mail worker may already have sent and scrubbed the row.
+	if got := asOwner(t, "SELECT CASE WHEN sent_at IS NULL THEN coalesce(to_address, '') ELSE 'sent' END FROM email_outbox WHERE ref LIKE '"+l+":%'"); got != "hosted-it@example.test" && got != "sent" {
 		t.Fatalf("address copied: %q", got)
 	}
 }

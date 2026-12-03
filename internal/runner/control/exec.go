@@ -188,3 +188,27 @@ func (t *tailBuffer) bytes() []byte {
 }
 
 func pemEncode(b *pem.Block) []byte { return pem.EncodeToMemory(b) }
+
+// Dial opens a control SSH connection to the machine as root, pinned to its derived host key, and returns it
+// for the caller to use and close. ctx bounds only the dial and the handshake.
+func (c *Client) Dial(ctx context.Context, addr, machineID string) (*ssh.Client, error) {
+	hk, err := DeriveHostKey(c.seed, machineID)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := ssh.NewPublicKey(hk.Public().(ed25519.PublicKey))
+	if err != nil {
+		return nil, err
+	}
+	d := net.Dialer{Timeout: c.DialTimeout}
+	nc, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, wrapCtx(ctx, fmt.Errorf("control: dial: %w", err))
+	}
+	cl, err := c.handshake(ctx, nc, addr, pub)
+	if err != nil {
+		_ = nc.Close()
+		return nil, err
+	}
+	return cl, nil
+}

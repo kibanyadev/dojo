@@ -526,3 +526,31 @@ func TestReadFileRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestDial(t *testing.T) {
+	c, pub := newClient(t)
+	hk, _ := DeriveHostKey(seed, "m1")
+	addr := fakeSSHD(t, hk, pub, func(cmd, script string, out, errw io.Writer, _ ssh.Channel) uint32 {
+		io.WriteString(out, "dialed")
+		return 0
+	})
+	cl, err := c.Dial(context.Background(), addr, "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	s, err := cl.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.Output("x")
+	if err != nil || string(out) != "dialed" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	if _, err := c.Dial(context.Background(), addr, "other-machine"); err == nil {
+		t.Error("a machine whose host key does not match the derived one must be refused")
+	}
+	if _, err := c.Dial(context.Background(), "127.0.0.1:1", "m1"); err == nil {
+		t.Error("an unreachable address must fail")
+	}
+}
