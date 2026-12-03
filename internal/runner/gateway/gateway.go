@@ -247,8 +247,12 @@ type authState struct {
 	user   string // the user the lookup was made for; any other is refused
 	addr   string
 	loaded bool
+	offers int // key lookups on this connection; the bound is ours, whatever the library counts
 	want   ssh.PublicKey
 }
+
+// maxKeyOffers is how many key lookups one connection may make before every further key is refused.
+const maxKeyOffers = 3
 
 var errDenied = errors.New("denied") // the only answer to every refusal (R26)
 
@@ -258,7 +262,8 @@ func (a *authState) check(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissio
 		a.user = c.User()
 		a.load(a.user)
 	}
-	if c.User() != a.user || a.want == nil || key.Type() != a.want.Type() || subtle.ConstantTimeCompare(key.Marshal(), a.want.Marshal()) != 1 {
+	a.offers++
+	if a.offers > maxKeyOffers || c.User() != a.user || a.want == nil || key.Type() != a.want.Type() || subtle.ConstantTimeCompare(key.Marshal(), a.want.Marshal()) != 1 {
 		return nil, errDenied
 	}
 	return nil, nil
