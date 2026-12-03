@@ -43,6 +43,9 @@ table PR adds its grant rows (allowed and refused) to `grantCases` in `internal/
 - To run the stack by hand, `cp .env.example .env` and `docker compose up -d --build --wait`. The API
   listens on a free port on `127.0.0.1` (`docker compose port api 8080`); set `API_PORT` to pin it.
   Postgres is not published to the host.
+- The runner's SSH gateway (design 3.12) is published on `127.0.0.1:2222`; set `DOJO_GATEWAY_PORT` to move it (the API
+  announces `localhost:<port>` as `DOJO_GATEWAY_ADDR`). `make test-integration` picks a free port per run, so parallel
+  `IT_PROJECT` lanes do not collide. The runner runs with `ip_forward` 0 and the gateway network holds only the runner.
 - The operator service (`cmd/dojo-admin`, code in `internal/admin/`, ADR 0002) is the `admin` compose service,
   published only on `127.0.0.1:8090` and never behind Caddy. It answers only requests whose `Host` is
   `127.0.0.1:8090` (421 otherwise); set `ADMIN_PORT` to move the host port. `make dev` and

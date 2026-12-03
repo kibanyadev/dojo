@@ -249,3 +249,15 @@ func TestSweepBoundsAHungList(t *testing.T) {
 		t.Fatalf("log = %s", buf.String())
 	}
 }
+
+func TestSweepAnnouncesOnlySuccessfulDestroys(t *testing.T) {
+	bad, good := lab(MaxAge+time.Minute), lab(MaxAge+time.Minute)
+	f := &fakeMachines{list: []backend.Instance{bad, good, lab(time.Minute)}, destroyEr: map[uuid.UUID]error{bad.MachineID: errors.New("docker")}}
+	var got []string
+	r := newReaper(f, &bytes.Buffer{})
+	r.OnDestroy = func(id string) { got = append(got, id) }
+	r.Sweep(context.Background())
+	if len(got) != 1 || got[0] != good.MachineID.String() {
+		t.Fatalf("OnDestroy = %v, want only %s", got, good.MachineID)
+	}
+}

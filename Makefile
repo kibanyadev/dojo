@@ -10,7 +10,8 @@ GOLANGCI_LINT := $(TOOLS)/golangci-lint-$(GOLANGCI_LINT_VERSION)
 GOVULNCHECK := $(TOOLS)/govulncheck-$(GOVULNCHECK_VERSION)
 SQLC := $(TOOLS)/sqlc-$(SQLC_VERSION)
 
-# The integration stack runs under its own compose project, apart from any other.
+# The integration stack runs under its own compose project, apart from any other. Each run picks a free host
+# port for the SSH gateway (DOJO_GATEWAY_PORT, design R43), so parallel IT_PROJECT lanes do not collide.
 IT_PROJECT := dojo-it
 # IT_RUN narrows the integration run to the tests matching this regexp (empty runs all).
 IT_RUN :=
@@ -82,6 +83,7 @@ test-integration:
 	@set -e; trap '$(COMPOSE) down -v --remove-orphans; $(call REAP,$(IT_PROJECT)); rm -rf $(FAKE_GIT_DIR)' EXIT; \
 	rm -rf $(FAKE_GIT_DIR); mkdir -p $(FAKE_GIT_DIR); chmod 755 $(FAKE_GIT_DIR); \
 	$(COMPOSE) --profile jobs build catalog-load; \
+	export DOJO_GATEWAY_PORT=$$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'); \
 	$(COMPOSE) up -d --build --wait; \
 	port=$$($(COMPOSE) port api 8080 | sed 's/.*://'); \
 	edge=$$($(COMPOSE) port edge 8080 | sed 's/.*://'); \
