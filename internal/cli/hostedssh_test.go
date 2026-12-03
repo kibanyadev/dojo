@@ -25,6 +25,14 @@ const (
 func TestMain(m *testing.M) {
 	if os.Getenv("DOJO_FAKE_SSH") != "" {
 		in, _ := io.ReadAll(os.Stdin)
+		if p := os.Getenv("DOJO_FAKE_SSH_STDIN"); p != "" {
+			_ = os.WriteFile(p, in, 0o600)
+		}
+		if out, ok := os.LookupEnv("DOJO_FAKE_SSH_OUT"); ok {
+			fmt.Print(out)
+			code, _ := strconv.Atoi(os.Getenv("DOJO_FAKE_SSH_EXIT"))
+			os.Exit(code)
+		}
 		fmt.Printf("%s\n--stdin--\n%s", strings.Join(os.Args[1:], "\n"), in)
 		code, _ := strconv.Atoi(os.Getenv("DOJO_FAKE_SSH_EXIT"))
 		os.Exit(code)
