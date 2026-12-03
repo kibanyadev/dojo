@@ -35,6 +35,7 @@ Usage:
                           key, a private or .pub path, from now on; --hosted asks for a
                           hosted lab, which needs hosted labs to be open)
   dojo status             show the current ticket, lab, login and waiting events
+  dojo status --quota     show this month's hosted hours
   dojo ssh                open a terminal inside the lab (or: ssh dojo)
   dojo hint               show the next hint for the current ticket
   dojo check [--quick] [--repo PATH]
@@ -141,9 +142,11 @@ func (a *App) run(ctx context.Context, args []string) error {
 	}
 	fset := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fset.SetOutput(io.Discard)
-	quick, key, hosted, repo := new(bool), new(string), new(bool), new(string)
+	quick, key, hosted, repo, quota := new(bool), new(string), new(bool), new(string), new(bool)
 	var lf *loginFlags
 	switch cmd {
+	case "status":
+		quota = fset.Bool("quota", false, "show hosted hours")
 	case "login", "logout":
 		lf = newLoginFlags(cmd, fset)
 	case "check":
@@ -197,6 +200,9 @@ func (a *App) run(ctx context.Context, args []string) error {
 	case "doctor":
 		return a.doctor(ctx)
 	case "status":
+		if *quota {
+			return a.quotaCmd(ctx)
+		}
 		return a.status(ctx)
 	case "hint":
 		return a.hint()

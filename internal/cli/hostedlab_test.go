@@ -39,6 +39,8 @@ type fakeHosted struct {
 	delCode   int
 	onPost    func() // runs when the start is posted
 	other     int
+	meExtra   string // extra JSON members of the /v1/me answer, such as a quota
+	meCode    int    // status of /v1/me when not 0
 }
 
 func (f *fakeHosted) serve(t *testing.T) string {
@@ -48,7 +50,11 @@ func (f *fakeHosted) serve(t *testing.T) string {
 		defer f.mu.Unlock()
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/me":
-			fmt.Fprintf(w, `{"hosted_default":true,"hosted_open":%v}`, f.open)
+			if f.meCode != 0 {
+				w.WriteHeader(f.meCode)
+				return
+			}
+			fmt.Fprintf(w, `{"hosted_default":true,"hosted_open":%v%s}`, f.open, f.meExtra)
 		case "POST /v1/labs":
 			if f.onPost != nil {
 				f.onPost()

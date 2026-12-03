@@ -123,7 +123,7 @@ func (a *App) startHosted(ctx context.Context, id, flagKey string) error {
 	if err != nil {
 		return err
 	}
-	lab, err := a.startAnswer(r, id)
+	lab, err := a.startAnswer(ctx, r, id)
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func (a *App) startHosted(ctx context.Context, id, flagKey string) error {
 }
 
 // startAnswer turns the POST /v1/labs answer into a lab or a plain message.
-func (a *App) startAnswer(r *apiReply, id string) (*hostedLabView, error) {
+func (a *App) startAnswer(ctx context.Context, r *apiReply, id string) (*hostedLabView, error) {
 	switch {
 	case r.status == http.StatusOK || r.status == http.StatusAccepted:
 		lab, err := decodeLab(r)
@@ -148,6 +148,9 @@ func (a *App) startAnswer(r *apiReply, id string) (*hostedLabView, error) {
 		return lab, err
 	case r.code == "hosted_closed":
 		fmt.Fprintln(a.Out, hostedSoon)
+		return nil, ErrNotReady
+	case r.status == http.StatusForbidden && (r.code == "hours_used" || r.code == "fair_use_reached"):
+		a.outOfHours(ctx, r)
 		return nil, ErrNotReady
 	case r.code == "lab_open":
 		held := jsonField(r.body, "item_id")
