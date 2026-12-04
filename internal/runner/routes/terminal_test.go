@@ -75,6 +75,7 @@ type termEnv struct {
 	srv     *httptest.Server
 	id      uuid.UUID
 	shell   *fakeShell
+	more    []*fakeShell // handed to the next opens before shell, one per terminal
 	opened  int
 	dialErr error
 }
@@ -91,6 +92,11 @@ func newTermEnv(t *testing.T, tweak func(*http.Server), opts ...func(*Config)) *
 			}
 			if addr != "10.213.0.3:22" || id != e.id.String() || cols != 80 || rows != 24 {
 				t.Errorf("shell opened with %s %s %dx%d", addr, id, cols, rows)
+			}
+			if len(e.more) > 0 {
+				sh := e.more[0]
+				e.more = e.more[1:]
+				return sh, nil
 			}
 			return e.shell, nil
 		}}
@@ -521,5 +527,60 @@ func TestTerminalSurvivesAFailedDestroy(t *testing.T) {
 	}
 	if sessions(e.tr, e.id) != 1 {
 		t.Fatal("a failed destroy dropped the session")
+	}
+}
+
+func (e *termEnv) disconnect(t *testing.T) int {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/v1/machines/"+e.id.String()+"/disconnect", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeBody(resp)
+	return resp.StatusCode
+}
+
+func TestDisconnectClosesTerminalsAndKeepsTheMachine(t *testing.T) {
+	e := newTermEnv(t, nil)
+	s1, s2 := newFakeShell(), newFakeShell()
+	e.more = []*fakeShell{s1, s2}
+	a := e.dial(t)
+	eventually(t, "first session", func() bool { return sessions(e.tr, e.id) == 1 })
+	b := e.dial(t)
+	eventually(t, "two sessions", func() bool { return sessions(e.tr, e.id) == 2 })
+	if got := e.disconnect(t); got != http.StatusNoContent {
+		t.Fatalf("disconnect = %d", got)
+	}
+	// 204 means closed: no session is left by the time it answers.
+	if n := sessions(e.tr, e.id); n != 0 {
+		t.Fatalf("sessions after 204 = %d", n)
+	}
+	wantClose(t, a, 4002)
+	wantClose(t, b, 4002)
+	for i, sh := range []*fakeShell{s1, s2} {
+		select {
+		case <-sh.closed:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("shell %d left open", i+1)
+		}
+	}
+	if len(e.f.destroyed) != 0 {
+		t.Fatalf("disconnect destroyed %v", e.f.destroyed)
+	}
+	// The machine's activity entry survives (R29): its first session is still recorded.
+	if len(e.tr.Snapshot()) != 1 {
+		t.Fatal("disconnect forgot the machine")
+	}
+	// A new terminal still opens: access is the key's business, not this route's.
+	c := e.dial(t)
+	eventually(t, "a new session", func() bool { return sessions(e.tr, e.id) == 1 })
+	_ = c.CloseNow()
+}
+
+func TestDisconnectWithNothingOpenIs204(t *testing.T) {
+	e := newTermEnv(t, nil)
+	if got := e.disconnect(t); got != http.StatusNoContent {
+		t.Fatalf("disconnect = %d", got)
 	}
 }

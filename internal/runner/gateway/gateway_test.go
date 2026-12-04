@@ -643,3 +643,90 @@ func TestDestroyClosesLearnerConnections(t *testing.T) {
 	}
 	waitFor(t, func() bool { return len(h.tracker.Snapshot()) == 0 })
 }
+
+func sessionsOf(h *harness) int { return h.tracker.Sessions(testID) }
+
+// The fake machine is built on x/crypto, which always answers a channel close, so it cannot reproduce OpenSSH holding
+// the close until a no-pty command exits; the integration test (TestRunnerDisconnectClosesEveryConnection) does.
+// These pin what the grace must never break: the session count falls when the connection ends, nothing is left
+// running, and a closed hung channel does not drop the connection.
+func TestHangingCommandDoesNotHoldTheSessionOpen(t *testing.T) {
+	h := newHarness(t, nil)
+	c := h.connect(t)
+	s, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start("hang"); err != nil {
+		t.Fatal(err)
+	}
+	if sessionsOf(h) != 1 {
+		t.Fatalf("sessions = %d", sessionsOf(h))
+	}
+	_ = c.Close() // the learner goes away; the machine's command never ends
+	deadline := time.Now().Add(closeGrace + 2*time.Second)
+	for sessionsOf(h) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("a hanging command kept the session open past the grace")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Closing one hung command's channel never drops the connection: another channel on it keeps working, after the grace too.
+func TestClosedHungChannelLeavesTheConnectionAndItsOtherChannels(t *testing.T) {
+	h := newHarness(t, nil)
+	c := h.connect(t)
+	hung, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hung.Start("hang"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = hung.Close()
+	time.Sleep(closeGrace + 500*time.Millisecond)
+	if sessionsOf(h) != 1 {
+		t.Fatalf("sessions = %d, the connection must stay counted while it is open", sessionsOf(h))
+	}
+	out, err := other.Output("still-here")
+	if err != nil || !strings.Contains(string(out), "out:still-here") {
+		var ee *ssh.ExitError
+		if !errors.As(err, &ee) { // the fake exits with status 3 after its output
+			t.Fatalf("the other channel broke: %q %v", out, err)
+		}
+	}
+}
+
+func TestHangingChannelsReleaseTheirGoroutines(t *testing.T) {
+	h := newHarness(t, nil)
+	base := runtime.NumGoroutine()
+	for i := 0; i < 3; i++ {
+		c, err := h.dial(testID, h.learner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j := 0; j < 2; j++ {
+			s, err := c.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Start("hang"); err != nil {
+				t.Fatal(err)
+			}
+			_ = s.Close()
+		}
+		_ = c.Close()
+	}
+	deadline := time.Now().Add(closeGrace + 5*time.Second)
+	for sessionsOf(h) != 0 || runtime.NumGoroutine() > base+6 {
+		if time.Now().After(deadline) {
+			t.Fatalf("sessions %d, goroutines %d (base %d)", sessionsOf(h), runtime.NumGoroutine(), base)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

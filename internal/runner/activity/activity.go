@@ -115,6 +115,28 @@ func (t *Tracker) End(id string) {
 	}
 }
 
+// Disconnect cancels every attached stream of the machine and keeps its entry: the machine lives on (R56).
+// A stream attached afterwards is a new one.
+func (t *Tracker) Disconnect(id string) {
+	t.mu.Lock()
+	cs := t.cancels[id]
+	delete(t.cancels, id)
+	t.mu.Unlock()
+	for k := range cs {
+		(*k)()
+	}
+}
+
+// Sessions is the number of sessions open on the machine now.
+func (t *Tracker) Sessions(id string) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e := t.m[id]; e != nil {
+		return e.Sessions
+	}
+	return 0
+}
+
 // Retain drops every entry whose machine is not in live.
 func (t *Tracker) Retain(live map[string]bool) {
 	t.mu.Lock()
