@@ -264,6 +264,16 @@ type ExamItemResult struct {
 	OverrideNote   pgtype.Text
 }
 
+type ExamTombstone struct {
+	ID         pgtype.UUID
+	OrgID      pgtype.UUID
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
+	GithubID   int64
+	RoleID     pgtype.UUID
+	RetryAfter pgtype.Timestamptz
+}
+
 type ExamVariant struct {
 	ID             string
 	OrgID          pgtype.UUID
