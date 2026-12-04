@@ -199,6 +199,7 @@ services:
       DOJO_REVIEW_INTERVAL_SECONDS: ${DOJO_REVIEW_INTERVAL_SECONDS:-10}
       DOJO_REVIEW_BATCH: ${DOJO_REVIEW_BATCH:-5}
       DOJO_PUSH_INTERVAL_SECONDS: ${DOJO_PUSH_INTERVAL_SECONDS:-5}
+      DOJO_EXPIRY_INTERVAL_SECONDS: ${DOJO_EXPIRY_INTERVAL_SECONDS:-600}
       # Web Push (design 3.10): our VAPID key, and the fake-push stand-in the endpoint allowlist and the dial
       # guard make an exception for (the API refuses to start in pre and pro with the origins set).
       DOJO_VAPID_PRIVATE_KEY: ${DOJO_VAPID_PRIVATE_KEY:?copy .env.example to .env}

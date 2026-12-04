@@ -55,3 +55,18 @@ func TestRunExpirySweepsOnEveryTickAndStopsWithContext(t *testing.T) {
 		t.Fatal("RunExpiry did not stop with its context")
 	}
 }
+
+func TestParseExpiryInterval(t *testing.T) {
+	get := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	if d, err := ParseExpiryInterval(get(nil)); err != nil || d != 10*time.Minute {
+		t.Fatalf("default: %v %v", d, err)
+	}
+	if d, err := ParseExpiryInterval(get(map[string]string{"DOJO_EXPIRY_INTERVAL_SECONDS": "3600"})); err != nil || d != time.Hour {
+		t.Fatalf("set: %v %v", d, err)
+	}
+	for _, bad := range []string{"0", "3601", "x"} {
+		if _, err := ParseExpiryInterval(get(map[string]string{"DOJO_EXPIRY_INTERVAL_SECONDS": bad})); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+}

@@ -6,8 +6,17 @@ import (
 	"time"
 )
 
-// ExpiryInterval is how often the API sweeps expired labs (design 3.8).
-const ExpiryInterval = 10 * time.Minute
+const defaultExpirySeconds = 600
+
+// ParseExpiryInterval reads DOJO_EXPIRY_INTERVAL_SECONDS, how often the API sweeps expired labs
+// (design 3.8; default 600).
+func ParseExpiryInterval(get func(string) string) (time.Duration, error) {
+	secs, err := envInt(get, "DOJO_EXPIRY_INTERVAL_SECONDS", defaultExpirySeconds, 3600)
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(secs) * time.Second, nil
+}
 
 // Expirer runs one expiry sweep and returns how many labs it expired.
 type Expirer interface {

@@ -1214,7 +1214,7 @@ its `email_outbox` rows locks the learner row first (`delete_learner`, the sign-
   minus `first_started_at`, clamped to between 0 and the server time since the row was created
   (`now` minus `created_at`), so an offline pass reads as the learner lived it and a wrong clock
   cannot report more time than the server saw. It is a rough figure for L3, not a score.
-- **Expiry:** a sweeper in the API (every 10 minutes, one task at a time through
+- **Expiry:** a sweeper in the API (every 10 minutes, `DOJO_EXPIRY_INTERVAL_SECONDS` to change it, one task at a time through
   `pg_try_advisory_xact_lock(2, 0)`) sets `lab_state`
   expired on rows in `starting` or `running` whose `last_seen_at` is more than 7 days old, and
   notifies each learner (stream below). `lab_state_at` is set to the expiry instant (`last_seen_at`

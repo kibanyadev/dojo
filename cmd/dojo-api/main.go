@@ -94,7 +94,11 @@ func run(args []string) error {
 	}
 	hub := server.NewHub(store.ListenConn)
 	go hub.Run(ctx)
-	go server.RunExpiry(ctx, store, server.ExpiryInterval)
+	expiryEvery, err := server.ParseExpiryInterval(os.Getenv)
+	if err != nil {
+		return err
+	}
+	go server.RunExpiry(ctx, store, expiryEvery)
 	if err := startOutbox(ctx, store); err != nil {
 		return err
 	}
