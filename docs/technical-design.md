@@ -3843,7 +3843,7 @@ of R10.
 Reaching `ready` sets `ready_at` and `expires_at` (`ready_at` plus 30 minutes, R55) and sends `event:
 exam`, not `lab.started`: the 3.8 lab events are for tickets. An exam row entering `stopping`, `failed` or
 `destroyed` with any `end_reason` but `canceled` and `voided` while its attempt is `preparing` moves the attempt to
-`preflight` in the same transaction (R50). The 3.11 timers
+`preflight` in the same transaction (R50). Lock order for every exam transaction (publish, void, submit, the sweeper, the worker): the learner row, then the attempt row, then the machine row; the R50 path locks the attempt before the machine, as `void_attempt` and the submit transaction do. The 3.11 timers
 add: an `exam` row past `expires_at` moves to `stopping` with `expired`; the idle step of the activity
 poll and the quota timer skip `exam` rows (R55).
 
