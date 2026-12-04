@@ -19,6 +19,8 @@ func TestRegistryKeys(t *testing.T) {
 		"ai_reviews_enabled":      {KindBool, 0, 0},
 		"supporter_soft_cap_h":    {KindInt, 1, MaxHours},
 		"supporter_hard_cap_h":    {KindInt, 1, MaxHours},
+		"max_exam_machines":       {KindInt, 0, 100},
+		"exam_warm_pool_size":     {KindInt, 0, 20},
 	}
 	if len(All()) != len(want) {
 		t.Fatalf("registry has %d keys, want %d", len(All()), len(want))
@@ -55,6 +57,10 @@ func TestParse(t *testing.T) {
 		{"warm_pool_size", "50", "50", nil},
 		{"warm_pool_size", " 7 ", "7", nil},
 		{"warm_pool_size", "51", "", ErrOutOfRange},
+		{"max_exam_machines", "100", "100", nil},
+		{"max_exam_machines", "101", "", ErrOutOfRange},
+		{"exam_warm_pool_size", "20", "20", nil},
+		{"exam_warm_pool_size", "21", "", ErrOutOfRange},
 		{"warm_pool_size", "-1", "", ErrOutOfRange},
 		{"warm_pool_size", "1.5", "", ErrInvalid},
 		{"warm_pool_size", "", "", ErrInvalid},
@@ -183,5 +189,59 @@ func TestEffectLines(t *testing.T) {
 		if d, ok := Lookup(k); !ok || d.Effect != e {
 			t.Errorf("%s effect = %q", k, d.Effect)
 		}
+	}
+}
+
+func TestCheckLimits(t *testing.T) {
+	stored := func(m map[string]int) func(string) (int, bool) {
+		return func(k string) (int, bool) { v, ok := m[k]; return v, ok }
+	}
+	all := map[string]int{"max_concurrent_machines": 10, "max_exam_machines": 4, "exam_warm_pool_size": 2}
+	tests := []struct {
+		name string
+		key  string
+		val  int
+		have map[string]int
+		msg  string
+	}{
+		{"slots at the ceiling", "max_exam_machines", 10, all, ""},
+		{"slots above the ceiling", "max_exam_machines", 11, all, "The exam slots cannot be above the machine ceiling (10)."},
+		{"slots at the pool", "max_exam_machines", 2, all, ""},
+		{"slots below the pool", "max_exam_machines", 1, all, "The exam slots cannot be below the exam warm pool (2)."},
+		{"pool at the slots", "exam_warm_pool_size", 4, all, ""},
+		{"pool above the slots", "exam_warm_pool_size", 5, all, "The exam warm pool cannot be above the exam slots (4)."},
+		{"ceiling at the slots", "max_concurrent_machines", 4, all, ""},
+		{"ceiling below the slots", "max_concurrent_machines", 3, all, "The machine ceiling cannot be below the exam slots (4)."},
+		{"missing partners impose nothing", "max_exam_machines", 99, map[string]int{}, ""},
+		{"other key", "warm_pool_size", 50, all, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckLimits(tc.key, tc.val, stored(tc.have))
+			if tc.msg == "" {
+				if err != nil {
+					t.Fatalf("err = %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrCapOrder) || err.Error() != tc.msg {
+				t.Fatalf("err = %v, want %q", err, tc.msg)
+			}
+		})
+	}
+}
+
+func TestLinkedKeys(t *testing.T) {
+	for _, k := range []string{"max_exam_machines", "exam_warm_pool_size", "max_concurrent_machines", "supporter_soft_cap_h"} {
+		found := false
+		for _, l := range LinkedKeys(k) {
+			found = found || l == k
+		}
+		if !found {
+			t.Errorf("%s not in its own linked keys", k)
+		}
+	}
+	if LinkedKeys("warm_pool_size") != nil {
+		t.Error("an unlinked key has linked keys")
 	}
 }

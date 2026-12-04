@@ -23,7 +23,7 @@ type PoolResult struct {
 }
 
 // poolShortfall is how many pool rows the refill inserts: warm plus creating up to size, and never past the
-// machine ceiling (held counts every row that holds an instance).
+// machine ceiling (held counts every row that holds an instance, plus the free exam slots, R51).
 func poolShortfall(warm, creating, held, size, ceiling int64) int64 {
 	return max(0, min(size-warm-creating, ceiling-held))
 }
@@ -197,7 +197,7 @@ func refillPool(ctx context.Context, tx pgx.Tx, q *Queries) (int, error) {
 	if err := tx.QueryRow(ctx, poolCountsSQL).Scan(&warm, &creating); err != nil {
 		return 0, fmt.Errorf("count pool: %w", err)
 	}
-	n := poolShortfall(warm, creating, load.Held, size, flagInt(ctx, q, "max_concurrent_machines"))
+	n := poolShortfall(warm, creating, heldWithExamSlots(ctx, q, load), size, flagInt(ctx, q, "max_concurrent_machines"))
 	for i := int64(0); i < n; i++ {
 		if _, err := tx.Exec(ctx, insertPoolRowSQL, pgtype.UUID{Bytes: uuid.Must(uuid.NewV7()), Valid: true}); err != nil {
 			return int(i), fmt.Errorf("insert pool row: %w", err)

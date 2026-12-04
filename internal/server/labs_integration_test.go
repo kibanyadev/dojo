@@ -28,12 +28,17 @@ func hostedLabs(t *testing.T, maxConcurrent, maxFree int) {
 			pool = "1"
 		}
 		asOwner(t, "UPDATE system_flags SET value = '"+pool+"'::jsonb WHERE key = 'warm_pool_size'")
+		// Lab tests count every machine for labs; the exam slots (R51) have their own tests, which set them.
+		asOwner(t, "UPDATE system_flags SET value = '0'::jsonb WHERE key IN ('exam_warm_pool_size', 'max_exam_machines')")
 		asOwner(t, "UPDATE system_flags SET value = '"+open+"'::jsonb WHERE key = 'hosted_labs_open'")
 		asOwner(t, "UPDATE system_flags SET value = to_jsonb("+strconv.Itoa(c)+") WHERE key = 'max_concurrent_machines'")
 		asOwner(t, "UPDATE system_flags SET value = to_jsonb("+strconv.Itoa(f)+") WHERE key = 'max_free_lab_machines'")
 	}
 	set("true", maxConcurrent, maxFree)
-	t.Cleanup(func() { set("false", 10, 8) })
+	t.Cleanup(func() {
+		set("false", 10, 8)
+		asOwner(t, "UPDATE system_flags SET value = '2'::jsonb WHERE key = 'max_exam_machines'")
+	})
 }
 
 type labUser struct {

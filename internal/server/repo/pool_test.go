@@ -68,3 +68,22 @@ func TestDecodeBoolFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestFreeExamSlots(t *testing.T) {
+	cases := []struct {
+		name                string
+		max, inUse, pool, w int64
+	}{
+		{"all free", 2, 0, 0, 2},
+		{"one in use", 2, 1, 0, 1},
+		{"pool counts", 2, 0, 1, 1},
+		{"in use and pool", 2, 1, 1, 0},
+		{"over the slots", 2, 3, 1, 0},
+		{"no slots", 0, 0, 0, 0},
+	}
+	for _, c := range cases {
+		if got := freeExamSlots(c.max, c.inUse, c.pool); got != c.w {
+			t.Errorf("%s: %d, want %d", c.name, got, c.w)
+		}
+	}
+}

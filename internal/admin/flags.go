@@ -171,9 +171,9 @@ func (s PGFlags) Set(ctx context.Context, op Operator, key string, val flags.Val
 		}
 		return &FlagStaleError{Current: strings.TrimSpace(cur.Raw)}
 	}
-	keys := []string{key}
-	if key == "supporter_soft_cap_h" || key == "supporter_hard_cap_h" {
-		keys = []string{"supporter_hard_cap_h", "supporter_soft_cap_h"}
+	keys := flags.LinkedKeys(key)
+	if keys == nil {
+		keys = []string{key}
 	}
 	entry := AuditEntry{Action: FlagAction, TargetType: flagTarget, TargetID: key, Reason: reason,
 		Before: map[string]any{"value": scalar(key, expected)}, After: map[string]any{"value": scalar(key, string(val.JSON()))}}
@@ -202,18 +202,24 @@ func (s PGFlags) Set(ctx context.Context, op Operator, key string, val flags.Val
 		if !sameStored(key, expected, stored) {
 			return &FlagStaleError{Current: strings.TrimSpace(stored)}
 		}
-		if len(keys) == 2 {
-			// A missing or malformed partner imposes no limit; the form still bounds the value.
+		// A missing or malformed partner imposes no limit; the form still bounds the value.
+		partner := func(k string) (int, bool) {
+			v, ok := flags.Decode(k, []byte(cur[k]))
+			return v.Int, ok && v.Kind == flags.KindInt
+		}
+		if key == "supporter_soft_cap_h" || key == "supporter_hard_cap_h" {
 			soft, hard := 1, flags.MaxHours
-			if v, ok := flags.Decode("supporter_soft_cap_h", []byte(cur["supporter_soft_cap_h"])); ok {
-				soft = v.Int
+			if v, ok := partner("supporter_soft_cap_h"); ok {
+				soft = v
 			}
-			if v, ok := flags.Decode("supporter_hard_cap_h", []byte(cur["supporter_hard_cap_h"])); ok {
-				hard = v.Int
+			if v, ok := partner("supporter_hard_cap_h"); ok {
+				hard = v
 			}
 			if err := flags.CheckCaps(key, val.Int, soft, hard); err != nil {
 				return err
 			}
+		} else if err := flags.CheckLimits(key, val.Int, partner); err != nil {
+			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE system_flags SET value = $2::jsonb, updated_at = now() WHERE key = $1`, key, string(val.JSON()))
 		return err

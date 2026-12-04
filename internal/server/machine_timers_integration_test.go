@@ -116,6 +116,9 @@ func listenMachine(t *testing.T, ids map[string]string) func() []string {
 // before the pool step in the same tick, so the overdue queued row fails instead of being admitted, while the two
 // queued rows still in time are admitted once the line ahead has cleared.
 func TestMachineTimers(t *testing.T) {
+	// The queue rows below need the whole ceiling: no exam slots kept free (R51).
+	asOwner(t, "UPDATE system_flags SET value = '0'::jsonb WHERE key = 'max_exam_machines'")
+	t.Cleanup(func() { asOwner(t, "UPDATE system_flags SET value = '2'::jsonb WHERE key = 'max_exam_machines'") })
 	freshCatalog(t)
 	seedCatalog(t)
 	store := timerStore(t)
