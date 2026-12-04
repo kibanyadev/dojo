@@ -79,10 +79,13 @@ func TestRemovalRefusedWhileProgressInsertIsUncommitted(t *testing.T) {
 }
 
 // Dropping a role in the same load that moves its tickets to a new role works: the role goes after
-// the items have left it.
+// the items have left it. The fixture's exam is dropped first: a role with exam variants never goes (R49).
 func TestDroppedRoleGoesAfterItsTicketsMove(t *testing.T) {
 	wipe(t)
 	dir := fixture(t)
+	if err := os.RemoveAll(filepath.Join(dir, "exams")); err != nil {
+		t.Fatal(err)
+	}
 	mustLoad(t, dir, v1, "4 tickets")
 
 	rewrite := func(path string) {
@@ -104,12 +107,6 @@ func TestDroppedRoleGoesAfterItsTicketsMove(t *testing.T) {
 	for _, n := range []string{"perms-01", "service-02"} {
 		rewrite(filepath.Join(dir, "support-l2", n, "ticket.yaml"))
 	}
-	// The role's exam moves with it.
-	if err := os.Rename(filepath.Join(dir, "exams", "support-l1"), filepath.Join(dir, "exams", "support-l2")); err != nil {
-		t.Fatal(err)
-	}
-	rewrite(filepath.Join(dir, "exams", "support-l2", "exam.yaml"))
-	rewrite(filepath.Join(dir, "exams", "support-l2", "day-01", "variant.yaml"))
 	mustLoad(t, dir, v2, "4 tickets")
 
 	if got := psql(t, "SELECT string_agg(slug, ',' ORDER BY slug) FROM roles"); got != "foundations,support-l2" {
