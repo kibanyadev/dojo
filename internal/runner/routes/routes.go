@@ -43,6 +43,8 @@ const (
 	ListTimeout    = 10 * time.Second
 	AssignTimeout  = 10 * time.Second
 	DestroyTimeout = 50 * time.Second
+	// DisconnectTimeout is how long disconnect waits for the machine's sessions to finish closing.
+	DisconnectTimeout = 10 * time.Second
 )
 
 // itemRE is the 3.8 id rule: <role>/<ticket>, each part [a-z0-9]+(-[a-z0-9]+)*, 3 to 64 characters in all.
@@ -70,6 +72,7 @@ type Config struct {
 	Activity       *activity.Tracker // the learners' activity (R29); New makes one when nil
 	PingEvery      time.Duration     // terminal ping interval; zero means 30 s
 	PongWithin     time.Duration     // a terminal drops after this long without a pong; zero means 75 s
+	DisconnectWait time.Duration     // how long disconnect waits for sessions to close; zero means DisconnectTimeout
 	Shells         ShellOpener       // opens the terminal's shell (3.12); nil leaves the terminal route answering 400
 }
 
@@ -90,6 +93,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /v1/machines/{id}/setup", h.setup)
 	mux.HandleFunc("PUT /v1/machines/{id}/keys", h.keys)
 	mux.HandleFunc("DELETE /v1/machines/{id}", h.destroy)
+	mux.HandleFunc("POST /v1/machines/{id}/disconnect", h.disconnect)
 	return mux
 }
 
@@ -396,6 +400,37 @@ func (h *handler) destroy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Activity.End(id.String()) // every open terminal and SSH connection of the machine ends now (3.12)
+	noContent(w)
+}
+
+// disconnect closes every terminal stream and SSH connection of the machine and leaves the machine running (R56).
+// It answers once the sessions have finished closing.
+func (h *handler) disconnect(w http.ResponseWriter, r *http.Request) {
+	id, ok := machineID(w, r)
+	if !ok {
+		return
+	}
+	wait := h.DisconnectWait
+	if wait <= 0 {
+		wait = DisconnectTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	if _, ok := h.find(ctx, w, "disconnect", id); !ok {
+		return
+	}
+	key := id.String()
+	h.Activity.Disconnect(key)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for h.Activity.Sessions(key) > 0 {
+		select {
+		case <-ctx.Done():
+			h.fail(w, "disconnect", key, ctx.Err())
+			return
+		case <-tick.C:
+		}
+	}
 	noContent(w)
 }
 

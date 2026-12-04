@@ -172,3 +172,46 @@ func TestEndRunsCancelsOutsideTheLock(t *testing.T) {
 	tr.Attach("m1", func() { tr.Close("m1"); _ = tr.Snapshot() }) // would deadlock under the lock
 	tr.End("m1")
 }
+
+func TestDisconnectCancelsAttachedAndKeepsTheEntry(t *testing.T) {
+	tr := New(newClock().now)
+	tr.Open("m1")
+	tr.Open("m2")
+	var a, b, other int
+	tr.Attach("m1", func() { a++ })
+	tr.Attach("m1", func() { b++ })
+	tr.Attach("m2", func() { other++ })
+	tr.Disconnect("m1")
+	tr.Disconnect("m1") // nothing left to cancel
+	tr.Disconnect("none")
+	if a != 1 || b != 1 || other != 0 {
+		t.Fatalf("cancels a=%d b=%d other=%d", a, b, other)
+	}
+	got := tr.Snapshot()
+	if len(got) != 2 || got[0].ID != "m1" || got[0].Sessions != 1 || got[0].FirstSessionAt.IsZero() {
+		t.Fatalf("snapshot = %+v", got)
+	}
+	// A stream attached after the disconnect is a new one and is still cancelable.
+	var later int
+	tr.Attach("m1", func() { later++ })
+	tr.Disconnect("m1")
+	if later != 1 {
+		t.Fatalf("later = %d", later)
+	}
+}
+
+func TestSessionsCountsOpenSessions(t *testing.T) {
+	tr := New(nil)
+	if tr.Sessions("m1") != 0 {
+		t.Fatal("unknown machine has sessions")
+	}
+	tr.Open("m1")
+	tr.Open("m1")
+	if tr.Sessions("m1") != 2 {
+		t.Fatalf("sessions = %d", tr.Sessions("m1"))
+	}
+	tr.Close("m1")
+	if tr.Sessions("m1") != 1 {
+		t.Fatalf("sessions = %d", tr.Sessions("m1"))
+	}
+}
