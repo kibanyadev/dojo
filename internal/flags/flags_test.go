@@ -21,6 +21,7 @@ func TestRegistryKeys(t *testing.T) {
 		"supporter_hard_cap_h":    {KindInt, 1, MaxHours},
 		"max_exam_machines":       {KindInt, 0, 100},
 		"exam_warm_pool_size":     {KindInt, 0, 20},
+		"pass_review_required":    {KindBool, 0, 0},
 	}
 	if len(All()) != len(want) {
 		t.Fatalf("registry has %d keys, want %d", len(All()), len(want))
@@ -243,5 +244,23 @@ func TestLinkedKeys(t *testing.T) {
 	}
 	if LinkedKeys("warm_pool_size") != nil {
 		t.Error("an unlinked key has linked keys")
+	}
+}
+
+func TestPassReviewRequiredReadsTrueUnlessFalse(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"true", true}, {"false", false}, {" false\n", false},
+		{"", true}, {"null", true}, {"0", true}, {`"false"`, true}, {"False", true}, {"{", true}, {"1", true},
+	}
+	for _, c := range cases {
+		if got := PassReviewRequired([]byte(c.raw)); got != c.want {
+			t.Errorf("%q = %v, want %v", c.raw, got, c.want)
+		}
+	}
+	if !PassReviewRequired(nil) {
+		t.Error("a missing value must read true")
 	}
 }

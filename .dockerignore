@@ -16,6 +16,7 @@
 !cmd/dojo-catalog-load
 !internal/catalog
 !internal/exam/limits
+!internal/exam/eligibility
 !internal/catalogload
 !cmd/fake-github
 !internal/fakegithub

@@ -48,6 +48,11 @@ const (
 	hardKey = "supporter_hard_cap_h"
 )
 
+// PassReviewRequired reads the stored value of pass_review_required (design 3.13, R47): anything but a JSON
+// false reads true, so a missing, malformed or mistyped value never publishes a pass by itself. raw is nil
+// for a missing row.
+func PassReviewRequired(raw []byte) bool { return string(bytes.TrimSpace(raw)) != "false" }
+
 // registry order is the display order on A3.
 var registry = []Def{
 	{"hosted_labs_open", KindBool, 0, 0, "Learners can start hosted labs. Reaches every API task within 30 seconds; running labs are not stopped when it closes."},
@@ -59,6 +64,7 @@ var registry = []Def{
 	{hardKey, KindInt, 1, MaxHours, "Supporter hours after which hosted machines stop for the month."},
 	{"max_exam_machines", KindInt, 0, 100, "Exam slots, kept free for exams only. Raising it takes slots from hosted labs."},
 	{"exam_warm_pool_size", KindInt, 0, 20, "Spare exam machines kept running so an exam starts fast. Each costs money while it waits."},
+	{"pass_review_required", KindBool, 0, 0, "A pass waits for an operator before it is published. Keep it on until the prompt-injection eval set passes (section 2.7)."},
 	{"ai_reviews_enabled", KindBool, 0, 0, "Writing-task and feedback reviews. Reaches every API task within 30 seconds."},
 }
 

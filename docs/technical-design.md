@@ -4047,6 +4047,16 @@ newest attempt published, voided, lost or in `grade_pending` within the last 7 d
   (R68), with `machine` gone and no retry date.
 - The page computes time left as `deadline - server_now`, corrected by the offset between `server_now`
   and its own clock at fetch time.
+- **Built in PR 10 (2026-12-04), the preflight half.** The eligibility rules (R60) are one package, `internal/exam/eligibility`, which the CLI, L6 and the API share, as `internal/exam/limits` is for R53; the API reads the tombstone date (R66) and the published retry date and takes the later through it. `GET /v1/exams/current` ships with it, because every answer
+  and the page's refetch read it. The object is drawn up to `preflight`: `machine` and `parts` are absent until the
+  states that carry them exist, `defend` is null, and `result` is set only for `grade_pending`, `voided` and `lost`
+  (a published result's items arrive with the scorer). The three server lines read `ok` or `failed`; the three CLI
+  lines read `ok`, `warn`, `skipped` or `unknown` and never block, so a failed SSH handshake or a running local lab
+  is `warn`. `POST .../attempts` takes an optional `{"test_out": bool}`, stored only where the exam allows it, and
+  answers `200` with the open attempt of the role whatever its state, before any rule is read. `PUT .../preflight`
+  with no attempt in `preflight` is `409 not_preflight`. `DELETE /v1/exams/current` with nothing open is `204`, as
+  for labs. `event: exam` is sent on create, on a preflight report and on cancel (the state of a canceled attempt
+  is `canceled`). `pass_review_required` is in the A3 registry; any stored value but JSON `false` reads true.
 
 **The record object.** `GET /v1/record`: `{"shared": false, "name": null, "entries": [{"kind": "role", "ref":
 "support-l1", "title": "Support L1", "passed_at", "label": "verified"}, {"kind": "item", "ref":
