@@ -105,7 +105,7 @@ func TestWelcomeMailGoesOutOnFirstSignInOnly(t *testing.T) {
 	waitFor(t, "the welcome mail", func() bool { return len(inboxOf(t, addr)) > 0 })
 
 	msgs := inboxOf(t, addr)
-	if len(msgs) != 1 || msgs[0].Subject != "Welcome to Dojo" || msgs[0].From.Address != "carmen@dojo.test" {
+	if len(msgs) != 1 || msgs[0].Subject != "Welcome to Stack Dojo" || msgs[0].From.Address != "carmen@dojo.test" {
 		t.Fatalf("inbox: %+v", msgs)
 	}
 	var full struct{ Text, HTML string }

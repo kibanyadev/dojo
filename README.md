@@ -1,4 +1,4 @@
-# Kiban Dojo
+# Stack Dojo
 
 Practice real IT work on a lab machine that runs on your own computer. Each ticket is a broken
 system and a task: you fix it from your own terminal, the way the job works.
@@ -111,7 +111,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes land.
 
 ## How this is built
 
-Kiban tools are written with AI coding assistants. Every change is
+Kibanya tools are written with AI coding assistants. Every change is
 reviewed by a maintainer, covered by tests (including integration
 tests against real services), and released through the same CI gates.
 If something looks wrong, open an issue: we read and answer them.

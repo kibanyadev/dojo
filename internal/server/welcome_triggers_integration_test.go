@@ -64,7 +64,7 @@ func TestEmailPromptSavesOnceAndQueuesOneWelcome(t *testing.T) {
 		t.Fatalf("E1 rows: %s", got)
 	}
 	waitFor(t, "the welcome mail", func() bool { return len(inboxOf(t, addr)) > 0 })
-	if msgs := inboxOf(t, addr); len(msgs) != 1 || msgs[0].Subject != "Welcome to Dojo" {
+	if msgs := inboxOf(t, addr); len(msgs) != 1 || msgs[0].Subject != "Welcome to Stack Dojo" {
 		t.Fatalf("inbox: %+v", msgs)
 	}
 

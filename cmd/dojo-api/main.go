@@ -1,4 +1,4 @@
-// Command dojo-api serves the Dojo HTTP API.
+// Command dojo-api serves the Stack Dojo HTTP API.
 package main
 
 import (
