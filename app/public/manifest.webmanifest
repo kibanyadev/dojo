@@ -1,6 +1,6 @@
 {
-  "name": "Dojo",
-  "short_name": "Dojo",
+  "name": "Stack Dojo",
+  "short_name": "Stack Dojo",
   "start_url": "/app/today",
   "scope": "/app/",
   "display": "standalone",

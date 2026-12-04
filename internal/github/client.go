@@ -20,7 +20,7 @@ const (
 	// Scopes are requested at sign-in: the email needs user:email (design 3.1).
 	Scopes    = "read:user user:email"
 	maxBody   = 256 << 10
-	userAgent = "kiban-dojo-api"
+	userAgent = "stack-dojo-api"
 )
 
 var (

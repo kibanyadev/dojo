@@ -68,9 +68,9 @@ export function AppFrame({ me, children }: { me: Me; children: ReactNode }) {
       <header className="border-b border-line bg-bg">
         <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-4 py-2 pr-2 pl-4 md:px-6 md:py-3">
           <div className="flex items-center gap-5 md:gap-[22px]">
-            <Link to="/today" aria-label="Dojo, home" className="flex min-h-11 items-center gap-2 text-fg no-underline md:gap-2.5">
+            <Link to="/today" aria-label="Stack Dojo, home" className="flex min-h-11 items-center gap-2 text-fg no-underline md:gap-2.5">
               <Logo size={28} stroke={2.66} />
-              <span className="font-mono text-base font-semibold md:text-lg">dojo</span>
+              <span className="font-mono text-base font-semibold md:text-lg">Stack Dojo</span>
             </Link>
             <TopNav />
           </div>

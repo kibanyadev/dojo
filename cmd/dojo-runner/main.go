@@ -1,4 +1,4 @@
-// Command dojo-runner executes machine steps for the Dojo API (technical design 3.11).
+// Command dojo-runner executes machine steps for the Stack Dojo API (technical design 3.11).
 // Two listeners: plain HTTP on 127.0.0.1:DOJO_RUNNER_HEALTH_PORT (loopback, /v1/health only,
 // permanently) and the mTLS listener on the runner's own address on the runner network (R21).
 package main

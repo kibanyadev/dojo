@@ -14,7 +14,7 @@ project:
 
 # dojo
 
-CLI that runs Kiban Dojo katas on a local lab VM (Lima on macOS/Linux, WSL2 on Windows).
+CLI that runs Stack Dojo katas on a local lab VM (Lima on macOS/Linux, WSL2 on Windows).
 
 - Gate: `make verify` (same as CI). Real-VM tests: `make e2e` (needs Lima, boots a real VM, not in `verify`; CI runs it in `Go: E2E`).
 - Small PRs, one concern each, one open at a time; the next branches from the new `main`.
