@@ -3804,7 +3804,7 @@ logged. `assign` takes `{"learner_id", "attempt_id"}` for an exam: `runnerapi.Ow
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /v1/machines/{id}/disconnect` | | `204` once every gateway connection and terminal stream of the machine is closed (terminals with `4002`, reason `runner`, as on destroy), also when there were none; `404 not_found` for no such machine. |
+| `POST /v1/machines/{id}/disconnect` | | `204` once every gateway connection and terminal stream of the machine is closed (terminals with `4002`, reason `runner`, as on destroy), also when there were none; `404 not_found` for no such machine; `504 timeout` when sessions are still open after 10 s. It is level-triggered: a `204` does not promise nothing opens later (a learner key still on the machine admits a new connection), so while an attempt is `paused` the sweeper re-sends `PUT keys []` and `disconnect` on every pass (R56). The API client's deadline must exceed the runner's 10 s, and the caller retries on `504`. Gateway side: a closed channel whose machine command ignores the close (sshd holds it until a no-pty command exits) is waited for 2 s, then the handler returns without ending the learner's connection; the channel slot (4 per connection) stays held until the onward connection ends, which frees the copies. |
 
 **Table `machines` (migration 00038).** Adds `attempt_id` (uuid, null, references `exam_attempts (id)`
 `ON DELETE SET NULL`, so a canceled attempt's row stays held until its destroy, R20). CHECKs: a `lab` row

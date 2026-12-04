@@ -3,6 +3,7 @@ package gateway
 import (
 	"io"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -12,6 +13,9 @@ var ptyTerms = map[string]bool{"xterm": true, "xterm-256color": true, "screen": 
 
 var signals = map[string]bool{"ABRT": true, "ALRM": true, "FPE": true, "HUP": true, "ILL": true, "INT": true, "KILL": true,
 	"PIPE": true, "QUIT": true, "SEGV": true, "TERM": true, "USR1": true, "USR2": true}
+
+// closeGrace is how long a closed learner channel waits for the machine side to drain.
+const closeGrace = 2 * time.Second
 
 type ptyReq struct {
 	Term                    string
@@ -69,15 +73,24 @@ func filter(r *ssh.Request, started *bool) ([]byte, bool) {
 }
 
 // proxyChannel accepts one learner session channel and mirrors it onto a session channel on the machine.
-func proxyChannel(nch ssh.NewChannel, onward *ssh.Client, tr Tracker, id string) {
+//
+// release gives back the connection's channel slot (once, whatever the path). It is called when the machine side has
+// drained, which can be after proxyChannel returns: a command without a pty keeps the machine's sshd from answering the
+// close until it exits, and a copy blocked on that channel cannot be interrupted, so the slot stays held until the
+// onward connection ends and frees the copies. That bounds what one connection can leak.
+func proxyChannel(nch ssh.NewChannel, onward *ssh.Client, tr Tracker, id string, release func()) {
+	var once sync.Once
+	free := func() { once.Do(release) }
 	oc, oreqs, err := onward.OpenChannel("session", nil)
 	if err != nil {
 		_ = nch.Reject(ssh.ConnectionFailed, "machine unreachable")
+		free()
 		return
 	}
 	lc, lreqs, err := nch.Accept()
 	if err != nil {
 		_ = oc.Close()
+		free()
 		return
 	}
 	var out sync.WaitGroup
@@ -134,7 +147,14 @@ func proxyChannel(nch ssh.NewChannel, onward *ssh.Client, tr Tracker, id string)
 		handling.Unlock()
 	}
 	_ = oc.Close() // the learner's channel ended: unblock the machine side
-	out.Wait()
+	// The wait is bounded so the handler can return (the session's wg.Wait runs before onward.Close); after the grace
+	// the copies and this goroutine end with the onward connection.
+	drained := make(chan struct{})
+	go func() { out.Wait(); free(); close(drained) }()
+	select {
+	case <-drained:
+	case <-time.After(closeGrace):
+	}
 	_ = lc.Close()
 	in.Wait()
 }
