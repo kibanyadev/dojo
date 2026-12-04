@@ -46,6 +46,10 @@ table PR adds its grant rows (allowed and refused) to `grantCases` in `internal/
 - The runner's SSH gateway (design 3.12) is published on `127.0.0.1:2222`; set `DOJO_GATEWAY_PORT` to move it (the API
   announces `localhost:<port>` as `DOJO_GATEWAY_ADDR`). `make test-integration` picks a free port per run, so parallel
   `IT_PROJECT` lanes do not collide. The runner runs with `ip_forward` 0 and the gateway network holds only the runner.
+- The API polls each runner every `DOJO_MACHINE_ACTIVITY_SECONDS` (default 30) for sessions and activity, which drive
+  hosted hours and the idle stop (design 3.12). Hosted labs stay closed until an operator opens them: set
+  `hosted_labs_open` on the admin service's System switches page (A3, `/flags`), where `warm_pool_size` and
+  `free_hosted_h` live too.
 - The operator service (`cmd/dojo-admin`, code in `internal/admin/`, ADR 0002) is the `admin` compose service,
   published only on `127.0.0.1:8090` and never behind Caddy. It answers only requests whose `Host` is
   `127.0.0.1:8090` (421 otherwise); set `ADMIN_PORT` to move the host port. `make dev` and
