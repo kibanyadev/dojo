@@ -36,6 +36,11 @@ WHERE learner_id = $1 AND role_id = $2 AND published_at IS NOT NULL
 ORDER BY published_at DESC, id DESC
 LIMIT 1;
 
+-- R66: the later retry date of the tombstones left by a deleted learner of this GitHub id; none once elapsed.
+-- name: GetExamTombstoneRetryAfter :one
+SELECT max(retry_after)::timestamptz AS retry_after FROM exam_tombstones
+WHERE github_id = $1 AND role_id = $2 AND retry_after > now();
+
 -- The learner row is the first lock of every exam transaction (lock order learner, attempt, machine).
 -- name: LockLearnerForExam :one
 SELECT extra_time FROM learners WHERE id = $1 FOR UPDATE;

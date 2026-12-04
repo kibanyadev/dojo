@@ -494,7 +494,7 @@ func TestExamCancel(t *testing.T) {
 	}
 	// A running attempt cannot be canceled, and nothing changes.
 	asOwner(t, "UPDATE exam_attempts SET state = 'preparing', variant_id = 'support-l1/day-01', def_snapshot = '{}'::jsonb")
-	asOwner(t, "UPDATE exam_attempts SET state = 'running', started_at = now(), deadline = now() + interval '3 hours'")
+	asOwner(t, "UPDATE exam_attempts SET state = 'running', started_at = now(), deadline = now() + interval '3 hours', variant_id = 'support-l1/day-01', def_snapshot = '{}'::jsonb")
 	code, out := ada.exam(http.MethodDelete, "/v1/exams/current", nil)
 	if code != 409 || !strings.Contains(out, `"exam_started"`) {
 		t.Fatalf("running: %d %s", code, out)
@@ -603,5 +603,36 @@ func TestExamRoutesWithACookieSession(t *testing.T) {
 	}
 	if code, body := b.getJSON("/v1/exams/current"); code != 200 || !strings.Contains(body, `"state":"preflight"`) {
 		t.Fatalf("current: %d %s", code, body)
+	}
+}
+
+// R66: a learner deleted mid-exam leaves a tombstone, and a new learner of the same GitHub id waits it out.
+func TestExamTombstoneBlocksRecreatedLearner(t *testing.T) {
+	us := examUsers(t, "ada")
+	ada := us["ada"]
+	t.Cleanup(func() { asOwner(t, "DELETE FROM exam_tombstones") })
+	asOwner(t, "DELETE FROM exam_tombstones")
+	passTickets(t)
+	if code, out := ada.exam(http.MethodPost, "/v1/exams/support-l1/attempts", map[string]any{}); code != 201 {
+		t.Fatalf("start: %d %s", code, out)
+	}
+	asOwner(t, "UPDATE exam_attempts SET state = 'running', started_at = now(), deadline = now() + interval '3 hours', variant_id = 'support-l1/day-01', def_snapshot = '{}'::jsonb")
+	if got := asOwner(t, "SELECT delete_learner("+adaID+")"); got != "t" {
+		t.Fatalf("delete_learner: %q", got)
+	}
+	signUp(t, "ada")
+	again := labUser{ada.c, cliToken(t, ada.c, "ada")}
+	passTickets(t)
+	code, out := again.exam(http.MethodPost, "/v1/exams/support-l1/attempts", map[string]any{})
+	if code != 403 || reasonCodes(t, out) != "retry_wait" {
+		t.Fatalf("recreated learner: %d %s", code, out)
+	}
+	want := asOwner(t, "SELECT to_char(retry_after AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI') FROM exam_tombstones WHERE github_id = 1001")
+	if !strings.Contains(out, `"retry_after":"`+want) {
+		t.Fatalf("the refusal should carry the tombstone date %s: %s", want, out)
+	}
+	asOwner(t, "UPDATE exam_tombstones SET retry_after = now() - interval '1 second' WHERE github_id = 1001")
+	if code, out = again.exam(http.MethodPost, "/v1/exams/support-l1/attempts", map[string]any{}); code != 201 {
+		t.Fatalf("elapsed tombstone: %d %s", code, out)
 	}
 }

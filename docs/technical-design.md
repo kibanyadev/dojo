@@ -4047,7 +4047,7 @@ newest attempt published, voided, lost or in `grade_pending` within the last 7 d
   (R68), with `machine` gone and no retry date.
 - The page computes time left as `deadline - server_now`, corrected by the offset between `server_now`
   and its own clock at fetch time.
-- **Built in PR 10 (2026-12-04), the preflight half.** `GET /v1/exams/current` ships with it, because every answer
+- **Built in PR 10 (2026-12-04), the preflight half.** The eligibility rules (R60) are one package, `internal/exam/eligibility`, which the CLI, L6 and the API share, as `internal/exam/limits` is for R53; the API reads the tombstone date (R66) and the published retry date and takes the later through it. `GET /v1/exams/current` ships with it, because every answer
   and the page's refetch read it. The object is drawn up to `preflight`: `machine` and `parts` are absent until the
   states that carry them exist, `defend` is null, and `result` is set only for `grade_pending`, `voided` and `lost`
   (a published result's items arrive with the scorer). The three server lines read `ok` or `failed`; the three CLI

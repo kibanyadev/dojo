@@ -170,6 +170,20 @@ func TestPostExamAttempts(t *testing.T) {
 		{"no such exam", `{}`, &fakeExams{startErr: repo.ErrExamNotFound}, 404, `"not_found"`, false},
 		{"learner gone", `{}`, &fakeExams{startErr: repo.ErrLearnerGone}, 401, `"unauthenticated"`, false},
 		{"error", `{}`, &fakeExams{startErr: errors.New("boom")}, 500, `"server_error"`, false},
+		{"canceled meanwhile", `{}`, &fakeExams{startErr: repo.ErrExamAttemptGone}, 404, `"not_found"`, false},
+	}
+	{
+		// A bearer call with no body and no Content-Type at all: the body is optional.
+		st := &fakeExams{start: repo.StartExamPreflightResult{Attempt: view, Created: true}}
+		f := &fakeSessions{cli: activeCLI(time.Now(), false), learner: repo.Learner{Username: "ada"}}
+		h := New(fakeReady{}, Auth{Store: f, Exams: &Exams{Store: st}}, NewRateLimits(1), nil, nil)
+		req := httptest.NewRequest(http.MethodPost, "/v1/exams/support-l1/attempts", nil)
+		req.Header.Set("Authorization", "Bearer "+goodCLIToken)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 201 || len(st.startGot) != 1 {
+			t.Errorf("no header: %d %s", rec.Code, rec.Body)
+		}
 	}
 	for _, c := range cases {
 		rec := examCall(examsHandler(c.st, NewRateLimits(1)), http.MethodPost, "/v1/exams/support-l1/attempts", c.body)

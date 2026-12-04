@@ -23,6 +23,8 @@ var (
 	ErrNotPreflight = errors.New("no attempt in preflight")
 	// ErrExamStarted is a cancel of an attempt past preparing.
 	ErrExamStarted = errors.New("exam started")
+	// ErrExamAttemptGone is an attempt that was there a moment ago and is not now (a concurrent cancel).
+	ErrExamAttemptGone = errors.New("exam attempt gone")
 )
 
 // ExamNotEligibleError carries every unmet rule of a refused attempt (R60).
@@ -62,12 +64,6 @@ type ExamRules struct {
 	Current    *ExamRef // the learner's current attempt, only when it is of this role
 }
 
-// examTombstoneRetryAfter is the retry date of an exam_tombstones row for the learner's GitHub id and role (R66).
-// The table arrives with migration 00040 (PR 5): until it is on main the read has nothing to read and answers none.
-func examTombstoneRetryAfter(context.Context, DBTX, int64, pgtype.UUID) (*time.Time, error) {
-	return nil, nil
-}
-
 // examFacts gathers what R60 reads for one learner and role. testOut is the learner's request to skip the tickets.
 func examFacts(ctx context.Context, db DBTX, q *Queries, l Learner, role GetExamRoleRow, def *GetExamDefRow, testOut bool) (eligibility.Facts, error) {
 	f := eligibility.Facts{Now: time.Now(), Advanced: role.Advanced, Supporter: planOf(ctx, db, l.ID) == "supporter", TestOut: testOut}
@@ -102,8 +98,11 @@ func examFacts(ctx context.Context, db DBTX, q *Queries, l Learner, role GetExam
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return f, fmt.Errorf("retry date: %w", err)
 	}
-	tomb, err := examTombstoneRetryAfter(ctx, db, l.GithubID, role.ID)
-	if err != nil {
+	var tomb *time.Time
+	switch at, err := q.GetExamTombstoneRetryAfter(ctx, GetExamTombstoneRetryAfterParams{GithubID: l.GithubID, RoleID: role.ID}); {
+	case err == nil && at.Valid:
+		tomb = &at.Time
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return f, fmt.Errorf("tombstone: %w", err)
 	}
 	f.RetryAfter = eligibility.Latest(published, tomb)
@@ -206,9 +205,9 @@ func (s *Store) openExamResult(ctx context.Context, p StartExamPreflightParams) 
 	if open.RoleSlug != p.Role {
 		return StartExamPreflightResult{}, &ExamNotEligibleError{Reasons: []eligibility.Reason{{Code: eligibility.OpenAttempt, Role: open.RoleSlug}}}
 	}
-	v, found, err := s.CurrentExamAttempt(ctx, p.LearnerID)
-	if err != nil || !found {
-		return StartExamPreflightResult{}, fmt.Errorf("read attempt: %w", err)
+	v, err := s.readExamAttempt(ctx, p.LearnerID)
+	if err != nil {
+		return StartExamPreflightResult{}, err
 	}
 	return StartExamPreflightResult{Attempt: v}, nil
 }
@@ -235,10 +234,11 @@ func (s *Store) startExamPreflight(ctx context.Context, p StartExamPreflightPara
 		return StartExamPreflightResult{}, err
 	}
 	if open, err := q.GetOpenExamAttempt(ctx, l.ID); err == nil && open.RoleSlug == p.Role {
-		// Nothing is written: the deferred rollback ends the tx.
-		v, found, err := s.CurrentExamAttempt(ctx, l.ID)
-		if err != nil || !found {
-			return StartExamPreflightResult{}, fmt.Errorf("read attempt: %w", err)
+		// Nothing is written: end the tx first so the read below does not hold a second pool connection.
+		_ = tx.Rollback(ctx)
+		v, err := s.readExamAttempt(ctx, l.ID)
+		if err != nil {
+			return StartExamPreflightResult{}, err
 		}
 		return StartExamPreflightResult{Attempt: v}, nil
 	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -261,11 +261,23 @@ func (s *Store) startExamPreflight(ctx context.Context, p StartExamPreflightPara
 	if err := tx.Commit(ctx); err != nil {
 		return StartExamPreflightResult{}, fmt.Errorf("commit: %w", err)
 	}
-	v, found, err := s.CurrentExamAttempt(ctx, l.ID)
-	if err != nil || !found {
-		return StartExamPreflightResult{}, fmt.Errorf("read attempt: %w", err)
+	v, err := s.readExamAttempt(ctx, l.ID)
+	if err != nil {
+		return StartExamPreflightResult{}, err
 	}
 	return StartExamPreflightResult{Attempt: v, Created: true}, nil
+}
+
+// readExamAttempt reads the learner's current attempt after a write; none is ErrExamAttemptGone.
+func (s *Store) readExamAttempt(ctx context.Context, learner pgtype.UUID) (ExamAttemptView, error) {
+	v, found, err := s.CurrentExamAttempt(ctx, learner)
+	if err != nil {
+		return ExamAttemptView{}, fmt.Errorf("read attempt: %w", err)
+	}
+	if !found {
+		return ExamAttemptView{}, ErrExamAttemptGone
+	}
+	return v, nil
 }
 
 // ExamAttemptView is the current attempt with what its object needs beyond the row. Checks is set in preflight.
@@ -403,11 +415,7 @@ func (s *Store) PutExamPreflight(ctx context.Context, p PutExamPreflightParams) 
 	if err := tx.Commit(ctx); err != nil {
 		return ExamAttemptView{}, fmt.Errorf("commit: %w", err)
 	}
-	v, found, err := s.CurrentExamAttempt(ctx, p.LearnerID)
-	if err != nil || !found {
-		return ExamAttemptView{}, fmt.Errorf("read attempt: %w", err)
-	}
-	return v, nil
+	return s.readExamAttempt(ctx, p.LearnerID)
 }
 
 // CancelExam cancels the learner's preflight or preparing attempt (R50) and reports whether there was one. A preparing

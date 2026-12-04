@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -247,10 +248,14 @@ func (e *Exams) rules(w http.ResponseWriter, r *http.Request) {
 
 // jsonBody decodes a strict JSON body into dst. An empty body is allowed when optional.
 func jsonBody(w http.ResponseWriter, r *http.Request, dst any, optional bool) bool {
+	body := bufio.NewReader(http.MaxBytesReader(w, r.Body, maxExamsBody))
+	if _, err := body.Peek(1); optional && errors.Is(err, io.EOF) {
+		return true
+	}
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		return false
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxExamsBody))
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	err := dec.Decode(dst)
 	if errors.Is(err, io.EOF) && optional {
@@ -280,7 +285,7 @@ func (e *Exams) startAttempt(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.As(err, &no):
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "exam_not_eligible", "reasons": no.Reasons})
-	case errors.Is(err, repo.ErrExamNotFound):
+	case errors.Is(err, repo.ErrExamNotFound), errors.Is(err, repo.ErrExamAttemptGone):
 		writeError(w, http.StatusNotFound, "not_found")
 	case errors.Is(err, repo.ErrLearnerGone):
 		writeError(w, http.StatusUnauthorized, "unauthenticated")
@@ -340,6 +345,8 @@ func (e *Exams) putPreflight(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, repo.ErrNotPreflight):
 		writeError(w, http.StatusConflict, "not_preflight")
+	case errors.Is(err, repo.ErrExamAttemptGone):
+		writeError(w, http.StatusNotFound, "not_found")
 	case errors.Is(err, repo.ErrLearnerGone):
 		writeError(w, http.StatusUnauthorized, "unauthenticated")
 	case err != nil:

@@ -179,6 +179,24 @@ func (q *Queries) GetExamRole(ctx context.Context, slug string) (GetExamRoleRow,
 	return i, err
 }
 
+const getExamTombstoneRetryAfter = `-- name: GetExamTombstoneRetryAfter :one
+SELECT max(retry_after)::timestamptz AS retry_after FROM exam_tombstones
+WHERE github_id = $1 AND role_id = $2 AND retry_after > now()
+`
+
+type GetExamTombstoneRetryAfterParams struct {
+	GithubID int64
+	RoleID   pgtype.UUID
+}
+
+// R66: the later retry date of the tombstones left by a deleted learner of this GitHub id; none once elapsed.
+func (q *Queries) GetExamTombstoneRetryAfter(ctx context.Context, arg GetExamTombstoneRetryAfterParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getExamTombstoneRetryAfter, arg.GithubID, arg.RoleID)
+	var retry_after pgtype.Timestamptz
+	err := row.Scan(&retry_after)
+	return retry_after, err
+}
+
 const getLatestExamRetryAfter = `-- name: GetLatestExamRetryAfter :one
 SELECT retry_after FROM exam_attempts
 WHERE learner_id = $1 AND role_id = $2 AND published_at IS NOT NULL
