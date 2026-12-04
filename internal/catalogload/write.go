@@ -123,6 +123,19 @@ func write(ctx context.Context, tx pgx.Tx, cat *catalog.Catalog, bundles []*cata
 	if err := exec(`DELETE FROM paths WHERE NOT (slug = ANY($1))`, pathSlugs); err != nil {
 		return err
 	}
+	// Exam variants outlive their exam and attempts point at them (R49), so a role that has any stays.
+	rows2, err := tx.Query(ctx, `SELECT v.id FROM exam_variants v JOIN roles r ON r.id = v.role_id
+		WHERE NOT (r.slug = ANY($1)) ORDER BY v.id`, roleSlugs)
+	if err != nil {
+		return fmt.Errorf("check exam variants: %w", err)
+	}
+	variantIDs, err := pgx.CollectRows(rows2, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("check exam variants: %w", err)
+	}
+	if len(variantIDs) > 0 {
+		return fmt.Errorf("%w: %s", ErrWouldDropExamRole, strings.Join(variantIDs, ", "))
+	}
 	if err := exec(`DELETE FROM roles WHERE NOT (slug = ANY($1))`, roleSlugs); err != nil {
 		return err
 	}

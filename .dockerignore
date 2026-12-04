@@ -15,6 +15,7 @@
 !internal/admin
 !cmd/dojo-catalog-load
 !internal/catalog
+!internal/exam/limits
 !internal/catalogload
 !cmd/fake-github
 !internal/fakegithub

@@ -601,6 +601,32 @@ var grantCases = []struct {
 	{"dojo_admin", "SELECT prune_hosted_sessions()", false},
 	{"dojo_api", "UPDATE system_flags SET value = 'true'::jsonb WHERE false", false},
 	{"dojo_api", "SELECT value FROM system_flags WHERE key IN ('free_hosted_h', 'supporter_soft_cap_h', 'supporter_hard_cap_h')", true},
+	// Exam content (migration 00037, design 3.13): both service roles read, only the catalog load (the
+	// migration role) writes, and dojo_api never reads a variant's rubrics.
+	{"dojo_api", "SELECT id, org_id, created_at, updated_at, role_id, catalog_version, duration_s, pause_s, pass_items, test_out, parts FROM exam_defs", true},
+	{"dojo_api", "SELECT id, org_id, created_at, updated_at, role_id, code, kind, part, title, position FROM exam_items", true},
+	{"dojo_api", "SELECT id, org_id, created_at, updated_at, role_id, catalog_version, parts, defend, bundle_key, bundle_sha256, bundle_bytes, retired_at FROM exam_variants", true},
+	{"dojo_api", "SELECT rubrics FROM exam_variants", false},
+	{"dojo_api", "SELECT * FROM exam_variants", false},
+	{"dojo_admin", "SELECT * FROM exam_variants", true},
+	{"dojo_admin", "SELECT * FROM exam_defs", true},
+	{"dojo_admin", "SELECT * FROM exam_items", true},
+	{"dojo_api", "INSERT INTO exam_defs (org_id) SELECT id FROM orgs WHERE false", false},
+	{"dojo_api", "UPDATE exam_defs SET test_out = true WHERE false", false},
+	{"dojo_api", "DELETE FROM exam_defs WHERE false", false},
+	{"dojo_api", "INSERT INTO exam_items (org_id) SELECT id FROM orgs WHERE false", false},
+	{"dojo_api", "UPDATE exam_items SET title = 'x' WHERE false", false},
+	{"dojo_api", "DELETE FROM exam_items WHERE false", false},
+	{"dojo_api", "INSERT INTO exam_variants (org_id) SELECT id FROM orgs WHERE false", false},
+	{"dojo_api", "UPDATE exam_variants SET retired_at = now() WHERE false", false},
+	{"dojo_api", "DELETE FROM exam_variants WHERE false", false},
+	{"dojo_admin", "INSERT INTO exam_defs (org_id) SELECT id FROM orgs WHERE false", false},
+	{"dojo_admin", "UPDATE exam_defs SET test_out = true WHERE false", false},
+	{"dojo_admin", "DELETE FROM exam_items WHERE false", false},
+	{"dojo_admin", "INSERT INTO exam_variants (org_id) SELECT id FROM orgs WHERE false", false},
+	{"dojo_admin", "UPDATE exam_variants SET retired_at = now() WHERE false", false},
+	{"dojo_admin", "DELETE FROM exam_variants WHERE false", false},
+	{"dojo_admin", "TRUNCATE exam_variants", false},
 }
 
 // Connects by the container address: the image trusts loopback, other addresses use scram.

@@ -84,7 +84,7 @@ services:
 
   # `dojo-catalog-load -version <commit>` (design 3.8), run on demand with `make catalog-load CATALOG=<dir> VERSION=<commit>`.
   # The migration role writes the catalog tables; the S3 keys are the stand-in's only account (production
-  # gives the job its own, put-only under bundles/). CATALOG_DIR defaults to the repo's fixture catalog.
+  # gives the job its own, put-only under bundles/ and exams/). CATALOG_DIR defaults to the repo's fixture catalog.
   catalog-load:
     profiles: ["jobs"]
     build:
