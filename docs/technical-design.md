@@ -4058,6 +4058,8 @@ newest attempt published, voided, lost or in `grade_pending` within the last 7 d
   for labs. `event: exam` is sent on create, on a preflight report and on cancel (the state of a canceled attempt
   is `canceled`). `pass_review_required` is in the A3 registry; any stored value but JSON `false` reads true.
 
+- **Built in PR 11 (2026-12-04), Start.** The route is `POST /v1/exams/current/start` with `{"confirm_time": true}` (the attempt is the learner's own, so no role in the path). The learner row, then the attempt, are locked, R60 is checked again, then the admission lock (4, 0) is taken and the active lab, `max_exam_machines`, the exam pool and the ceiling are read under it. An attempt whose previous machine is still `stopping` holds its slot (the one-machine-per-attempt index), so a Start right after R50 is `503 exam_full` until that destroy ends. The first Start draws the variant and writes `variant_id`, `def_snapshot` (top level `catalog_version`, `duration_s`, `pause_s`, `pass_items`, `parts`, `items`; `variant` holds `id`, `catalog_version`, `parts`, `defend`, `bundle_key`, `bundle_sha256`, `bundle_bytes`) and `def_version`; a Start after R50 keeps them. `dojo_api` has no `UPDATE` on `exam_variants`, so the variant is read without `FOR SHARE`: a load that commits between the read and the rubric copy could pair a newer rubric with the snapshot (open, see the PR 11 report). Exam machines send `event: exam` (attempt state), never `event: machine`, and write no lab events. The attempt object has no `machine` block yet.
+
 **The record object.** `GET /v1/record`: `{"shared": false, "name": null, "entries": [{"kind": "role", "ref":
 "support-l1", "title": "Support L1", "passed_at", "label": "verified"}, {"kind": "item", "ref":
 "support-l1/perms-03", "title": "...", "passed_at", "label": "practice", "shown": false}]}`, roles in
@@ -4225,7 +4227,8 @@ gateway port, as in 3.12.
 | 8 | runner | `POST /v1/machines/{id}/disconnect` | 7 |
 | 9 | api | The exam flags in `internal/flags` (the slots bound), lab admission counting free exam slots, `make flag KEY=` | 3 |
 | 10 | api | `GET /v1/exams/{role}`, `POST .../attempts`, `PUT .../preflight`, `DELETE /v1/exams/current`, the attempt object up to `preflight`, `event: exam` | 3, 4, 9 |
-| 11 | api | `POST .../start`: the variant draw (a `lost` attempt counts as taken, R49) and snapshot (R67), exam admission and the exam pool, the worker's exam path (exam bundle setup, any machine end but `canceled` and `voided` back to `preflight`, R50), `409 exam_open` and `lab_open` (R61) | 7, 10 |
+| 11 | api | `POST /v1/exams/current/start`: the variant draw (a `lost` attempt counts as taken, R49) and snapshot (R67), exam admission (fresh machine, no pool), the worker's exam path (exam bundle setup, any machine end but `canceled` and `voided` back to `preflight`, R50: worker, timers and reconciler), `409 exam_open` and `lab_open` (R61) | 7, 10 |
+| 11b | api | The exam pool: `exam_warm_pool_size` refill, absorbing a warm `exam` row at Start (R52), `exam_slot` counting it; split out of PR 11 | 11 |
 | 12 | api | The clock: the activity poll for exam rows, the exam terminal route, `expires_at`, the timers skipping exams | 8, 11 |
 | 13 | api | The exam sweeper (class 7): clock start, auto-resume, access, deadline, defend close, publication, machine lost (R68, with its inbox item); the submit transaction (defend rows, machine stop, the loss check) that step 4 and PR 14's route share; the pause and resume routes | 4, 12 |
 | 14 | api | Answers, the submit route over PR 13's transaction (`409 exam_machine_lost`), the defend routes | 13 |

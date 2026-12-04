@@ -52,12 +52,12 @@ type errRunner struct {
 	out                         string
 }
 
-func (r *errRunner) Create(ctx context.Context, id string) (runnerapi.Instance, error) {
+func (r *errRunner) Create(ctx context.Context, id, kind string) (runnerapi.Instance, error) {
 	if r.create != nil {
 		r.log.add("create")
 		return runnerapi.Instance{}, r.create
 	}
-	return r.fakeMachineRunner.Create(ctx, id)
+	return r.fakeMachineRunner.Create(ctx, id, kind)
 }
 func (r *errRunner) Assign(ctx context.Context, id string, o runnerapi.Owner) error {
 	if r.assign != nil {

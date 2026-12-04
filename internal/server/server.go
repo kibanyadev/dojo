@@ -94,6 +94,7 @@ func New(ready Readiness, auth Auth, limits *RateLimits, signin *SignIn, cli *CL
 		mux.HandleFunc("GET "+examsPath+"/current", requireSession(auth.Exams.current))
 		mux.HandleFunc("POST "+examsPath+"/{role}/attempts", requireSession(auth.Exams.startAttempt))
 		mux.HandleFunc("PUT "+examsPath+"/current/preflight", requireSession(auth.Exams.putPreflight))
+		mux.HandleFunc("POST "+examsPath+"/current/start", requireSession(auth.Exams.begin))
 		mux.HandleFunc("DELETE "+examsPath+"/current", requireSession(auth.Exams.cancel))
 	}
 	if auth.Stream != nil {

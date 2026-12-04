@@ -64,6 +64,59 @@ func (q *Queries) DeleteExamAttempt(ctx context.Context, id pgtype.UUID) error {
 	return err
 }
 
+const drawExamVariant = `-- name: DrawExamVariant :one
+SELECT v.id, v.catalog_version, v.parts, v.defend, v.bundle_key, v.bundle_sha256, v.bundle_bytes
+FROM exam_variants v
+WHERE v.role_id = $1 AND v.retired_at IS NULL
+ORDER BY (SELECT max(a.created_at) FROM exam_attempts a WHERE a.learner_id = $2 AND a.variant_id = v.id) ASC NULLS FIRST,
+         random()
+LIMIT 1
+`
+
+type DrawExamVariantParams struct {
+	RoleID    pgtype.UUID
+	LearnerID pgtype.UUID
+}
+
+type DrawExamVariantRow struct {
+	ID             string
+	CatalogVersion string
+	Parts          []byte
+	Defend         []byte
+	BundleKey      string
+	BundleSha256   string
+	BundleBytes    int32
+}
+
+// R49: the variant not taken by this learner, else the one taken longest ago, ties at random. An attempt with a
+// variant_id counts as taken whatever its state (a lost one included). Columns by name: never the rubrics.
+func (q *Queries) DrawExamVariant(ctx context.Context, arg DrawExamVariantParams) (DrawExamVariantRow, error) {
+	row := q.db.QueryRow(ctx, drawExamVariant, arg.RoleID, arg.LearnerID)
+	var i DrawExamVariantRow
+	err := row.Scan(
+		&i.ID,
+		&i.CatalogVersion,
+		&i.Parts,
+		&i.Defend,
+		&i.BundleKey,
+		&i.BundleSha256,
+		&i.BundleBytes,
+	)
+	return i, err
+}
+
+const examAttemptHoldsMachine = `-- name: ExamAttemptHoldsMachine :one
+SELECT EXISTS (SELECT 1 FROM machines WHERE attempt_id = $1 AND state IN ('preparing', 'ready', 'running', 'paused', 'stopping'))
+`
+
+// The attempt's previous machine still holds its slot until its destroy (unique index machines_one_per_attempt_idx).
+func (q *Queries) ExamAttemptHoldsMachine(ctx context.Context, attemptID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, examAttemptHoldsMachine, attemptID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const getCurrentExamAttempt = `-- name: GetCurrentExamAttempt :one
 SELECT a.id, a.state, a.test_out, a.preflight, a.time_factor::float8 AS time_factor, a.started_at, a.deadline,
        a.paused_at, a.pause_used, a.submitted_at, a.submit_reason, a.lost_at, a.created_at,
@@ -126,21 +179,23 @@ func (q *Queries) GetCurrentExamAttempt(ctx context.Context, learnerID pgtype.UU
 }
 
 const getExamDef = `-- name: GetExamDef :one
-SELECT duration_s, pause_s, pass_items, test_out, parts FROM exam_defs WHERE role_id = $1
+SELECT catalog_version, duration_s, pause_s, pass_items, test_out, parts FROM exam_defs WHERE role_id = $1
 `
 
 type GetExamDefRow struct {
-	DurationS int32
-	PauseS    int32
-	PassItems int16
-	TestOut   bool
-	Parts     []byte
+	CatalogVersion string
+	DurationS      int32
+	PauseS         int32
+	PassItems      int16
+	TestOut        bool
+	Parts          []byte
 }
 
 func (q *Queries) GetExamDef(ctx context.Context, roleID pgtype.UUID) (GetExamDefRow, error) {
 	row := q.db.QueryRow(ctx, getExamDef, roleID)
 	var i GetExamDefRow
 	err := row.Scan(
+		&i.CatalogVersion,
 		&i.DurationS,
 		&i.PauseS,
 		&i.PassItems,
@@ -152,8 +207,13 @@ func (q *Queries) GetExamDef(ctx context.Context, roleID pgtype.UUID) (GetExamDe
 
 const getExamRole = `-- name: GetExamRole :one
 
-SELECT id, org_id, slug, title, has_exam, advanced FROM roles WHERE slug = $1
+SELECT id, org_id, slug, title, has_exam, advanced FROM roles WHERE slug = $1 AND org_id = $2
 `
+
+type GetExamRoleParams struct {
+	Slug  string
+	OrgID pgtype.UUID
+}
 
 type GetExamRoleRow struct {
 	ID       pgtype.UUID
@@ -165,8 +225,8 @@ type GetExamRoleRow struct {
 }
 
 // Exam preflight (design 3.13, PR 10). exam_variants is read by its dojo_api columns only: never SELECT * on it.
-func (q *Queries) GetExamRole(ctx context.Context, slug string) (GetExamRoleRow, error) {
-	row := q.db.QueryRow(ctx, getExamRole, slug)
+func (q *Queries) GetExamRole(ctx context.Context, arg GetExamRoleParams) (GetExamRoleRow, error) {
+	row := q.db.QueryRow(ctx, getExamRole, arg.Slug, arg.OrgID)
 	var i GetExamRoleRow
 	err := row.Scan(
 		&i.ID,
@@ -237,6 +297,18 @@ func (q *Queries) GetOpenExamAttempt(ctx context.Context, learnerID pgtype.UUID)
 	return i, err
 }
 
+const hasOpenExamMachineAttempt = `-- name: HasOpenExamMachineAttempt :one
+SELECT EXISTS (SELECT 1 FROM exam_attempts WHERE learner_id = $1 AND state IN ('preparing', 'running', 'paused'))
+`
+
+// R61: a lab start is refused while an attempt holds the learner's one machine.
+func (q *Queries) HasOpenExamMachineAttempt(ctx context.Context, learnerID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasOpenExamMachineAttempt, learnerID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const hasRolePass = `-- name: HasRolePass :one
 SELECT EXISTS (SELECT 1 FROM role_passes WHERE learner_id = $1 AND role_id = $2)
 `
@@ -272,6 +344,32 @@ func (q *Queries) InsertExamAttempt(ctx context.Context, arg InsertExamAttemptPa
 		arg.LearnerID,
 		arg.RoleID,
 		arg.TestOut,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const insertExamMachine = `-- name: InsertExamMachine :one
+INSERT INTO machines (org_id, learner_id, kind, attempt_id, state, runner_id, assigned_at, expires_at)
+VALUES ($1, $2, 'exam', $3, 'preparing', $4, clock_timestamp(), clock_timestamp() + interval '10 minutes')
+RETURNING id
+`
+
+type InsertExamMachineParams struct {
+	OrgID     pgtype.UUID
+	LearnerID pgtype.UUID
+	AttemptID pgtype.UUID
+	RunnerID  pgtype.UUID
+}
+
+// R51: an exam is never queued, so its row is preparing at once with a fresh runner id and ten minutes to get ready.
+func (q *Queries) InsertExamMachine(ctx context.Context, arg InsertExamMachineParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, insertExamMachine,
+		arg.OrgID,
+		arg.LearnerID,
+		arg.AttemptID,
+		arg.RunnerID,
 	)
 	var id pgtype.UUID
 	err := row.Scan(&id)
@@ -345,6 +443,37 @@ func (q *Queries) LockOpenExamAttempt(ctx context.Context, learnerID pgtype.UUID
 	return i, err
 }
 
+const lockOpenExamAttemptDetail = `-- name: LockOpenExamAttemptDetail :one
+SELECT a.id, a.state, a.role_id, a.test_out, a.variant_id, r.slug AS role_slug
+FROM exam_attempts a JOIN roles r ON r.id = a.role_id
+WHERE a.learner_id = $1 AND a.state IN ('preflight', 'preparing', 'running', 'paused', 'submitted', 'grade_pending')
+FOR UPDATE OF a
+`
+
+type LockOpenExamAttemptDetailRow struct {
+	ID        pgtype.UUID
+	State     string
+	RoleID    pgtype.UUID
+	TestOut   bool
+	VariantID pgtype.Text
+	RoleSlug  string
+}
+
+// Start (design 3.13, PR 11). The open attempt, locked: the first of the attempt-then-machine lock order.
+func (q *Queries) LockOpenExamAttemptDetail(ctx context.Context, learnerID pgtype.UUID) (LockOpenExamAttemptDetailRow, error) {
+	row := q.db.QueryRow(ctx, lockOpenExamAttemptDetail, learnerID)
+	var i LockOpenExamAttemptDetailRow
+	err := row.Scan(
+		&i.ID,
+		&i.State,
+		&i.RoleID,
+		&i.TestOut,
+		&i.VariantID,
+		&i.RoleSlug,
+	)
+	return i, err
+}
+
 const setExamAttemptPreflightState = `-- name: SetExamAttemptPreflightState :exec
 UPDATE exam_attempts SET state = 'preflight', updated_at = now() WHERE id = $1
 `
@@ -366,6 +495,49 @@ type SetExamPreflightParams struct {
 
 func (q *Queries) SetExamPreflight(ctx context.Context, arg SetExamPreflightParams) error {
 	_, err := q.db.Exec(ctx, setExamPreflight, arg.Preflight, arg.ID)
+	return err
+}
+
+const startExamAttemptAgain = `-- name: StartExamAttemptAgain :exec
+UPDATE exam_attempts SET state = 'preparing', time_factor = CASE WHEN $1::boolean THEN 1.5 ELSE 1.0 END, updated_at = now()
+WHERE id = $2 AND state = 'preflight'
+`
+
+type StartExamAttemptAgainParams struct {
+	ExtraTime bool
+	ID        pgtype.UUID
+}
+
+// An attempt sent back to preflight (R50) keeps its variant and snapshot: the next Start only moves it on.
+func (q *Queries) StartExamAttemptAgain(ctx context.Context, arg StartExamAttemptAgainParams) error {
+	_, err := q.db.Exec(ctx, startExamAttemptAgain, arg.ExtraTime, arg.ID)
+	return err
+}
+
+const startExamAttemptFirst = `-- name: StartExamAttemptFirst :exec
+UPDATE exam_attempts SET state = 'preparing', variant_id = $1, def_snapshot = $2, def_version = $3,
+    time_factor = CASE WHEN $4::boolean THEN 1.5 ELSE 1.0 END, updated_at = now()
+WHERE id = $5 AND state = 'preflight'
+`
+
+type StartExamAttemptFirstParams struct {
+	VariantID   pgtype.Text
+	DefSnapshot []byte
+	DefVersion  pgtype.Text
+	ExtraTime   bool
+	ID          pgtype.UUID
+}
+
+// R67: the first Start writes the variant and its snapshot with the move to preparing; the guard allows it once.
+// time_factor is copied from the learner's extra_time at this Start (R54).
+func (q *Queries) StartExamAttemptFirst(ctx context.Context, arg StartExamAttemptFirstParams) error {
+	_, err := q.db.Exec(ctx, startExamAttemptFirst,
+		arg.VariantID,
+		arg.DefSnapshot,
+		arg.DefVersion,
+		arg.ExtraTime,
+		arg.ID,
+	)
 	return err
 }
 

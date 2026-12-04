@@ -17,6 +17,7 @@ import (
 
 	"github.com/kibanyadev/dojo/internal/catalog"
 	"github.com/kibanyadev/dojo/internal/cli"
+	"github.com/kibanyadev/dojo/internal/runnerapi"
 	"github.com/kibanyadev/dojo/internal/server"
 	"github.com/kibanyadev/dojo/internal/server/repo"
 	"github.com/kibanyadev/dojo/internal/state"
@@ -327,7 +328,7 @@ func TestE2EHostedLabLifecycle(t *testing.T) {
 	}
 
 	orphan := uuid.NewString()
-	if _, err := rn.Create(context.Background(), orphan); err != nil {
+	if _, err := rn.Create(context.Background(), orphan, runnerapi.KindLab); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rn.Destroy(context.Background(), orphan) })

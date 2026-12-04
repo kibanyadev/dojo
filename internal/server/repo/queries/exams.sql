@@ -1,10 +1,10 @@
 -- Exam preflight (design 3.13, PR 10). exam_variants is read by its dojo_api columns only: never SELECT * on it.
 
 -- name: GetExamRole :one
-SELECT id, org_id, slug, title, has_exam, advanced FROM roles WHERE slug = $1;
+SELECT id, org_id, slug, title, has_exam, advanced FROM roles WHERE slug = @slug AND org_id = @org_id;
 
 -- name: GetExamDef :one
-SELECT duration_s, pause_s, pass_items, test_out, parts FROM exam_defs WHERE role_id = $1;
+SELECT catalog_version, duration_s, pause_s, pass_items, test_out, parts FROM exam_defs WHERE role_id = $1;
 
 -- name: ListExamItems :many
 SELECT code, kind, part, title FROM exam_items WHERE role_id = $1 ORDER BY position;
@@ -91,3 +91,46 @@ WHERE attempt_id = $1 AND state IN ('preparing', 'ready', 'running');
 -- The preflight line exam_slot (R51): the same counts as admission, read without the class 4 lock.
 -- name: CountUsableWarmExam :one
 SELECT count(*)::bigint FROM machines WHERE kind = 'exam' AND state = 'warm' AND expires_at > clock_timestamp();
+
+-- Start (design 3.13, PR 11). The open attempt, locked: the first of the attempt-then-machine lock order.
+-- name: LockOpenExamAttemptDetail :one
+SELECT a.id, a.state, a.role_id, a.test_out, a.variant_id, r.slug AS role_slug
+FROM exam_attempts a JOIN roles r ON r.id = a.role_id
+WHERE a.learner_id = $1 AND a.state IN ('preflight', 'preparing', 'running', 'paused', 'submitted', 'grade_pending')
+FOR UPDATE OF a;
+
+-- R49: the variant not taken by this learner, else the one taken longest ago, ties at random. An attempt with a
+-- variant_id counts as taken whatever its state (a lost one included). Columns by name: never the rubrics.
+-- name: DrawExamVariant :one
+SELECT v.id, v.catalog_version, v.parts, v.defend, v.bundle_key, v.bundle_sha256, v.bundle_bytes
+FROM exam_variants v
+WHERE v.role_id = @role_id AND v.retired_at IS NULL
+ORDER BY (SELECT max(a.created_at) FROM exam_attempts a WHERE a.learner_id = @learner_id AND a.variant_id = v.id) ASC NULLS FIRST,
+         random()
+LIMIT 1;
+
+-- R67: the first Start writes the variant and its snapshot with the move to preparing; the guard allows it once.
+-- time_factor is copied from the learner's extra_time at this Start (R54).
+-- name: StartExamAttemptFirst :exec
+UPDATE exam_attempts SET state = 'preparing', variant_id = @variant_id, def_snapshot = @def_snapshot, def_version = @def_version,
+    time_factor = CASE WHEN @extra_time::boolean THEN 1.5 ELSE 1.0 END, updated_at = now()
+WHERE id = @id AND state = 'preflight';
+
+-- An attempt sent back to preflight (R50) keeps its variant and snapshot: the next Start only moves it on.
+-- name: StartExamAttemptAgain :exec
+UPDATE exam_attempts SET state = 'preparing', time_factor = CASE WHEN @extra_time::boolean THEN 1.5 ELSE 1.0 END, updated_at = now()
+WHERE id = @id AND state = 'preflight';
+
+-- The attempt's previous machine still holds its slot until its destroy (unique index machines_one_per_attempt_idx).
+-- name: ExamAttemptHoldsMachine :one
+SELECT EXISTS (SELECT 1 FROM machines WHERE attempt_id = $1 AND state IN ('preparing', 'ready', 'running', 'paused', 'stopping'));
+
+-- R51: an exam is never queued, so its row is preparing at once with a fresh runner id and ten minutes to get ready.
+-- name: InsertExamMachine :one
+INSERT INTO machines (org_id, learner_id, kind, attempt_id, state, runner_id, assigned_at, expires_at)
+VALUES (@org_id, @learner_id, 'exam', @attempt_id, 'preparing', @runner_id, clock_timestamp(), clock_timestamp() + interval '10 minutes')
+RETURNING id;
+
+-- R61: a lab start is refused while an attempt holds the learner's one machine.
+-- name: HasOpenExamMachineAttempt :one
+SELECT EXISTS (SELECT 1 FROM exam_attempts WHERE learner_id = $1 AND state IN ('preparing', 'running', 'paused'));

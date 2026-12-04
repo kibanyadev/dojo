@@ -61,8 +61,8 @@ func (c curlRunner) List(context.Context) ([]runnerapi.Machine, error) {
 	return out.Machines, json.Unmarshal([]byte(body), &out)
 }
 
-func (c curlRunner) Create(_ context.Context, id string) (runnerapi.Instance, error) {
-	code, body := c.call("PUT", "/v1/machines/"+id, `{"kind":"lab"}`)
+func (c curlRunner) Create(_ context.Context, id, kind string) (runnerapi.Instance, error) {
+	code, body := c.call("PUT", "/v1/machines/"+id, `{"kind":"`+kind+`"}`)
 	var in runnerapi.Instance
 	if code != 200 {
 		return in, fmt.Errorf("create: %d %s", code, body)
@@ -109,7 +109,7 @@ func TestReconcilerDestroysAnOrphanOnTheRealRunner(t *testing.T) {
 	ctx := context.Background()
 	orphan, owned := uuid.NewString(), uuid.NewString()
 	for _, id := range []string{orphan, owned} {
-		if _, err := rn.Create(ctx, id); err != nil {
+		if _, err := rn.Create(ctx, id, runnerapi.KindLab); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -139,7 +139,7 @@ func TestReconcilerLosesARowWhoseInstanceVanished(t *testing.T) {
 	r, rn, l := reconcileFixture(t)
 	// A live instance a row owns keeps the list non-empty, as on a runner that still sees its machines.
 	live := uuid.NewString()
-	if _, err := rn.Create(context.Background(), live); err != nil {
+	if _, err := rn.Create(context.Background(), live, runnerapi.KindLab); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rn.Destroy(context.Background(), live) })
@@ -191,7 +191,7 @@ func TestReconcilerLostFreesTheMachinesNetworkAndVolume(t *testing.T) {
 	ctx := context.Background()
 	live, gone := uuid.NewString(), uuid.NewString()
 	for _, id := range []string{live, gone} {
-		if _, err := rn.Create(ctx, id); err != nil {
+		if _, err := rn.Create(ctx, id, runnerapi.KindLab); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -28,6 +28,10 @@ type fakeExams struct {
 	cancelOK bool
 	cancel   error
 
+	begin    repo.ExamAttemptView
+	beginErr error
+
+	beginGot []pgtype.UUID
 	startGot []repo.StartExamPreflightParams
 	putGot   []repo.PutExamPreflightParams
 	asked    []pgtype.UUID
@@ -41,6 +45,11 @@ func (f *fakeExams) ExamRules(_ context.Context, l pgtype.UUID, _ string) (repo.
 func (f *fakeExams) StartExamPreflight(_ context.Context, p repo.StartExamPreflightParams) (repo.StartExamPreflightResult, error) {
 	f.startGot = append(f.startGot, p)
 	return f.start, f.startErr
+}
+
+func (f *fakeExams) StartExam(_ context.Context, l pgtype.UUID) (repo.ExamAttemptView, error) {
+	f.beginGot = append(f.beginGot, l)
+	return f.begin, f.beginErr
 }
 
 func (f *fakeExams) CurrentExamAttempt(_ context.Context, l pgtype.UUID) (repo.ExamAttemptView, bool, error) {
@@ -201,6 +210,43 @@ func TestPostExamAttempts(t *testing.T) {
 	}
 }
 
+func TestPostExamStart(t *testing.T) {
+	view := repo.ExamAttemptView{Row: repo.GetCurrentExamAttemptRow{State: "preparing", RoleSlug: "support-l1", RoleTitle: "Support L1", TimeFactor: 1.5, PauseS: 900}}
+	cases := []struct {
+		name  string
+		body  string
+		st    *fakeExams
+		code  int
+		want  string
+		calls int
+	}{
+		{"preparing", `{"confirm_time":true}`, &fakeExams{begin: view}, 202, `"state":"preparing"`, 1},
+		{"no confirmation", `{"confirm_time":false}`, &fakeExams{}, 400, `"bad_request"`, 0},
+		{"missing confirmation", `{}`, &fakeExams{}, 400, `"bad_request"`, 0},
+		{"no body", ``, &fakeExams{}, 400, `"bad_request"`, 0},
+		{"unknown field", `{"confirm_time":true,"x":1}`, &fakeExams{}, 400, `"bad_request"`, 0},
+		{"not json", `nope`, &fakeExams{}, 400, `"bad_request"`, 0},
+		{"not in preflight", `{"confirm_time":true}`, &fakeExams{beginErr: repo.ErrNotPreflight}, 409, `"not_preflight"`, 1},
+		{"a lab is open", `{"confirm_time":true}`, &fakeExams{beginErr: repo.ErrLabActive}, 409, `"lab_open"`, 1},
+		{"no slot", `{"confirm_time":true}`, &fakeExams{beginErr: repo.ErrExamFull}, 503, `"exam_full"`, 1},
+		{"not eligible now", `{"confirm_time":true}`, &fakeExams{beginErr: &repo.ExamNotEligibleError{Reasons: []eligibility.Reason{{Code: "tickets_left", Count: 1}}}}, 403,
+			`{"error":"exam_not_eligible","reasons":[{"code":"tickets_left","count":1}]}`, 1},
+		{"no such exam", `{"confirm_time":true}`, &fakeExams{beginErr: repo.ErrExamNotFound}, 404, `"not_found"`, 1},
+		{"canceled meanwhile", `{"confirm_time":true}`, &fakeExams{beginErr: repo.ErrExamAttemptGone}, 404, `"not_found"`, 1},
+		{"learner gone", `{"confirm_time":true}`, &fakeExams{beginErr: repo.ErrLearnerGone}, 401, `"unauthenticated"`, 1},
+		{"error", `{"confirm_time":true}`, &fakeExams{beginErr: errors.New("boom")}, 500, `"server_error"`, 1},
+	}
+	for _, c := range cases {
+		rec := examCall(examsHandler(c.st, NewRateLimits(1)), http.MethodPost, "/v1/exams/current/start", c.body)
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.want) || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %d %s", c.name, rec.Code, rec.Body)
+		}
+		if len(c.st.beginGot) != c.calls || (c.calls == 1 && c.st.beginGot[0] != activeRow(time.Now(), false).LearnerID) {
+			t.Errorf("%s: store got %v, want %d call for the session's learner", c.name, c.st.beginGot, c.calls)
+		}
+	}
+}
+
 func TestPutExamPreflightValidation(t *testing.T) {
 	st := &fakeExams{view: preflightView(`{"cli_version":"1.0.0","ssh":"ok","local_lab":false}`)}
 	cases := []struct {
@@ -276,6 +322,7 @@ func TestExamRoutesNeedASessionAndCSRF(t *testing.T) {
 	for _, c := range []struct{ method, path string }{
 		{http.MethodGet, "/v1/exams/support-l1"}, {http.MethodGet, "/v1/exams/current"}, {http.MethodPost, "/v1/exams/support-l1/attempts"},
 		{http.MethodPut, "/v1/exams/current/preflight"}, {http.MethodDelete, "/v1/exams/current"},
+		{http.MethodPost, "/v1/exams/current/start"},
 	} {
 		req := httptest.NewRequest(c.method, c.path, strings.NewReader(`{}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -296,7 +343,7 @@ func TestExamRoutesNeedASessionAndCSRF(t *testing.T) {
 			t.Errorf("%s %s without the CSRF header: %d %s", c.method, c.path, rec.Code, rec.Body)
 		}
 	}
-	if len(st.asked)+len(st.startGot)+len(st.putGot) != 0 {
+	if len(st.asked)+len(st.startGot)+len(st.putGot)+len(st.beginGot) != 0 {
 		t.Fatal("the store was reached without a session")
 	}
 }
@@ -324,7 +371,7 @@ func TestExamRoutesTakeTheBudgets(t *testing.T) {
 	examCall(h, http.MethodDelete, "/v1/exams/current", "")
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodDelete, "/v1/exams/current", ""}, {http.MethodPost, "/v1/exams/support-l1/attempts", `{}`},
-		{http.MethodPut, "/v1/exams/current/preflight", `{}`},
+		{http.MethodPut, "/v1/exams/current/preflight", `{}`}, {http.MethodPost, "/v1/exams/current/start", `{"confirm_time":true}`},
 	} {
 		if rec := examCall(h, c.method, c.path, c.body); rec.Code != 429 {
 			t.Errorf("write budget on %s %s: %d", c.method, c.path, rec.Code)

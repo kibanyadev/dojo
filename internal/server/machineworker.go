@@ -27,6 +27,7 @@ type MachineStore interface {
 	AdvanceMachine(ctx context.Context, m repo.MachineMove) (bool, error)
 	EndMachine(ctx context.Context, l repo.MachineLease) (repo.MachineEnd, error)
 	ItemBundle(ctx context.Context, org pgtype.UUID, item string) (repo.MachineBundle, error)
+	ExamBundle(ctx context.Context, attempt pgtype.UUID) (repo.ExamBundleRef, error)
 	LearnerKey(ctx context.Context, learner pgtype.UUID) (string, error)
 	RecordLabEvent(ctx context.Context, learner pgtype.UUID, typ, item string) error
 	FailMachine(ctx context.Context, l repo.MachineLease, reason, detail string) (bool, error)
@@ -38,6 +39,14 @@ type MachineStore interface {
 // BundleSource reads a bundle from the object store, never more than maxBytes.
 type BundleSource interface {
 	Get(ctx context.Context, key string, maxBytes int64) ([]byte, error)
+}
+
+// machineKind is the runner kind of a leased row: an empty Kind is a lab.
+func machineKind(l repo.MachineLease) string {
+	if l.Kind == runnerapi.KindExam {
+		return runnerapi.KindExam
+	}
+	return runnerapi.KindLab
 }
 
 // MachineWorker drives hosted machines one step per tick (design 3.11, the happy path): a pool row from
@@ -121,7 +130,7 @@ func (w *MachineWorker) step(ctx context.Context, l repo.MachineLease) (bool, er
 	rid := uuidText(l.RunnerID)
 	switch {
 	case l.State == "creating":
-		inst, err := w.Runner.Create(ctx, rid)
+		inst, err := w.Runner.Create(ctx, rid, machineKind(l))
 		if err != nil {
 			return false, runnerFailure{err}
 		}
@@ -139,7 +148,7 @@ func (w *MachineWorker) step(ctx context.Context, l repo.MachineLease) (bool, er
 	case "": // "Finding a machine": the row already holds a fresh runner id
 		move.Step = "machine"
 	case "machine": // "Starting it"
-		inst, err := w.Runner.Create(ctx, rid)
+		inst, err := w.Runner.Create(ctx, rid, machineKind(l))
 		if err != nil {
 			return false, runnerFailure{err}
 		}
@@ -169,7 +178,7 @@ func (w *MachineWorker) step(ctx context.Context, l repo.MachineLease) (bool, er
 	if err != nil || !ok {
 		return false, err
 	}
-	if move.State == "ready" { // R4, R16: after the machine write commits, in its own transaction
+	if move.State == "ready" && machineKind(l) == runnerapi.KindLab { // R4, R16: after the machine write commits, in its own transaction
 		if err := w.Store.RecordLabEvent(wctx, l.LearnerID, "lab.started", l.ItemID); err != nil {
 			slog.Error("lab.started was not written", "machine", uuidText(l.ID), "error", err)
 		}
@@ -177,25 +186,55 @@ func (w *MachineWorker) step(ctx context.Context, l repo.MachineLease) (bool, er
 	return true, nil
 }
 
-// setup assigns the machine and runs the item's setup.sh, read from the verified bundle in memory (R9).
-func (w *MachineWorker) setup(ctx context.Context, l repo.MachineLease, rid string) error {
-	ref, err := w.Store.ItemBundle(ctx, l.OrgID, l.ItemID)
-	if err != nil {
-		return err
-	}
-	data, err := w.Bundles.Get(ctx, ref.Key, catalog.MaxBundleBytes)
-	if err != nil {
-		return err
-	}
-	opened, err := catalog.ReadBundle(data, ref.SHA256)
-	if err != nil {
-		return err
+// setupScript reads setup.sh from the verified bundle in memory (R9): a ticket's, or for an exam machine the one the
+// attempt's snapshot names, under its recorded size and hash (R67).
+func (w *MachineWorker) setupScript(ctx context.Context, l repo.MachineLease) ([]byte, runnerapi.Owner, error) {
+	owner := runnerapi.Owner{LearnerID: uuidText(l.LearnerID)}
+	var opened *catalog.Opened
+	if machineKind(l) == runnerapi.KindExam {
+		ref, err := w.Store.ExamBundle(ctx, l.AttemptID)
+		if err != nil {
+			return nil, owner, err
+		}
+		data, err := w.Bundles.Get(ctx, ref.Key, ref.Bytes)
+		if err != nil {
+			return nil, owner, err
+		}
+		if int64(len(data)) != ref.Bytes {
+			return nil, owner, errors.New("exam bundle is not the size its snapshot recorded")
+		}
+		if opened, err = catalog.ReadExamBundle(data, ref.SHA256); err != nil {
+			return nil, owner, err
+		}
+		owner.AttemptID = uuidText(l.AttemptID)
+	} else {
+		ref, err := w.Store.ItemBundle(ctx, l.OrgID, l.ItemID)
+		if err != nil {
+			return nil, owner, err
+		}
+		data, err := w.Bundles.Get(ctx, ref.Key, catalog.MaxBundleBytes)
+		if err != nil {
+			return nil, owner, err
+		}
+		if opened, err = catalog.ReadBundle(data, ref.SHA256); err != nil {
+			return nil, owner, err
+		}
+		owner.ItemID = l.ItemID
 	}
 	script, ok := opened.File("setup.sh")
 	if !ok {
-		return errors.New("bundle has no setup.sh")
+		return nil, owner, errors.New("bundle has no setup.sh")
 	}
-	if err := w.Runner.Assign(ctx, rid, runnerapi.Owner{LearnerID: uuidText(l.LearnerID), ItemID: l.ItemID}); err != nil {
+	return script, owner, nil
+}
+
+// setup assigns the machine and runs the setup.sh of its bundle.
+func (w *MachineWorker) setup(ctx context.Context, l repo.MachineLease, rid string) error {
+	script, owner, err := w.setupScript(ctx, l)
+	if err != nil {
+		return err
+	}
+	if err := w.Runner.Assign(ctx, rid, owner); err != nil {
 		return runnerFailure{err}
 	}
 	res, err := w.Runner.Setup(ctx, rid, script)
@@ -218,6 +257,9 @@ func (w *MachineWorker) stop(ctx, wctx context.Context, l repo.MachineLease, rid
 	end, err := w.Store.EndMachine(wctx, l)
 	if err != nil || !end.Ended {
 		return false, err
+	}
+	if machineKind(l) == runnerapi.KindExam { // the exam's events are its own (design 3.13): no lab.stopped, no lab.failed
+		return true, nil
 	}
 	if end.State == "failed" {
 		w.recordLabFailed(wctx, l, end)
