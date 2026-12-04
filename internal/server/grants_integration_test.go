@@ -704,6 +704,26 @@ var grantCases = []struct {
 	{"dojo_admin", "UPDATE machines SET attempt_id = NULL WHERE false", false},
 	{"dojo_api", "SELECT value FROM system_flags WHERE key IN ('max_exam_machines', 'exam_warm_pool_size', 'min_cli_version')", true},
 	{"dojo_admin", "UPDATE system_flags SET value = '1'::jsonb, updated_at = now() WHERE key = 'zz_none'", true},
+	// Record sharing (migration 00041, design 3.13): dojo_api writes the three record columns and nothing else of
+	// the share state; record_items is its own, dojo_admin has no grant on it.
+	{"dojo_api", "UPDATE learners SET record_shared = false, record_token_hash = NULL, record_name = NULL, updated_at = now() WHERE false", true},
+	{"dojo_api", "SELECT record_shared, record_token_hash, record_name FROM learners", true},
+	{"dojo_admin", "SELECT record_token_hash FROM learners", true},
+	{"dojo_admin", "UPDATE learners SET record_shared = true WHERE false", false},
+	{"dojo_admin", "UPDATE learners SET record_name = 'x' WHERE false", false},
+	{"dojo_admin", "UPDATE learners SET record_token_hash = NULL WHERE false", false},
+	{"dojo_api", "SELECT org_id, learner_id, ref, created_at, updated_at, shown FROM record_items", true},
+	{"dojo_api", "INSERT INTO record_items (org_id, learner_id, ref, shown) SELECT id, gen_random_uuid(), 'x', true FROM orgs WHERE false", true},
+	{"dojo_api", "UPDATE record_items SET shown = false, updated_at = now() WHERE false", true},
+	{"dojo_api", "DELETE FROM record_items WHERE false", true},
+	{"dojo_api", "UPDATE record_items SET ref = 'y' WHERE false", false},
+	{"dojo_api", "UPDATE record_items SET learner_id = learner_id WHERE false", false},
+	{"dojo_api", "UPDATE record_items SET org_id = org_id WHERE false", false},
+	{"dojo_api", "INSERT INTO record_items (org_id, learner_id, ref, created_at) SELECT id, gen_random_uuid(), 'x', now() FROM orgs WHERE false", false},
+	{"dojo_api", "TRUNCATE record_items", false},
+	{"dojo_admin", "SELECT * FROM record_items", false},
+	{"dojo_admin", "INSERT INTO record_items (org_id, learner_id, ref) SELECT id, gen_random_uuid(), 'x' FROM orgs WHERE false", false},
+	{"dojo_admin", "DELETE FROM record_items WHERE false", false},
 	// Exam results and passes (migration 00039, design 3.13): dojo_api writes the scoring columns only, the
 	// override columns wait for A1 (M6b), and only the definer functions write role_passes.
 	{"dojo_api", "SELECT id, org_id, created_at, updated_at, attempt_id, item_code, passed, rubric_result, learner_summary, internal_output, override_passed, overridden_by, override_note FROM exam_item_results", true},

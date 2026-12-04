@@ -361,6 +361,9 @@ type Learner struct {
 	FirstRunSeenAt   pgtype.Timestamptz
 	TimeZone         pgtype.Text
 	ExtraTime        bool
+	RecordShared     bool
+	RecordTokenHash  []byte
+	RecordName       pgtype.Text
 }
 
 type Machine struct {
@@ -486,6 +489,15 @@ type QuizAnswer struct {
 	LastChoice   int16
 	LastCorrect  bool
 	LastAt       pgtype.Timestamptz
+}
+
+type RecordItem struct {
+	OrgID     pgtype.UUID
+	LearnerID pgtype.UUID
+	Ref       string
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+	Shown     bool
 }
 
 type Role struct {
