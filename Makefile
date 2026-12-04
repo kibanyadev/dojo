@@ -128,11 +128,19 @@ down:
 prune:
 	$(DEV_COMPOSE) --profile jobs run --rm prune
 
-# Opens (VALUE=true, the default) or closes (VALUE=false) hosted labs in the dev stack: flips
-# system_flags.hosted_labs_open as the database owner, e.g. `make flag` or `make flag VALUE=false`.
+# Sets a system flag in the dev stack as the database owner. KEY defaults to hosted_labs_open and VALUE to true,
+# so `make flag` opens hosted labs and `make flag VALUE=false` closes them; `make flag KEY=max_exam_machines VALUE=3`
+# sets any key. VALUE must be a boolean or a plain integer (JSON), checked here before it reaches SQL.
+# This writes as the database owner and bypasses A3: no registry bounds and no cross-flag rules (exam slots
+# at most the machine ceiling, exam pool at most the slots); keep them true yourself.
 flag:
-	@case "$(or $(VALUE),true)" in true|false) ;; *) echo "usage: make flag [VALUE=true|false]"; exit 2;; esac
-	$(DEV_COMPOSE) exec -T db psql -U dojo -d dojo -v ON_ERROR_STOP=1 -c "UPDATE system_flags SET value = '$(or $(VALUE),true)'::jsonb WHERE key = 'hosted_labs_open'"
+	@key="$${KEY:-hosted_labs_open}"; value="$${VALUE:-true}"; \
+	case "$$key" in *[!a-z0-9_]*) key=;; esac; \
+	test -n "$$key" || { echo "usage: make flag [KEY=<flag key>] [VALUE=<true|false|integer>]"; exit 2; }; \
+	case "$$value" in true|false|0) ;; [1-9]*) case "$$value" in *[!0-9]*) value=;; esac;; *) value=;; esac; \
+	test -n "$$value" || { echo "usage: VALUE must be true, false or an integer"; exit 2; }; \
+	printf '%s\n' "UPDATE system_flags SET value = :'value'::jsonb WHERE key = :'key';" "SELECT key, value FROM system_flags WHERE key = :'key';" | \
+	$(DEV_COMPOSE) exec -T db psql -U dojo -d dojo -v ON_ERROR_STOP=1 -v key="$$key" -v value="$$value" -f -
 
 # Makes LOGIN the first operator of the dev stack (`dojo-admin bootstrap`, migration role), e.g.
 # `make admin-bootstrap LOGIN=ada`; the fake GitHub knows ada, bob and cy. Refuses once an operator exists.

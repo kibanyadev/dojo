@@ -86,9 +86,18 @@ func activeLabResult(ctx context.Context, q *Queries, p StartLabParams) (StartLa
 	return StartLabResult{Lab: view}, err
 }
 
+// freeExamSlots is design 3.13's free exam slots: what max_exam_machines leaves after the exams in use and the
+// exam pool. Lab admission counts them as taken (R51).
+func freeExamSlots(slots, inUse, pool int64) int64 { return max(0, slots-inUse-pool) }
+
+// heldWithExamSlots is held plus the free exam slots: the load a new lab machine must fit under the ceiling.
+func heldWithExamSlots(ctx context.Context, q *Queries, load CountMachineLoadRow) int64 {
+	return load.Held + freeExamSlots(flagInt(ctx, q, "max_exam_machines"), load.ExamsInUse, load.ExamPool)
+}
+
 // admissionRoom is the room rule of design 3.11, shared by POST and the worker's admission step: labs held
-// under max_free_lab_machines, and either a usable warm row (claimed here, R19) or held under
-// max_concurrent_machines. It must run under the class 4 lock, after CountMachineLoad.
+// under max_free_lab_machines, and either a usable warm row (claimed here, R19) or held, plus the free exam
+// slots (R51), under max_concurrent_machines. It must run under the class 4 lock, after CountMachineLoad.
 func admissionRoom(ctx context.Context, q *Queries, load CountMachineLoadRow) (warm ClaimWarmMachineRow, hasWarm, ok bool, err error) {
 	if load.LabsHeld >= flagInt(ctx, q, "max_free_lab_machines") {
 		return warm, false, false, nil
@@ -98,7 +107,7 @@ func admissionRoom(ctx context.Context, q *Queries, load CountMachineLoadRow) (w
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return warm, false, false, fmt.Errorf("claim warm: %w", err)
 	}
-	return warm, hasWarm, hasWarm || load.Held < flagInt(ctx, q, "max_concurrent_machines"), nil
+	return warm, hasWarm, hasWarm || heldWithExamSlots(ctx, q, load) < flagInt(ctx, q, "max_concurrent_machines"), nil
 }
 
 // absorbWarm moves a claimed warm row's instance into the learner's row and ends the pool row as absorbed

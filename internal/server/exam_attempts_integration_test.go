@@ -37,7 +37,7 @@ func attempt(l, cols, vals string) string {
 }
 
 const (
-	snap     = "'et-role/day-01', '{\"items\":[]}'::jsonb"
+	snap     = "'et-role/day-01', '{\"items\":[{\"code\":\"fixes\",\"kind\":\"machine\"},{\"code\":\"reply\",\"kind\":\"rubric\"},{\"code\":\"brief\",\"kind\":\"rubric\"}],\"pass_items\":2}'::jsonb"
 	snapCols = "variant_id, def_snapshot"
 )
 

@@ -319,7 +319,7 @@ func TestInboxTableRulesIntegration(t *testing.T) {
 		return out
 	}
 	for name, out := range map[string]string{
-		"kind exam":             insert("exam", "r", "t", "b", "/x", ""),
+		"kind other":            insert("other", "r", "t", "b", "/x", ""),
 		"empty ref":             insert("check", "", "t", "b", "/x", ""),
 		"long ref":              insert("check", strings.Repeat("r", 129), "t", "b", "/x", ""),
 		"empty title":           insert("check", "r", "", "b", "/x", ""),
