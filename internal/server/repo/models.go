@@ -157,6 +157,49 @@ type Event struct {
 	ClientAt      pgtype.Timestamptz
 }
 
+type ExamDef struct {
+	ID             pgtype.UUID
+	OrgID          pgtype.UUID
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	RoleID         pgtype.UUID
+	CatalogVersion string
+	DurationS      int32
+	PauseS         int32
+	PassItems      int16
+	TestOut        bool
+	Parts          []byte
+}
+
+type ExamItem struct {
+	ID        pgtype.UUID
+	OrgID     pgtype.UUID
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+	RoleID    pgtype.UUID
+	Code      string
+	Kind      string
+	Part      string
+	Title     string
+	Position  int16
+}
+
+type ExamVariant struct {
+	ID             string
+	OrgID          pgtype.UUID
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	RoleID         pgtype.UUID
+	CatalogVersion string
+	Parts          []byte
+	Rubrics        []byte
+	Defend         []byte
+	BundleKey      string
+	BundleSha256   string
+	BundleBytes    int32
+	RetiredAt      pgtype.Timestamptz
+}
+
 type HintOpen struct {
 	OrgID     pgtype.UUID
 	LearnerID pgtype.UUID

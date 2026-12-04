@@ -18,6 +18,7 @@ COPY internal/github ./internal/github
 COPY internal/mail ./internal/mail
 COPY internal/storage ./internal/storage
 COPY internal/catalog ./internal/catalog
+COPY internal/exam/limits ./internal/exam/limits
 COPY internal/mentor ./internal/mentor
 COPY internal/ai ./internal/ai
 COPY internal/webpush ./internal/webpush
@@ -44,6 +45,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/dojo-catalog-load ./cmd/dojo-catalog-load
 COPY internal/catalog ./internal/catalog
+COPY internal/exam/limits ./internal/exam/limits
 COPY internal/catalogload ./internal/catalogload
 COPY internal/dbpool ./internal/dbpool
 COPY internal/storage ./internal/storage

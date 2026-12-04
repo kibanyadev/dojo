@@ -1060,7 +1060,7 @@ share, like Foundations, appears once in `roles` and once per path here, and thi
 which roles a path has and in what order). The load fills `paths`, `roles`, `path_roles` and
 `catalog_state` from it, validates every `ticket.yaml` `role` against it, and sets `kind` to
 `ticket` on every item it reads from a `ticket.yaml`. It runs as a one-off task with the migration
-role and its own S3 credentials, which can only put objects under `bundles/` (the API's credentials
+role and its own S3 credentials, which can only put objects under `bundles/` and `exams/` (3.13; the API's credentials
 can only read them). It is one transaction: it upserts everything, then refuses and rolls back
 if any `catalog_items` row that has `ticket_progress` or `hint_opens` rows would disappear, found
 by a `NOT EXISTS` check inside that transaction (so a concurrent first start cannot slip past it). Loads are serialized by `pg_advisory_xact_lock(3, 0)`, taken first in the transaction (class 3 is the catalog load).
@@ -4206,7 +4206,7 @@ gateway port, as in 3.12.
 | PR | Lane | Concern | Needs |
 |---|---|---|---|
 | 1 | catalog | `internal/exam/limits` (the R53 bounds and backstop); `exam.yaml` and `variant.yaml` decoding and validation, the exam bundle build, the fixture exam | |
-| 2 | catalog | Migration 00037; the load writes the exam tables and puts exam bundles under `exams/` (retire; nothing under `exams/` deleted, R67); the stand-in bucket rules for `exams/` | 1 |
+| 2 | catalog | Migration 00037; the load writes the exam tables and puts exam bundles under `exams/` (retire; nothing under `exams/` deleted, R67); the load only stats and puts under `exams/`; the stand-in has no per-prefix policy, as for `bundles/` | 1 |
 | 3 | api | Migration 00038 (attempts with `def_snapshot`, the `lost` state, `lost_at` and their CHECKs (R68), `exam_attempt_rubrics` and its copy trigger, `machines.attempt_id`, the exam session cap), the grants test | 2 |
 | 4 | api | Migration 00039: results, role passes, the guard trigger, `publish_attempt`, `void_attempt` (from every state, false on `lost`), the `lost` move and its machine check (R68), `exam_rubrics`, the `PUBLIC` revokes, the inbox kind, the flag; function and trigger tests | 3 |
 | 5 | api | Migration 00040: tombstones, the prune, `delete_learner` (tombstone, then machine rows, then the learner) with its running-exam test | 4 |
