@@ -775,14 +775,14 @@ each migration states the grants for `dojo_api` and `dojo_admin` (section 3.7).
 | `story_choices` | `learner_id`, `item_id`, `choice_id`, `chosen_at` | One final choice per story moment (section 3.10, migration 00026). |
 | `written_work` | `learner_id`, `item_id`, `draft`, `draft_saved_at`, `body`, `first_submitted_at`, `submitted_at`, `submit_count`, `review_state` (pending, done, capped, failed), `review` (jsonb), `review_tries`, `review_next_at`, `reviewed_at` | Writing tasks and feedback replies: the autosaved draft, the last submitted body and its review, claimed by the review worker with a lease (section 3.10, migration 00027). Feedback only. |
 | `belt_marks`, `belt_awards` | mark `slug`, `belt` (one of the seven), `title`, `summary`, `position`; award `learner_id`, `mark_id`, `source_item_id`, `awarded_at` | Marks are loaded from `catalog.yaml`; an award is written on submit, once per learner and mark (section 3.10, migrations 00025 and 00029). Maturity, from writing, simulated feedback rounds and exam artifacts. The white belt has four marks; none unlocks or blocks a role. The fourth, a feedback round, is a simulated one: Carmen or a team lead sends feedback in a `feedback` item (drawn like a story moment, L4) and the learner replies, reviewed by rubric. No peer is involved. |
-| `exam_defs`, `exam_items` | def: role, `version`, `duration_s` (10800), `pause_s` (900), `pass_items` (4), `parts` (the four parts); item `code` (fixes, reply, brief, update, handoff), `kind` (machine, rubric), `part`, `title`, `rubric` | Content. The five items are data. |
-| `exam_attempts` | `learner_id`, `role_id`, `def_version`, `state` (preflight, preparing, running, paused, submitted, grade_pending, published, appealed, voided), `test_out`, `started_at`, `deadline`, `paused_at`, `pause_used`, `time_factor`, `machine_id`, `submitted_at`, `defend_closed_at` (set by the API when defend is answered or skipped, or by the sweeper at 30 minutes), `provisional_result`, `grade_status` (pending, published), `result` (passed, not_yet, null), `items_passed`, `published_at`, `retry_after`; `grade_status` defaults to `pending`, the publication columns to null | Partial unique index: one open attempt per learner (`state IN (preflight, preparing, running, paused, submitted, grade_pending)`), so an appeal or a voided row never blocks a retry. `result` is set once at publication; the only later changes are an overturn through `exam_appeals` and voiding (an overturn of the learner's earlier attempt), both enforced by a trigger. Unique `(id, learner_id, role_id, result)`. |
+| `exam_defs`, `exam_items`, `exam_variants` | def: role, `version`, `duration_s` (10800), `pause_s` (900), `pass_items` (4), `parts` (the four parts); item `code` (fixes, reply, brief, update, handoff), `kind` (machine, rubric), `part`, `title`; variant: the four messages, the rubrics, the defend questions, the exam bundle | Content. The five items are data; the rubric is per variant (section 3.13, R49, migration 00037). |
+| `exam_attempts` | `learner_id`, `role_id`, `def_version`, `state` (preflight, preparing, running, paused, submitted, grade_pending, published, appealed, voided), `test_out`, `started_at`, `deadline`, `paused_at`, `pause_used`, `time_factor`, `machine_id`, `submitted_at`, `defend_closed_at` (set by the API when defend is answered or skipped, or by the sweeper at 30 minutes), `provisional_result`, `grade_status` (pending, published), `result` (passed, not_yet, null), `items_passed`, `published_at`, `retry_after`; `grade_status` defaults to `pending`, the publication columns to null. Section 3.13 drops `machine_id` (`machines.attempt_id` points the other way) and adds `variant_id`, `preflight`, `access`, `paused_s`, `submit_reason`, `defend_skipped`, the scoring lease and `voided_at` (migration 00038) | Partial unique index: one open attempt per learner (`state IN (preflight, preparing, running, paused, submitted, grade_pending)`), so an appeal or a voided row never blocks a retry. `result` is set once at publication; the only later changes are an overturn through `exam_appeals` and voiding (an overturn of the learner's earlier attempt), both enforced by a trigger. Unique `(id, learner_id, role_id, result)`. |
 | `exam_item_results` | `attempt_id`, `item_code`, `passed`, `rubric_result` (jsonb: booleans and evidence), `learner_summary`, `internal_output`, `override_passed` (null unless overridden), `overridden_by`, `override_note` | `internal_output` and `rubric_result` are for us; the learner sees `learner_summary`. An override wins over the scored value. |
 | `exam_artifacts` | `attempt_id`, `item_code`, `body`, `saved_at` | The learner's replies, questions, update and handoff. |
 | `exam_appeals` | `attempt_id` (unique: one per attempt), `reason`, `state` (open, upheld, overturned), `resolved_by`, `resolution_note`, `resolved_at` | A person decides. |
-| `exam_defence` | `attempt_id`, `question`, `answer`, `review` | Three rows; feedback only, never scored. |
+| `exam_defense` | `attempt_id`, `question`, `answer`, `review` | Three rows; feedback only, never scored. `review` waits for whatever reviews defend (section 3.13). |
 | `role_passes` | `learner_id`, `role_id`, `attempt_id`, `exam_result` | Foreign key `(attempt_id, learner_id, role_id, exam_result)` to `exam_attempts`, with `exam_result = 'passed'` and every column not null, so a pass needs a published passed attempt by the same learner for the same role. Foundations passes have no attempt and live in `ticket_progress` rules. |
-| `machines` | `learner_id` (null while warm), `kind` (lab, exam), `item_id` or `attempt_id` (M6a), `state` (creating, warm, queued, preparing, ready, running, paused, stopping, checking, destroyed, failed), `step`, `queued_at`, `instance_id`, `private_ip`, `ready_at`, `expires_at`, `ended_at`, `end_reason`, `last_activity_at` and `quota_ends_at` (M5b) | The runner reports; the API writes. A start over a ceiling is a `queued` row; the position shown on H1 and by `dojo start` is its rank by `queued_at` among queued lab rows. Exact columns, the worker and the grants in section 3.11 (migration 00032); the M5b columns in section 3.12 (migration 00034). |
+| `machines` | `learner_id` (null while warm), `kind` (lab, exam), `item_id` or `attempt_id` (M6a, section 3.13, migration 00038), `state` (creating, warm, queued, preparing, ready, running, paused, stopping, checking, destroyed, failed), `step`, `queued_at`, `instance_id`, `private_ip`, `ready_at`, `expires_at`, `ended_at`, `end_reason`, `last_activity_at` and `quota_ends_at` (M5b) | The runner reports; the API writes. A start over a ceiling is a `queued` row; the position shown on H1 and by `dojo start` is its rank by `queued_at` among queued lab rows. Exact columns, the worker and the grants in section 3.11 (migration 00032); the M5b columns in section 3.12 (migration 00034). |
 | `hosted_sessions` | `learner_id`, `machine_id`, `started_at`, `ended_at`, `seconds`, `counted_as` (allowance, pack, exam), `pack_id` | Source of the monthly quota (calendar month of `started_at`, UTC). Created in M5b, when the first connection opens a session (section 3.11, R17; contract in section 3.12, migration 00035). |
 | `subscriptions`, `hour_packs`, `billing_customers`, `stripe_events` | customer id; subscription `price_kind` (founding, standard), `interval`, `status`, `current_period_end`, `cancel_at`; pack `seconds_total`, `seconds_left`, `expires_at`, `payment_ref`; event `id` unique | Written only by the webhook handler. |
 | `ai_hints` | `learner_id`, `item_id`, `seq`, `check_event_id`, `tokens_in`, `tokens_out`, `model`, `body`, `rejected_reason` | Counts per ticket and per day; drives the spend cap. |
@@ -795,7 +795,7 @@ each migration states the grants for `dojo_api` and `dojo_admin` (section 3.7).
 | `pending_commits` | `learner_id`, `item_id`, `commit`, `client_at` (unique on the first two) | A `ticket.commit` sha that arrived before its pass; applied and deleted when the pass projects, first sha wins, removed after 30 days by `prune_pending_commits()` in the nightly job (section 3.9, migration 00021). |
 | `path_waitlist` | `learner_id`, `path_id` (unique together) | The "Tell me when" list for planned paths (section 3.9, migration 00018). |
 | `doctor_results` | `learner_id`, `check_id`, `status`, `text`, `fix`, `source` (`cli`, `learner`), `checked_at` | Latest result per `dojo doctor` check, written by the events projection and by the two self-confirmed steps (section 3.9, migration 00019). |
-| `record_items` | `learner_id`, `ref` (ticket or practice item), `shown` | What the learner chose to show on a shared record. |
+| `record_items` | `learner_id`, `ref` (ticket or practice item), `shown` | What the learner chose to show on a shared record (section 3.13, R63, migration 00041). |
 | `system_flags` | `key`, `value` | `maintenance`, `ai_enabled`, `ai_reviews_enabled`, `pass_review_required`, `min_cli_version`, `max_concurrent_machines`, `max_free_lab_machines`, `supporter_soft_cap_h` (60), `supporter_hard_cap_h` (100), `ai_cap_month`, from M5a `hosted_labs_open` and `warm_pool_size` (section 3.11), and from M5b `free_hosted_h` (10; section 3.12). No org. Created in M4 (migration 00027) with `ai_reviews_enabled` seeded true; each later key is seeded by the migration of the milestone that first reads it (`pass_review_required` seeded on); changed only from A3 (M5b on) or `trip_ai_cap()`. |
 | `catalog_secrets` | `item_id`, `hint_guard` (patterns), `catalog_version` | API only: no endpoint returns it, never in a bundle, never readable by a learner or a CLI. Loaded at deploy from the private catalog repo (section 1.6). Created in M7 with the output guard that is its only reader; M2 does not create it. |
 | `teardown_jobs` | `resources` (machine, volume and snapshot ids), `attempts`, `done_at` | No learner id. Also used at the normal end of an exam. |
@@ -810,7 +810,7 @@ each migration states the grants for `dojo_api` and `dojo_admin` (section 3.7).
 
 | Actor | Reads | Writes |
 |---|---|---|
-| Learner (session) | Own rows only, plus the public catalog | Account settings, quiz answers, writing drafts and submits, story choices, inbox read marks, push subscriptions (session only), notification prefs, exam artifacts, one appeal per attempt, report, waitlist, record sharing (M4 routes in section 3.10) |
+| Learner (session) | Own rows only, plus the public catalog | Account settings, quiz answers, writing drafts and submits, story choices, inbox read marks, push subscriptions (session only), notification prefs, exam artifacts, one appeal per attempt, report, waitlist, record sharing (M4 routes in section 3.10; exam answers and record sharing in section 3.13) |
 | CLI (token) | Own progress, ticket bundles, quota | Events (`doctor.run` carries the M4 `mcp` check), check results, telemetry, hint requests, exam commands |
 | Review and push workers (API tasks) | Pending `written_work` and `inbox_items` rows, by lease | Reviews, `ai_reviews`, `review_ready` items, push results (section 3.10) |
 | Stripe webhook | none | Billing tables |
@@ -829,7 +829,7 @@ retry wait of 7 days if an exam is open, as a `not_yet` would, or the wait alrea
 queue E8 in `email_outbox` with the address copied; delete every other learner row, revoke every token, and write a `teardown_jobs` row that
 lists every resource the attempt used, which the runner retries until all are destroyed. Stripe
 keeps invoices as the law requires; backups keep data for 30 days; E8 is sent once.
-Built in M1 (migration 00011): `delete_learner(uuid)` is `SECURITY DEFINER` with a pinned `search_path` and `EXECUTE` for `dojo_api` and `dojo_admin` only. It returns `true` when it deleted a learner and `false` for an unknown id (so a repeat call is a no-op that queues no second E8), queues E8 only when the learner has an address, deletes the learner's unsent outbox rows so no address stays, and relies on the cascading foreign keys for sessions, CLI tokens and telemetry. The tombstone and `teardown_jobs` steps arrive with M6a. A restore on
+Built in M1 (migration 00011): `delete_learner(uuid)` is `SECURITY DEFINER` with a pinned `search_path` and `EXECUTE` for `dojo_api` and `dojo_admin` only. It returns `true` when it deleted a learner and `false` for an unknown id (so a repeat call is a no-op that queues no second E8), queues E8 only when the learner has an address, deletes the learner's unsent outbox rows so no address stays, and relies on the cascading foreign keys for sessions, CLI tokens and telemetry. The tombstone step arrives with M6a, the `teardown_jobs` step with M6b (section 3.13, R46). A restore on
 request within 30 days is a manual backup restore, not a soft delete.
 
 ### 3.6 API groups
@@ -838,7 +838,7 @@ request within 30 days is a manual backup restore, not a soft delete.
 `/v1/tickets/:id/*` (bundle, progress, written hints; M2 routes in section 3.8), `/v1/hints/ai`,
 `/v1/items/:id/*` (writing, quiz, story and feedback; it replaces the planned `/v1/quiz` and `/v1/writing`),
 `/v1/practice`, `/v1/belt`, `/v1/checks`, `/v1/inbox/*`, `/v1/push/*`, `/v1/me/notifications` (M4, section 3.10),
-`/v1/labs` (hosted start, current lab and stop from M5a, section 3.11; the terminal WebSocket in M5b, section 3.12), `/v1/exams/*`, `/v1/billing/*`,
+`/v1/labs` (hosted start, current lab and stop from M5a, section 3.11; the terminal WebSocket in M5b, section 3.12), `/v1/exams/*`, `/v1/record` and `/v1/records/{token}` (M6a, section 3.13), `/v1/billing/*`,
 `/v1/reports`, `/v1/telemetry`, `/v1/webhooks/{stripe,ses}`, `/v1/health`.
 
 `POST /v1/telemetry` takes a JSON body of at most 8 KB: `cli_version` and `os` once, and `events`, 1 to 20 of
@@ -939,7 +939,7 @@ pass, a plan, the pass gate. It gets its own binary, database role and network p
       rows. Granted to `dojo_api`; it refuses unless the attempt is `submitted`, `defend_closed_at` is set
       and all five item rows are present, publishes a Not yet, and refuses a pass while
       `pass_review_required` is on (the API then moves the attempt to `grade_pending`).
-    - `admin_publish_attempt(attempt_id)`, `dojo_admin` only: the same recompute and writes for an
+    - `admin_publish_attempt(attempt_id)` (M6b, with A1, section 3.13 R47), `dojo_admin` only: the same recompute and writes for an
       attempt in `grade_pending` (a pass waiting for review), regardless of the flag; it accepts no
       other state.
     - `resolve_appeal(appeal_id, decision, note)`, `dojo_admin` only: upheld puts the attempt back
@@ -947,8 +947,8 @@ pass, a plan, the pass gate. It gets its own binary, database role and network p
       voids an open or later attempt of the same role as `void_attempt` does and queues the
       corrected E2.
     - `void_attempt(attempt_id, reason)`, `dojo_admin` only: drops the result and the
-      `retry_after`, deletes the attempt's role pass if it has one, and queues the machine's
-      teardown.
+      `retry_after`, deletes the attempt's role pass if it has one, and ends the attempt's machine
+      through `stopping` (section 3.13, R46; `teardown_jobs` arrive with evidence volumes in M6b).
     - `delete_learner(learner_id)`: the S1 transaction (section 3.5), called by `dojo_api` for the
       signed-in learner and by `dojo_admin` from A2.
     - `mark_email_sent(id)`, `dojo_api` only: as described for `email_outbox` (section 3.3).
@@ -1181,7 +1181,7 @@ devices cannot deadlock on rows. Advisory locks use the two-integer form, the fi
 constant per purpose (1 for a learner's progress, 2 for the expiry sweeper), so purposes never
 collide. Registry of classes in use: 1 learner progress, `(1, hashtext(learner_id::text))`; 2 expiry
 sweeper, `(2, 0)`; 3 catalog load, `(3, 0)`; 5 email outbox row claim (the sender's, set by the email
-PR); 6 a learner's story push (M4, section 3.10), `(6, hashtext(learner_id::text))`; 4 machine admission and pool sizing, `(4, 0)`, and the machine reconciler, `(4, 1)` (M5a, section 3.11). The exam sweeper (M6a) and anything later takes the next free class and adds
+PR); 6 a learner's story push (M4, section 3.10), `(6, hashtext(learner_id::text))`; 4 machine admission and pool sizing, `(4, 0)`, the machine reconciler, `(4, 1)` (M5a, section 3.11), and the activity poll, `(4, 2)` (M5b, section 3.12); 7 the exam sweeper, `(7, 0)` (M6a, section 3.13, R58). Anything later takes the next free class and adds
 it here. Work that several tasks can share, like the commit verifier (section 3.9), claims rows with
 a lease instead of taking a class. Row locks follow one order: any path that touches a learner and
 its `email_outbox` rows locks the learner row first (`delete_learner`, the sign-in inserts and
@@ -3082,9 +3082,9 @@ copy box, which sends the `POST` and opens H1; while `hosted_open` is false L3, 
 copy. A `lab_open` answer opens H1 on the lab that is running. Phone: H1 renders (it is a progress
 page); the terminal stays desktop only (2.10).
 
-**Deleting an account and suspension.** `machines.learner_id` cascades, so `delete_learner` needs no
+**Deleting an account and suspension.** `machines.learner_id` cascades, so in M5b `delete_learner` (replaced in M6a, 3.13) needs no
 change: the row goes, the reconciler destroys the orphan instance within a minute. The
-`teardown_jobs` path of 3.5 arrives with M6a. A suspended learner's lab is stopped by the worker's
+`teardown_jobs` path of 3.5 arrives with M6b's evidence volumes (section 3.13, R46). A suspended learner's lab is stopped by the worker's
 timer pass; their start is `403 account_suspended`.
 
 **Tables and migrations.** Each migration states its grants (3.7). The numbers are the plan; the
@@ -3581,6 +3581,627 @@ first it takes 00034 and the others renumber. Size watch: PRs 7, 12, 13 and 15 a
 builder who finds one over about 300 lines splits it along the same seams (for example the limits out
 of PR 7) and records the split here.
 
+### 3.13 Exam contracts (M6a)
+
+Decided 2026-12-04 (PR 0 of M6a). Same rule as 3.8 to 3.12: later milestones add fields, states and
+event names and do not rewrite these. Everything is checked by integration tests on the local stack
+(section 1.7): the real runner, gateway and container backend, real mTLS, a real SSH client, a real
+WebSocket through Caddy and Mailpit for E2 and E3, no mocks. Migrations are numbered from 00037. New API
+routes answer errors as in 3.11; only the new codes are listed. Rulings continue from R44.
+
+**What M6a builds, and what it does not.** M6a builds the work day end to end on the local stack: the
+exam content format and a fixture exam, who can start, preflight, exam machines (kind `exam`, reserved
+slots, their own warm pool), the server clock and the exam sweeper, pause, answer autosave, submit,
+defend, a scoring seam with a deterministic stand-in, publication through `publish_attempt`, the
+`grade_pending` move and its wait screens, role passes, E2 and E3, R4, the track record R5 with its
+share link, extra time in S1, and operator void in A2. It builds no checker, no Bedrock rubric reviewer,
+no A1 review queue, no appeals and no evidence volumes: those are M6b, and M6b plugs into the seams
+below (R44, R46, R47). C3 (the real exam pool) is written in parallel; nothing here waits for it (R48).
+M6a is done when, on the local stack with the fixture catalog, a learner who passed every Support L1
+ticket (or tests out) opens L6, runs `dojo exam check`, starts, watches H1 prepare an exam machine
+outside the lab ceiling, opens the browser terminal (or `dojo exam` through the gateway) and the clock
+starts; answers autosave; the one pause cuts the SSH session and refuses a new one until resume; the
+warnings show at 30, 10 and 5 minutes (tests age the clock); the learner submits, or the sweeper submits
+at the deadline; defend is answered or skipped; the stand-in scores; a Not yet is published with one
+retry date and E3 reaches Mailpit; with `pass_review_required` off a pass is published, the role pass is
+written, E2 reaches Mailpit, R4 and R5 show "Verified by Dojo", and the share link opens signed out;
+with it on, a pass waits in `grade_pending`; an operator voids an attempt in A2 with a reason (audited),
+its machine is destroyed and the learner can start again at once; the exam's session never shows in the
+hosted hours; and deleting the account during an exam writes the tombstone.
+
+**Rulings.** Each one is a decision of this section, with its reason.
+
+| # | Ruling | Why |
+|---|---|---|
+| R44 | Scoring goes through one seam, `internal/exam/score`: `Scorer.Score(ctx, Attempt) ([]ItemResult, error)`, an `ItemResult` being `{Code, Passed, RubricResult (json), LearnerSummary, InternalOutput}` and `Attempt` the type below ("The `Attempt` the scorer gets"), which already carries what M6b's checker reads. M6a ships one implementation, `standin`, chosen by `DOJO_EXAM_SCORER` (default `standin`); the API refuses to start with `standin` unless `DOJO_ENV=local`, and refuses an unknown value. M6b adds `checker` (machine items on the checker, rubric items through the review adapter of 1.4). | M6a reaches results and role passes without the checker or Bedrock, and M6b swaps an implementation, not a contract: the item rows, `provisional_result` and `publish_attempt` are the same. An operator-entered result would need A1 (M6b) and would put a person on every Not yet, against 2.7. |
+| R45 | The stand-in is deterministic and reads nothing from the machine (rules below). | As M4's AI stand-in: a test chooses the outcome by what it types. Reading the machine would fix a check format before the M6b spike decides it, and running checks inside the guest is what ADR 0001.3 rules out. |
+| R46 | In M6a the exam machine is destroyed at submit, its `/etc` state volume included. Stopping it for the checker (`machines.state` `checking`), keeping the root volume as evidence until the appeal window ends, and `teardown_jobs` arrive with M6b. Void and account deletion end the machine through `stopping` and the reconciler, as for labs. | Appeals, the only reader of the evidence, and `DetachDisk` are M6b; the stand-in needs nothing from the disk. M5a's worker and reconciler already guarantee every destroy, so a second queue would have nothing to do until a volume outlives its machine. |
+| R47 | M6a builds the `grade_pending` move and the learner's wait (L6 "Submitted. Checking your pass.", `dojo status`), not A1. Migration 00039 seeds `pass_review_required` `true` in every environment; the dev stack and tests turn it off with `make flag KEY=pass_review_required VALUE=false` or the migration-role connection. `admin_publish_attempt` lands with A1 in M6b, its only caller. | One migration for every environment, failing safe. Section 8's "the local compose seed turns it off" becomes a developer step, as `hosted_labs_open` was in M5a. A pass that waits with no queue is harmless where no learner exists. |
+| R48 | Exam content is data in the private catalog repo under a reserved top-level `exams/` directory (format below), loaded by the catalog load job. A role with `has_exam` true and no loaded variant is valid and its exam reads `exam_not_ready`. The repo's fixture catalog (`internal/catalog/testdata/catalog`) gets one Support L1 exam with one variant, used by every test and by the dev stack. | M6a must not wait for C3, and the catalog that has Support L1 today has no exam. One format for the fixture and for C3, so the real pool loads without code changes. |
+| R49 | An exam has one or more **variants** (a full work day each). The variant is drawn at Start: one this learner has not taken for the role, else the one taken longest ago, ties broken at random; it is stored on the attempt. A variant missing from a later load is marked retired and never drawn, and is kept for the attempts that used it. | Plan C3 asks for variants per attempt, so a retry is a new work day. Attempts must keep pointing at what was taken, and 3.8 refuses a load that drops rows with progress. |
+| R50 | An attempt row is created in `preflight` by `POST /v1/exams/{role}/attempts` (the L6 button or `dojo exam check`). In `preflight` or `preparing` the learner may cancel: the row is deleted, nothing is spent. A machine that fails while `preparing` puts the attempt back to `preflight`. | The clock has not started (2.2 H1: "start failed, retry; the clock has not started"), so nothing should count. This adds two arrows to the 2.7 diagram (`preparing` to `preflight`, and the cancel). |
+| R51 | Exam machines are `machines` rows of kind `exam` with `attempt_id` set. `system_flags.max_exam_machines` (seeded 2) is the number of exam slots, carved out of `max_concurrent_machines` and outside `max_free_lab_machines`; the exam pool (R52) lives inside the carve-out. An exam is never queued: Start with no usable warm exam row and no free slot is `503 exam_full` and the attempt stays in `preflight`. A lab start or a lab pool refill counts the free exam slots as taken. | 1.3: exams are never queued behind labs and an exam that passed preflight never loses its slot. A fixed carve-out keeps both counts exact under the one admission lock `(4, 0)`. |
+| R52 | Exams have their own warm pool, `system_flags.exam_warm_pool_size` (seeded 0, at most `max_exam_machines`): pool rows of kind `exam`, created with that kind, refilled only while exams in use plus the pool stay under `max_exam_machines`. Absorbing a warm exam row needs no free slot: the row moves from the pool to the attempt and the exam total does not change. An exam never takes a lab pool machine. | A container's `dojo.kind` label is fixed at create, and the runner's reaper keys on kind and creation time (R7): a lab machine taken by an exam would be reaped at 3 hours, inside a 4 h 30 min shift. 2.7's "uses a warm machine when one exists" holds within the exam pool. Counting a warm row against the slot it is about to fill would make a pool as large as the slots refuse every Start. |
+| R53 | The runner destroys any `exam` instance created more than 9 h 15 min ago. Invariant: warm lifetime (1 h) + preparing cap (10 min) + unconnected wait (15 min, R54) + the longest shift `exam.yaml` allows (240 minutes x 1.5) + the longest pause it allows (30 min, R56) + the 1.3 cap after the deadline (1 h) + margin (20 min) = 9 h 15 min. The validation bounds (`duration_minutes` at most 240, `pause_minutes` at most 30) and the backstop are constants of one package, `internal/exam/limits`, imported by `internal/catalog` and the runner's reaper. | R7's backstop for the longer kind. The runner keeps no state (R1) and a warm row has no attempt yet, so the backstop cannot follow each exam's own limits; bounding the content keeps one number true. The unit test asserts the sum against the validation bounds themselves, so widening a bound without the backstop fails it. |
+| R54 | The clock starts at the first connection to the exam machine: the exam terminal route starts it itself before the upgrade, and the activity poll (R30) starts it for an SSH connection, at the reported `first_session_at` (clamped as in 3.12). If nobody connects, the sweeper starts it 15 minutes after the machine's `ready_at`. `deadline = started_at + duration_s x time_factor`, `duration_s` from the snapshot (R67); `time_factor` is 1.5 when `learners.extra_time` is on at Start, else 1, and is fixed for the attempt. | 2.7: the clock starts when the terminal opens. A reserved slot cannot sit idle for hours; 15 minutes is R31's number. Copying the factor at Start means a settings change mid-exam does nothing. |
+| R55 | Exam machines are never stopped for idle or quota: no `idle_stop_at`, no `quota_ends_at`. Their session is a `hosted_sessions` row with `counted_as = exam`, opened by the activity poll and closed by the 3.12 trigger. That trigger and the `seconds` CHECK cap a session at 14,400 seconds (migration 00035); migration 00038 raises the cap to 36,000 for `counted_as = exam` (both the CHECK and `close_hosted_session()`), above the R53 backstop, and keeps 14,400 for the rest. Their `expires_at` is `deadline` plus 1 hour while the clock runs (moved with the deadline), `ready_at` plus 30 minutes before it starts. | 1.3: the exam is never metered and its session is for cost tracking only. A learner writing in the answer boxes types nothing into the terminal, so idle stop would end a live exam. |
+| R56 | Pause is the attempt's; the machine stays `running` (`machines.state` `paused` stays unused). Pausing closes access: the runner empties `learner.pub` (`PUT keys []`) and closes every open connection to the machine (a new `disconnect` route), and the API refuses the exam terminal. Resuming (the learner, or the sweeper once `pause_s` has passed) moves the deadline by the time actually paused and writes the key back. `exam_attempts.access` records what the machine was last told (`open`, `closed`); the route and the sweeper send it until it matches the state. While the attempt is `paused`, the sweeper also sends `PUT keys []` and `disconnect` on every pass, whatever `access` says. | The gateway refuses an empty `learner.pub` (R26), so the machine holds the pause and the runner keeps no state (R1). Leaving the machine `running` keeps the 3.12 session and trigger unchanged. A runner hiccup is retried, never left as an exam that cannot be reached or a pause that does not close. The learner is root on the machine and can leave a job that writes `learner.pub` back, so a pause is enforced again every 15 seconds, not only on a mismatch. |
+| R57 | Answers are written only while the attempt is `running` and before its `deadline`, enforced by a trigger on `exam_artifacts` against `clock_timestamp()`. The page saves 2 seconds after typing stops and when focus leaves a box. | 2.7: "whatever is autosaved at the deadline is what is graded" holds in the database, whatever the API or a slow request does. Writing while paused would turn the pause into free time. |
+| R58 | The exam sweeper runs in every API task every 15 seconds, one at a time under `pg_try_advisory_xact_lock(7, 0)` (class 7, the next free one in the 3.8 registry), held only while it picks rows; runner calls and row writes run outside it, each guarded on the state it read. | 2.7 fixes the 15 seconds and the advisory lock. Holding it across runner calls would let one slow call stop every clock, as R16 and R30 avoid for class 4. |
+| R59 | Defend lands in M6a. At submit the API writes three questions from the variant's authored `defend` list; M6b, which first reads the disk, writes them from the diff and keeps the authored ones as the fallback for an empty diff. | `publish_attempt` waits for `defend_closed_at` (3.7), so the window and its states must exist for M6a to publish anything. The diff needs the disk read of M6b. |
+| R60 | Who can start, in this order, each failure a reason code L6 names: the role has an exam with a variant (`exam_not_ready`); not already passed (`passed`); every ticket of the role passed, `revisit` counting (`tickets_left`, with the count), skipped by `test_out` when the exam allows it; no open attempt other than the one being started (`open_attempt`, with its role; the learner's own `preflight` attempt of this role, which Start needs, never counts); `retry_after` of the latest published attempt and any tombstone for the learner's GitHub id and role are past (`retry_wait`, with the date); `advanced` roles need Supporter (`supporter_only`, unreachable in v1). The CLI's preflight lines (version, SSH reachable, no local lab) are shown and stored but do not block Start (NEEDS-DECISION). | 2.7's rules, one code each so L6, `dojo exam check` and the API agree. The browser terminal reaches the machine without the CLI (2.7), so blocking on CLI lines would refuse a learner who needs nothing from it. |
+| R61 | A learner holds one machine. An exam Start is `409 lab_open` while a hosted lab is active; `POST /v1/labs` is `409 exam_open` while an attempt is `preparing`, `running` or `paused`. | Preflight's "no other lab" (2.2), the ceilings stay simple, and the gateway and terminal never have to choose between two machines. |
+| R62 | Publication runs in the sweeper: an attempt `submitted` with `provisional_result` set and `defend_closed_at` set goes to `publish_attempt`, which publishes a Not yet or, with `pass_review_required` off, a pass; with it on the function returns `review` and the API moves the attempt to `grade_pending`. Publishing queues E3 always, E2 unless the learner turned off the `role_passed` email, and an `exam` inbox item (push by the `role_passed` pref on a pass, the `exam` pref otherwise). `retry_after` (publication plus 7 days) is set on a Not yet only. | One place decides, every 15 seconds, so neither defend nor scoring needs to know which finished last. E3 is a result, not a notice, and the `exam` pref has no email channel (3.10); E2 has a toggle there. A pass has nothing to retry. |
+| R63 | The track record (R5) is derived on read, never stored: one entry per role of the learner's path that is passed, and one per ticket or practice item passed. A role entry reads "Verified by Dojo" only with a `role_passes` row; every other entry, Foundations included, reads "Practice". The private view lists everything; the shared view lists role entries and the items the learner chose (`record_items.shown`). | 2.2 R5 and 3.2: only the exam is authoritative. Foundations has no exam, so by that rule it cannot be verified (NEEDS-DECISION). Deriving it means a void or a deletion needs no second write. |
+| R64 | Sharing: turning it on makes a token of 32 random bytes (base64url, 43 characters), stores its SHA-256 in `learners.record_token_hash` and shows it once; regenerating replaces the hash, turning off clears it. The public page is the SPA at `/r/:token`, which Caddy serves as the app's index with `X-Robots-Tag: noindex` and `Referrer-Policy: no-referrer`; it reads `GET /v1/records/{token}`, which needs no credential, is limited per IP, and answers `404 not_found` alike for an unknown, revoked or unshared token. The raw token never reaches a log or a trace: Caddy keeps no access log for `/r/*` and `/v1/records/*` (it has no access log today; one added later skips both paths with `log_skip`), the API logs `r.Pattern` and never `r.URL.Path` or the token for both routes, the per-IP limiter logs no path, spans (when tracing lands) are named by pattern, and the AWS edge's access logs (M0b) drop both paths. | 2.2: opt-in, unguessable, revocable, not listed. The referrer rule keeps the token out of other sites' logs, and the redaction keeps it out of ours, where anyone with log access could open the record; one 404 for every miss tells a prober nothing. |
+| R65 | Void is an A2 action for any operator, with a reason (1 to 500 characters), a confirm page showing the attempt as it was drawn, and `admin.WithAudit`, on an attempt in any state but `voided`. `void_attempt` drops the result and `retry_after`, deletes the role pass, moves the attempt's live machine to `stopping` with `voided`, and adds an `exam` inbox item; no email. A machine lost mid-exam does not void the attempt by itself (NEEDS-DECISION). | ADR 0002: `dojo_api` cannot void, so an automatic void would need a privilege the public API must not have. The learner can start again at once (A2, 3.7). |
+| R66 | Deleting an account during an exam (S1 or A2) writes an `exam_tombstones` row with `retry_after` now plus 7 days when an attempt is open, or the running wait of the latest published Not yet; `delete_learner` then deletes the learner's `machines` rows before the learner row, the attempt rows go with the learner (cascade), and the reconciler destroys the orphan instance. | 3.5, without a second teardown path (R46). Deleting the machine rows first means the attempts' cascade never sets `attempt_id` null on a live exam row, which its CHECK would refuse ("Table `machines`" below), whatever order Postgres fires the cascades in. |
+| R67 | At Start the attempt takes a snapshot of what it was given: `exam_attempts.def_snapshot` (jsonb: the def's `catalog_version`, `duration_s`, `pause_s`, `pass_items` and `parts`, the items `{code, kind, part, title}` in order, the variant's `parts` and `defend`, and its `bundle_key`, `bundle_sha256` and `bundle_bytes`), written by the API with `variant_id`, and the variant's rubrics copied into `exam_attempt_rubrics` by a `SECURITY DEFINER` trigger when `variant_id` is set. Both are set once and never change (the guard trigger); an attempt sent back to `preflight` (R50) keeps them for its next Start. Everything after Start reads the snapshot: the clock, the attempt object, the answer check, the defend questions, the machine's setup, the scorer, `exam_rubrics` and `publish_attempt`. A catalog load may then change or drop anything an attempt took, and never deletes an exam bundle object. | A load refused while any attempt is open would block every deploy for as long as one pass sits in `grade_pending`; a snapshot grades the attempt by what the learner was shown and leaves the load free. The rubrics stay out of every column `dojo_api` can select. |
+
+**Pieces.**
+
+| Piece | Where | What it does |
+|---|---|---|
+| Exam content | `internal/catalog` (`exam.go`), `internal/catalogload` | Strict decoding of `exam.yaml` and `variant.yaml`, the exam bundle, the load into the exam tables. |
+| Scoring | `internal/exam/score` | The `Scorer` interface, the stand-in (R44, R45). No database import. |
+| API side | `internal/server` (`exams.go`, `examclock.go`, `examsweeper.go`, `examscore.go`, `record.go`, `email_e2e3.go`), `internal/server/repo` | The routes, the clock, the sweeper, the scoring worker, the record, E2 and E3. |
+| Runner | `internal/runner/backend`, `container`, `routes`, `reaper`, `gateway`, `activity` | `KindExam` everywhere `KindLab` is accepted or listed, the exam backstop (R53), `disconnect`. |
+| A2 | `internal/admin` (`attempts.go`) | The attempts list and the void form. |
+| CLI | `internal/cli` (`exam.go`), `internal/sshconfig` | `dojo exam check`, bare `dojo exam`, `dojo exam submit`, the `ssh exam` entry, `status`, the `mcp` refusal. |
+| Web | `app/src/pages/exam/` (`Rules.tsx`, `Machine.tsx`, `Day.tsx`, `Defend.tsx`, `Result.tsx`), `Passed.tsx`, `Record.tsx`, `PublicRecord.tsx` | L6, H1 for the exam, R3/H2, defend, the results, R4, R5, the public record. |
+
+**Exam content.** The catalog repo gets a top-level `exams/` directory (no role may be named `exams`),
+one directory per role and one per variant inside it. Decoded as strictly as `ticket.yaml` (an unknown
+key is an error naming the file); the deploy job and the tests validate with the same Go code.
+
+`exams/<role>/exam.yaml`, the rules and the scored items, shared by every variant:
+
+```yaml
+role: support-l1
+duration_minutes: 180
+pause_minutes: 15
+pass_items: 4
+test_out: true
+parts:
+  - {code: ticket, title: "A ticket from Javi"}
+  - {code: brief, title: "A vague brief from Lucía"}
+  - {code: incident, title: "An incident"}
+  - {code: handoff, title: "The handoff"}
+items:
+  - {code: fixes, kind: machine, part: ticket, title: "The fixes, checked on the machine"}
+  - {code: reply, kind: rubric, part: ticket, title: "Your reply to Javi"}
+  - {code: brief, kind: rubric, part: brief, title: "Your questions on the brief"}
+  - {code: update, kind: rubric, part: incident, title: "Your incident update"}
+  - {code: handoff, kind: rubric, part: handoff, title: "Your handoff"}
+```
+
+| Field | Rule |
+|---|---|
+| `role` | A role in `catalog.yaml` with `has_exam` true; equals the directory name. One `exam.yaml` per such role at most. |
+| `duration_minutes`, `pause_minutes` | 30 to 240, and 0 to 30, the bounds of `internal/exam/limits` (R53). Stored as `duration_s` and `pause_s`. |
+| `pass_items` | 1 to the number of items. |
+| `test_out` | Optional, default false: the learner may skip the tickets rule (2.7; only Support L1 sets it in v1). |
+| `parts` | 1 to 6, codes `[a-z][a-z0-9-]{0,23}` distinct, `title` 1 to 80 characters, in the order the strip shows them. |
+| `items` | 1 to 8, codes as parts and distinct, `kind` `machine` or `rubric`, `part` one of the parts, `title` 1 to 80 characters; every part has at least one item. A `rubric` item is an answer box. |
+
+`exams/<role>/<variant>/variant.yaml`, one work day, beside its `setup.sh` and an optional `checks/`
+tree:
+
+```yaml
+id: support-l1/day-01
+parts:
+  ticket: {from: {name: Javi, role: Reception}, body: "The printer on floor 2 ..."}
+  brief: {from: {name: Lucía, role: Marketing}, body: "Can you make the shared drive ..."}
+  incident: {from: {name: Monitoring, role: Alert}, body: "web-01 disk at 98% ..."}
+  handoff: {from: {name: Carmen, role: Team lead}, body: "Before you go, leave a handoff ..."}
+rubrics:
+  reply:
+    - {id: cause, text: "Names what was wrong in words Javi understands", required: true}
+    - {id: next, text: "Says what Javi should do if it happens again", required: true}
+    - {id: tone, text: "Polite, no blame", required: false}
+  brief: [...]
+  update: [...]
+  handoff: [...]
+defend:
+  - "Why did you change the queue instead of reinstalling the driver?"
+  - "..."
+  - "..."
+```
+
+| Field | Rule |
+|---|---|
+| `id` | `<role>/<variant>`, as a ticket id (3.8); equals the directory path. |
+| `parts` | Exactly the parts of `exam.yaml`; `from` is `{name, role}`, each 1 to 40 characters, one line (as a story's, 3.10); `body` Markdown, 1 to 8,192 bytes, raw HTML not rendered. |
+| `rubrics` | Exactly the `rubric` items of `exam.yaml`; each 1 to 12 criteria, `id` `[a-z0-9-]{1,32}` distinct within the item, `text` 1 to 200 characters, `required` a boolean, at least one required. Never served to a learner or a CLI (3.4). |
+| `defend` | Exactly three strings, 1 to 300 characters each (R59). |
+| `setup.sh` | Required: breaks the machine for this work day, run as root like a ticket's (3.11, R9). |
+| `checks/` | Optional in M6a and copied into the bundle as is; its format is the M6b spike's. |
+
+The **exam bundle** is a `tar.gz` of `setup.sh` and `checks/` only, built by the same reproducible rules
+as a ticket bundle (3.8), stored at `exams/<variant id>/<sha256>.tar.gz` in the private bucket, never
+under `bundles/`. No route serves it and the CLI never embeds it (the `katas.go` embed patterns stay
+ticket-only). The catalog load job may put under `exams/`, the API may get from it, and nothing else
+reads it.
+
+**The load.** In the same transaction as the rest of 3.8: `exam_defs` and `exam_items` are upserted by
+role, `exam_variants` by id. A variant missing from the load gets `retired_at` set (R49); one that
+returns has it cleared. Attempts read their snapshot (R67), so the load may change or drop exam items,
+parts, rubrics and defend questions while attempts exist; it never deletes an exam bundle object (the
+`Put` rule of 1.7 never overwrites, and the load deletes nothing under `exams/`). The fixture catalog gets
+`exams/support-l1/exam.yaml` (the one above) and `exams/support-l1/day-01/` with a `setup.sh` that
+writes a known broken config under `/etc`, so the dev stack has an exam after `make catalog-load`.
+
+**The `Attempt` the scorer gets (R44).** Built by the scoring worker from the attempt row, its snapshot
+(R67), `exam_rubrics` and `exam_artifacts`; `internal/exam/score` imports no database package.
+
+```go
+type Attempt struct {
+	ID, LearnerID, RoleID, VariantID string
+	SubmittedAt time.Time
+	PassItems   int
+	Items       []Item                 // the snapshot's items, in order
+	Rubrics     map[string][]Criterion // rubric item code to its criteria (exam_rubrics)
+	Answers     map[string]string      // rubric item code to the saved body; a missing key is no answer
+	Bundle      Bundle                 // the variant's exam bundle: Key, SHA256, Bytes (checks/ lives in it)
+	Machine     *Machine               // ID, RunnerID, InstanceID; nil when the attempt has no machine left
+}
+
+type Item struct{ Code, Kind, Part, Title string }
+type Criterion struct {
+	ID, Text string
+	Required bool
+}
+type Bundle struct {
+	Key, SHA256 string
+	Bytes       int64
+}
+type Machine struct{ ID, RunnerID, InstanceID string }
+```
+
+In M6a the machine is destroyed at submit (R46), so `Machine` is nil by the time scoring runs and the
+stand-in never reads it. M6b keeps the machine in `checking` and fills `Machine`, so its checker gets the
+machine handle, the variant and its `checks/` bundle, and the answers with no change to the type.
+
+**The stand-in scorer (R45).** For each item of the attempt's snapshot, from `Attempt.Answers`:
+
+- A `machine` item passes unless some answer body contains `[[standin:fixes-fail]]`.
+- A `rubric` item passes when its body contains every `required` criterion id of the variant's rubric
+  as a whole word, case-insensitive (the matching of M4's stand-in, 3.10); an empty or missing body
+  fails. `rubric_result` holds each criterion `{id, met, evidence}` with M4's evidence rule.
+- `learner_summary` is "Met the bar." or "Did not meet the bar yet." (never a criterion's text, 2.7);
+  `internal_output` is `standin` and the ids found.
+- A body containing `[[standin:error]]` makes `Score` fail, so the retry path has tests.
+
+**The scoring worker.** A lease, like the review worker (3.10): every 5 seconds each API task claims up
+to 2 attempts that are `submitted` with `provisional_result` null and `score_next_at` due (`UPDATE ...
+SET score_next_at = now() + interval '5 minutes' ... FOR UPDATE SKIP LOCKED`), scores each outside a
+transaction, then in one transaction inserts the item rows and sets `provisional_result` (`{"items":
+{"fixes": true, ...}, "passed": 4}`), guarded on the state it read. A failure adds one to `score_tries`
+and sets `score_next_at` to 1, 5, 15 and 60 minutes later; after the fifth failure the attempt stays
+`submitted` and A2 shows "Scoring failed" (an operator voids it, R65).
+
+**The `Backend` and the runner.** `backend.KindExam = "exam"`. Everything that accepts or lists
+`KindLab` accepts and lists both: `Create` (`Spec.Kind`), the container backend's `List` (today it skips
+any other `dojo.kind`, which would hide exam machines from `/v1/sessions` and the gateway), `PUT
+/v1/machines/{id}` (`{"kind": "lab"}` or `{"kind": "exam"}`), the gateway's lookup and the activity
+tracker. The create route stops hard-coding `KindLab` (`internal/runner/routes/routes.go:247` today) and
+takes the body's kind; the destroy route stops hard-coding it too (`routes.go:359`) and passes the kind
+of the listed instance (the container backend ignores it on destroy, an EC2 backend will not). The
+reaper keeps 3 h for `lab` (R7) and 9 h 15 min for `exam` (R53); an unknown kind is never reaped and is
+logged. `assign` takes `{"learner_id", "attempt_id"}` for an exam: `runnerapi.Owner` and
+`backend.Owner` gain `AttemptID`, and the handler, which today requires a valid `item_id`
+(`routes.go:264`), requires exactly one of `item_id` (3 to 64 characters, the item pattern) and
+`attempt_id` (a canonical uuid). All of this is PR 7. One route is new (PR 8):
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/machines/{id}/disconnect` | | `204` once every gateway connection and terminal stream of the machine is closed (terminals with `4002`, reason `runner`, as on destroy), also when there were none; `404 not_found` for no such machine. |
+
+**Table `machines` (migration 00038).** Adds `attempt_id` (uuid, null, references `exam_attempts (id)`
+`ON DELETE SET NULL`, so a canceled attempt's row stays held until its destroy, R20). CHECKs: a `lab` row
+has no `attempt_id`; an `exam` row has no `item_id`, has no `attempt_id` without a learner, and has one
+in `preparing`, `ready` and `running`. The SET NULL and that last CHECK never meet: `dojo_api` deletes
+only a `preflight` attempt (R50), whose machine is by then `stopping` or ended, and `delete_learner`
+deletes the learner's `machines` rows before the learner row (R66), so the cascade from the learner to
+the attempts finds no exam row to update, whichever of the two cascades Postgres fires first.
+`end_reason` adds `submitted` and `voided` (both end
+`destroyed`). A partial unique index on `attempt_id` where `state IN ('preparing', 'ready', 'running',
+'paused', 'stopping')`: one machine per attempt. `dojo_api` gains `attempt_id` in its `INSERT` and
+`UPDATE` column grants.
+
+**Admission (R51, R52).** Under the same `(4, 0)` lock as 3.11. *Exams in use* is the `exam` rows with
+a learner in `preparing`, `ready`, `running`, `paused`, `stopping` or `checking`; the *exam pool* is the
+`exam` rows without a learner in `creating`, `warm` or `stopping` (a rotated pool row); *free exam
+slots* is `max(0, max_exam_machines - exams in use - exam pool)`. 3.11's *held* already counts all of
+them.
+
+- **A lab start or lab pool refill** needs, on top of 3.11's room, `held + free exam slots <
+  max_concurrent_machines` unless it absorbs a warm lab row.
+- **An exam Start** needs exams in use < `max_exam_machines`, then either a usable warm `exam` row,
+  absorbed as R19 does with no other check (the row moves from the pool to the attempt: exams in use
+  plus the pool, and held, are unchanged), or free exam slots > 0 and held < `max_concurrent_machines`.
+  With neither it is `503 exam_full` and nothing is written. A pool row still `creating` can hold the
+  last slot for the minute it takes to warm; the `exam_full` text already says to try again in a few
+  minutes.
+- **The exam pool refill** inserts a `creating` `exam` row while warm and creating pool rows are fewer
+  than `min(exam_warm_pool_size, max_exam_machines)`, free exam slots > 0 and held <
+  `max_concurrent_machines`. So the pool never exceeds `max_exam_machines` minus exams in use.
+- The preflight line `exam_slot` is `ok` when an exam Start would be admitted now.
+
+The machine worker runs an exam row through the same four steps; the `setup` step reads the exam bundle
+named by the attempt's snapshot (size and sha256 checked against it, R67), the `key` step uses the key
+of R10.
+Reaching `ready` sets `ready_at` and `expires_at` (`ready_at` plus 30 minutes, R55) and sends `event:
+exam`, not `lab.started`: the 3.8 lab events are for tickets. An exam row ending `failed` while its
+attempt is `preparing` moves the attempt to `preflight` in the same transaction (R50). The 3.11 timers
+add: an `exam` row past `expires_at` moves to `stopping` with `expired`; the idle step of the activity
+poll and the quota timer skip `exam` rows (R55).
+
+**Flags (seeded by 00038 and 00039).** Read fresh where used; a missing or malformed value reads as 0 or
+closed, except `pass_review_required`, which reads as `true`.
+
+| Key | Seed | A3 bounds and effect line |
+|---|---|---|
+| `max_exam_machines` | `2` | 0 to 100, at most `max_concurrent_machines`: "Exam slots, kept free for exams only. Raising it takes slots from hosted labs." |
+| `exam_warm_pool_size` | `0` | 0 to 20, at most `max_exam_machines` (A3 refuses a value of either flag that breaks it; the refill reads the smaller of the two anyway): "Spare exam machines kept running so an exam starts fast. Each costs money while it waits." |
+| `pass_review_required` | `true` | boolean: "A pass waits for an operator before it is published. Keep it on until the prompt-injection eval set passes (section 2.7)." |
+| `min_cli_version` | `"0.0.0"` | not in the registry (A3 shows it read-only): the version `dojo exam check` must meet. |
+
+**Tables (migrations 00037 to 00041).** The 3.3 rows, made exact. Every table has the common columns
+of 3.3 unless noted.
+
+| Table | Columns and rules |
+|---|---|
+| `exam_defs` | `role_id` (unique), `catalog_version`, `duration_s`, `pause_s`, `pass_items`, `test_out`, `parts` (jsonb, `[{code, title}]`). |
+| `exam_items` | `role_id`, `code` (unique together), `kind` (`machine`, `rubric`), `part`, `title`, `position`. The rubric moves to the variant (R49). |
+| `exam_variants` | `id` (text, the variant id), `role_id`, `catalog_version`, `parts` (jsonb), `rubrics` (jsonb), `defend` (jsonb, three strings), `bundle_key`, `bundle_sha256`, `bundle_bytes`, `retired_at`. `dojo_api` may select every column except `rubrics`, so no learner-facing query can select it by mistake; an attempt's rubrics are copied at Start (R67). |
+| `exam_attempts` | As 3.3, with `machine_id` dropped (the machine points at the attempt, `machines.attempt_id`, R17) and these added: `variant_id` (null until Start), `def_snapshot` (jsonb, null until Start, R67), `preflight` (jsonb, the CLI's last report), `access` (`open`, `closed`, default `open`, R56), `paused_s` (total, default 0), `submit_reason` (`learner`, `deadline`), `defend_skipped`, `score_tries`, `score_next_at`, `voided_at`. `time_factor` is `1.0` or `1.5`. CHECKs tie the clock to the state: `started_at` and `deadline` are null together in `preflight` and `preparing`, set together in `running`, `paused`, `submitted`, `grade_pending`, `published` and `appealed`, and in `voided` either (as they were when voided); `paused_at` is set exactly in `paused`; `submitted_at` is null up to `paused`, set in `submitted`, `grade_pending`, `published` and `appealed`, and in `voided` either; `voided_at` is set exactly in `voided`; `variant_id` and `def_snapshot` are null or set together, and set in every state from `preparing` on but `voided` (a `preflight` attempt sent back by R50 keeps them). The partial unique index on open attempts and the unique `(id, learner_id, role_id, result)` of 3.3. |
+| `exam_attempt_rubrics` | `attempt_id` (primary key, cascades with the attempt), `rubrics` (jsonb), no common columns. Written only by the `SECURITY DEFINER` copy trigger on `exam_attempts` (R67), `AFTER UPDATE OF variant_id ... WHEN (OLD.variant_id IS NULL AND NEW.variant_id IS NOT NULL)`; Start reads the variant `FOR SHARE` in the same transaction that writes `def_snapshot` and `variant_id`, so the snapshot and the copied rubrics always match and read only through `exam_rubrics(attempt_id)`, a `SECURITY DEFINER` reader with `EXECUTE` to `dojo_api` for the scoring worker. No service role has a grant on the table. |
+| `exam_artifacts` | `attempt_id`, `item_code` (unique together; a `rubric` item of the attempt's snapshot), `body` (0 to 20,000 characters), `saved_at`. Write guard trigger (R57). |
+| `exam_defense` | `attempt_id`, `position` (1 to 3, unique together), `question`, `answer` (0 to 2,000 characters), `saved_at`. 3.3's `review` column waits for whatever reviews defend (M6b at the earliest). |
+| `exam_item_results` | As 3.3 (`attempt_id`, `item_code` unique together). The override columns exist from 00039 because `publish_attempt` reads them; only A1 (M6b) writes them. |
+| `role_passes` | As 3.3, unique `(learner_id, role_id)`. |
+| `exam_tombstones` | As 3.3, unique `(github_id, role_id)`; `prune_exam_tombstones()` deletes rows past `retry_after` from `db/jobs/nightly.sql`. |
+| `learners` | Adds `extra_time` (boolean, default false), `record_shared` (default false), `record_token_hash` (bytea, null); CHECK `record_shared = (record_token_hash IS NOT NULL)`. |
+| `record_items` | `learner_id`, `ref` (a ticket or practice item id, unique together), `shown` (boolean). |
+
+**The attempt trigger (migration 00039).** `exam_attempts_guard`, `BEFORE INSERT OR UPDATE OR DELETE`,
+as 3.7 describes it, plus the allowed moves for `dojo_api` (any other is refused): `preflight` to
+`preparing`; `preparing` to `preflight` or `running`; `running` to `paused` or `submitted`; `paused` to
+`running` or `submitted`; `submitted` to `grade_pending`. Only the migration role (inside the definer
+functions) moves an attempt into `published` or `voided` or writes the publication columns. `variant_id`
+and `def_snapshot` are written once, on the first move to `preparing`, and never changed after (R67).
+For `dojo_api`, `DELETE` is allowed only for a row in `preflight` (R50; a `preparing` cancel moves it
+back first and its machine to `stopping` with `canceled`, in the same transaction); the migration role
+may delete a row in any state, which is how the cascade from `delete_learner` passes (Postgres runs a
+cascade as the owner of the referencing table, and `delete_learner` is the owner's anyway).
+
+**The rubric copy trigger (migration 00038).** `exam_attempts_copy_rubrics`, `AFTER UPDATE OF
+variant_id`, `SECURITY DEFINER` with a pinned `search_path`, owned by the migration role: when
+`variant_id` goes from null to a value it inserts the variant's `rubrics` into `exam_attempt_rubrics`.
+
+**Functions (migration 00039).** As 3.7, with these precisions:
+
+- `publish_attempt(attempt_id) RETURNS text`: `published` or `review`. It requires `submitted`,
+  `defend_closed_at` set and one `exam_item_results` row per item of the attempt's snapshot (not a fixed
+  five, and never the live `exam_items`, R67). It recomputes each item as `coalesce(override_passed,
+  passed)`, compares the count with the snapshot's `pass_items`, and on a pass with `pass_review_required` true changes nothing and returns `review`.
+  Otherwise it writes the publication columns, the role pass on a pass, the E2 or E3 row (R62; `ref` the
+  attempt id, the address copied, none when the learner has none) and the `exam` inbox item (`ref` the
+  attempt id). E2 is skipped when the learner's `role_passed` email pref is false.
+- `void_attempt(attempt_id, reason) RETURNS boolean`, `dojo_admin` only: false for an unknown or
+  already voided attempt; any other state is voided (`preflight` to `appealed`). Deletes the role pass,
+  sets `state` `voided`, `voided_at` and `access` `closed`, clears `result`, `items_passed`,
+  `retry_after` and `paused_at`, keeps `started_at`, `deadline`, `submitted_at`, `variant_id` and
+  `def_snapshot` as they were (null when voided before they were set), moves a live machine of the
+  attempt to `stopping` with `voided`, and adds an `exam` inbox item with `ref` `<attempt id>:void`.
+  The reason goes to `admin_audit`, not the row.
+- `exam_rubrics(attempt_id) RETURNS jsonb`: the attempt's row of `exam_attempt_rubrics`, null for none.
+- Migration 00039 runs `REVOKE EXECUTE ... FROM PUBLIC` on `publish_attempt`, `void_attempt` and
+  `exam_rubrics` before its grants, as 00011 does for `delete_learner`; without it every role, `dojo_api`
+  included, could void (ADR 0002). 00040 does the same for `prune_exam_tombstones()` (granted to no
+  service role) and repeats it for the replaced `delete_learner`.
+- `delete_learner` (migration 00040) adds the tombstone of R66, then deletes the learner's `machines`
+  rows, then the learner (R66, "Table `machines`").
+
+**Grants.**
+
+| Migration | Change | `dojo_api` | `dojo_admin` |
+|---|---|---|---|
+| 00037 (PR 2) | `exam_defs`, `exam_items`, `exam_variants` | `SELECT` (on `exam_variants` every column but `rubrics`) | `SELECT` |
+| 00038 (PR 3) | `exam_attempts` (with `def_snapshot`), `exam_attempt_rubrics` and its copy trigger, `exam_artifacts`, `exam_defense`; `machines.attempt_id`, its CHECKs, index and `end_reason` values; the exam cap of `hosted_sessions.seconds` and `close_hosted_session()` (R55); `learners.extra_time`; flags `max_exam_machines`, `exam_warm_pool_size`, `min_cli_version` | `exam_attempts`: `SELECT`; `INSERT (org_id, learner_id, role_id, test_out)`; `UPDATE` of every column except the publication ones, `voided_at` and the keys; `DELETE` (the trigger allows `preflight` only). `exam_artifacts` and `exam_defense`: `SELECT`, `INSERT`, `UPDATE` of the answer columns. `UPDATE (extra_time)` on `learners`; `attempt_id` on `machines`; nothing on `exam_attempt_rubrics` | `SELECT` on the three tables; nothing on `exam_attempt_rubrics` |
+| 00039 (PR 4) | `exam_item_results`, `role_passes`, the guard trigger, `publish_attempt`, `void_attempt`, `exam_rubrics` (each with `EXECUTE` revoked from `PUBLIC` first); `inbox_items.kind` adds `exam`; flag `pass_review_required` | `exam_item_results`: `SELECT`, `INSERT` and `UPDATE` of the scoring columns, not the override ones; `role_passes`: `SELECT`; `EXECUTE` on `publish_attempt` and `exam_rubrics` | `SELECT` on both; `EXECUTE` on `void_attempt` |
+| 00040 (PR 5) | `exam_tombstones`, `prune_exam_tombstones()` (`EXECUTE` revoked from `PUBLIC`, granted to no service role), `delete_learner` replaced (revoke and grants restated) | `SELECT` | `SELECT` |
+| 00041 (PR 6) | `learners.record_shared`, `record_token_hash`; `record_items` | `UPDATE (record_shared, record_token_hash)`; `record_items`: `SELECT`, `INSERT`, `UPDATE (shown, updated_at)`, `DELETE` | none |
+
+The grants test covers each, including `dojo_api` refused on writing `result`, moving an attempt to
+`published` directly, deleting a `running` attempt, inserting a role pass, executing `void_attempt`,
+selecting `exam_attempt_rubrics` or `exam_variants.rubrics`, and changing `variant_id` or `def_snapshot`
+once set; `dojo_admin` refused on writing `exam_artifacts`; and a role with only `PUBLIC` rights refused
+on executing `publish_attempt`, `void_attempt`, `exam_rubrics` and `prune_exam_tombstones`.
+
+**The exam sweeper (R58).** Every 15 seconds, under `(7, 0)`, it reads the due rows and releases the
+lock; then, each step guarded on the state and times it read:
+
+1. **Clock start.** An attempt in `preparing` whose machine has been `ready` for 15 minutes starts its
+   clock (R54): `running`, `started_at`, `deadline`, the machine's `expires_at`.
+2. **Auto-resume.** A `paused` attempt paused for `pause_s` or longer resumes: `deadline` plus the time
+   paused, `paused_s` added, `paused_at` cleared, the machine's `expires_at` moved.
+3. **Access.** For a `running` attempt whose `access` is `closed`, it sends the runner `PUT keys` with
+   the key and records `open` on success. For every `paused` attempt, on every pass, it sends `PUT keys
+   []` and `disconnect` and records `closed` on success (R56: the learner, root on the machine, may have
+   written the key back).
+4. **Deadline.** A `running` attempt past its `deadline` is submitted (`submit_reason` `deadline`)
+   through the submit transaction below, the one the submit route calls. A `paused` one never is: it resumes first (2.7).
+5. **Defend.** A `submitted` attempt with `defend_closed_at` null 30 minutes after `submitted_at` gets
+   `defend_closed_at`.
+6. **Publication (R62).** A `submitted` attempt with `provisional_result` and `defend_closed_at` set
+   calls `publish_attempt`; `review` moves it to `grade_pending`.
+
+Each state change sends `event: exam` in its transaction. A failed runner call is logged and retried
+next pass; nothing else waits on it.
+
+**Submit.** One transaction, one repo function shared by the sweeper's step 4 and the submit route
+(built in PR 13 with the sweeper; PR 14 adds the route that calls it): the attempt moves to `submitted` with `submitted_at` and `submit_reason`,
+the three `exam_defense` rows are written from the snapshot's `defend` (R59, R67), and the machine moves to `stopping`
+with `submitted` (R46), which closes its session (3.12 trigger). Artifacts are already final (R57).
+
+**API routes.** Cookie or bearer unless noted; writes need the CSRF header on a cookie call (3.1). Every
+answer is `no-store`. `{role}` is a role slug; "current" is the learner's open attempt, or else their
+newest attempt published, voided or in `grade_pending` within the last 7 days.
+
+| Route | Budget | Answer | New errors |
+|---|---|---|---|
+| `GET /v1/exams/{role}` | reads | `200` the rules object (below) | `404 not_found` (no such role, or `has_exam` false) |
+| `POST /v1/exams/{role}/attempts` | writes | `201 {"attempt"}` in `preflight`; `200` with the open attempt of this role | `400 bad_request`, `403 exam_not_eligible` (`{"error", "reasons": [...]}`), `404 not_found` |
+| `GET /v1/exams/current` | reads | `200 {"attempt"}`, `attempt` null when there is none | |
+| `PUT /v1/exams/current/preflight` | writes | `200 {"attempt"}`: body `{"cli_version", "ssh": "ok" \| "failed" \| "skipped", "local_lab": true \| false, "ssh_public_key"?}` (bearer only for the key, stored on the token as R10) | `400 invalid_key`, `409 not_preflight` |
+| `POST /v1/exams/current/start` | writes | `202 {"attempt"}` in `preparing`; body `{"confirm_time": true}` | `400 bad_request` (no confirmation), `409 not_preflight`, `409 lab_open`, `403 exam_not_eligible` (rechecked), `503 exam_full` |
+| `DELETE /v1/exams/current` | writes | `204`: cancels a `preflight` or `preparing` attempt (R50) | `409 exam_started` (any later state) |
+| `PUT /v1/exams/current/answers/{item}` | exam saves: 120 a minute per learner | `200 {"saved_at"}`; body `{"body"}` at most 80 KB | `404 not_found` (not a rubric item), `409 exam_not_running` (not `running`, past the deadline, or paused) |
+| `POST /v1/exams/current/pause` | writes | `200 {"attempt"}` | `409 pause_used`, `409 exam_not_running`, `409 no_pause` (`pause_s` 0) |
+| `POST /v1/exams/current/resume` | writes | `200 {"attempt"}` | `409 exam_not_paused` |
+| `POST /v1/exams/current/submit` | writes | `200 {"attempt"}`; body `{"confirm": true}` | `400 bad_request`, `409 exam_not_running` |
+| `PUT /v1/exams/current/defend/{n}` | exam saves | `200 {"saved_at"}`; `n` 1 to 3, body `{"answer"}` | `409 defend_closed` |
+| `POST /v1/exams/current/defend/close` | writes | `200 {"attempt"}`; body `{"skipped": true \| false}` | `409 defend_closed` |
+| `GET /v1/exams/current/terminal?cols=&rows=` | cookie only, terminal budget | `101` and the stream, as 3.12's lab terminal | `409 exam_not_ready` (machine not `ready` or `running`), `409 exam_paused`, `404 not_found`, and 3.12's codes |
+| `POST /v1/labs` | as 3.11 | as 3.11 | `409 exam_open` (R61) |
+| `GET /v1/record` | reads | `200` the record object | |
+| `PUT /v1/record/share` | writes | `200 {"shared": true, "url": "<origin>/r/<token>"}` (the token shown once) for `{"shared": true}` or `{"regenerate": true}`; `200 {"shared": false}` for `{"shared": false}` | |
+| `PUT /v1/record/items/{ref}` | writes | `200`; body `{"shown"}` | `404 not_found` (not an item the learner passed) |
+| `GET /v1/records/{token}` | no credential; 60 a minute per IP | `200` the shared view | `404 not_found` (R64) |
+
+- **The exam terminal** follows 3.12's order of checks, with the learner's current attempt in place of
+  the active lab. With the attempt in `preparing` and its machine `ready`, it starts the clock in its
+  own transaction before the upgrade (R54). It reads the attempt every 3 seconds and closes `4000` with
+  `paused`, `submitted`, `voided` or the machine's `end_reason`.
+- **The activity poll** (3.12) handles `exam` rows in step 2: the session is inserted with `counted_as`
+  `exam` and no `quota_ends_at`, and an attempt in `preparing` starts its clock at the session's
+  `started_at` in the same transaction. Steps 4 and 5 skip `exam` rows.
+- **`GET /v1/me`** adds `extra_time` and `exam_open` (an attempt `preparing`, `running` or `paused`);
+  `PATCH /v1/me` accepts `extra_time` (a boolean). **`GET /v1/path`**: a role with `has_exam` true is
+  `passed` when a `role_passes` row exists.
+
+**The rules object** (L6, `dojo exam check`):
+
+```json
+{"role": "support-l1", "title": "Support L1", "ready": true,
+ "duration_s": 10800, "pause_s": 900, "pass_items": 4, "items_total": 5, "time_factor": 1.5,
+ "parts": [{"code": "ticket", "title": "A ticket from Javi"}, "..."],
+ "test_out_allowed": true, "can_start": false,
+ "reasons": [{"code": "tickets_left", "count": 3}, {"code": "retry_wait", "retry_after": "2027-02-21T10:00:00Z"}],
+ "passed": false, "current": {"id": "0195...", "state": "preflight"}}
+```
+
+`reasons` lists every unmet rule in R60's order; `time_factor` is what a Start now would copy.
+
+**The `attempt` object:**
+
+```json
+{"id": "0195...", "role": "support-l1", "role_title": "Support L1", "state": "running",
+ "test_out": false, "server_now": "2027-02-14T10:42:05Z", "time_factor": 1.5,
+ "clock": {"started_at": "...", "deadline": "...", "paused_at": null, "pause_used": false,
+           "pause_s": 900, "pause_ends_at": null},
+ "preflight": [{"id": "rules", "status": "ok"}, {"id": "hosted_lab", "status": "ok"},
+               {"id": "exam_slot", "status": "ok"}, {"id": "cli_version", "status": "ok", "version": "0.9.0"},
+               {"id": "ssh", "status": "unknown"}, {"id": "local_lab", "status": "ok"}],
+ "machine": {"state": "running", "steps": ["..."], "ready_at": "...", "end_reason": null,
+             "ssh": {"host": "localhost", "port": 2222, "user": "0195...", "host_key": "ssh-ed25519 AAAA..."}},
+ "parts": [{"code": "ticket", "title": "A ticket from Javi", "from": {"name": "Javi", "role": "Reception"},
+            "body": "...", "items": [{"code": "fixes", "kind": "machine", "title": "..."},
+                                     {"code": "reply", "kind": "rubric", "title": "Your reply to Javi",
+                                      "body": "...", "saved_at": "..."}]}],
+ "submitted_at": null, "submit_reason": null,
+ "defend": null, "result": null}
+```
+
+- `preflight` is present only in `preflight`. Server lines (`rules`, `hosted_lab`, `exam_slot`) are
+  computed on read and block Start; CLI lines come from the last `PUT .../preflight`, `unknown` without
+  one, and do not block (R60). `cli_version` is `warn` under `min_cli_version`.
+- `machine` is present from `preparing` until the machine ends; `steps` and `state` are the lab
+  object's (3.11, 3.12), and `ssh` is set while `ready` or `running` with access `open`.
+- `parts` is present only in `running` (never in `preparing` or `paused`, so neither is reading time),
+  with each `rubric` item's saved body.
+- `defend` from `submitted` on: `{"questions": ["..."], "answers": ["..."], "closes_at", "closed": false}`.
+- `result` once published: `{"result": "not_yet", "items_passed": 3, "pass_items": 4, "published_at",
+  "retry_after", "items": [{"code", "title", "passed", "summary"}]}`; in `grade_pending` it is
+  `{"result": "pending"}`; voided, `{"result": "voided"}`.
+- The page computes time left as `deadline - server_now`, corrected by the offset between `server_now`
+  and its own clock at fetch time.
+
+**The record object.** `GET /v1/record`: `{"shared": false, "entries": [{"kind": "role", "ref":
+"support-l1", "title": "Support L1", "passed_at", "label": "verified"}, {"kind": "item", "ref":
+"support-l1/perms-03", "title": "...", "passed_at", "label": "practice", "shown": false}]}`, roles in
+path order, then items newest first. `GET /v1/records/{token}` answers the same with the role entries
+and the shown items only, without `shown` and `shared`, and nothing about the learner: no name, login or
+id (NEEDS-DECISION).
+
+**SSE event added.**
+
+| Event | Data | Sent when | The page |
+|---|---|---|---|
+| `exam` | `{"id", "state"}` | the attempt's state changes, its machine's state or step changes, or its clock moves (resume) | refetches `GET /v1/exams/current` (debounced 500 ms); the exam pages also poll it every 30 s |
+
+**E2 and E3.** Sent by the outbox once both are templated kinds, from `hello@` the domain; dates in the
+learner's time zone (UTC when unset), written in English.
+
+- E2, subject "You passed Support L1". Body: "You passed the Support L1 work day: 5 of 5 items held,
+  4 were needed. Your track record now shows Support L1, verified by Dojo: <origin>/app/record."
+- E3, subject "Support L1: not yet". Body: "Your Support L1 work day: 3 of 5 items held, 4 were needed."
+  Then one line per item, "<title>: held" or "<title>: not yet. <summary>", then "You can take it again
+  from 21 February 2027, 10:00. Practice meanwhile: <origin>/app/practice." M6b adds the appeal line.
+
+**CLI.**
+
+- **`dojo exam check [role]`** (default `support-l1`; `--test-out`): reads the rules object and prints
+  each unmet rule in words ("3 Support L1 tickets left to pass.", "You can take it again from 21
+  February."), then creates or reuses the preflight attempt, runs its own checks (its version against
+  `min_cli_version`, the `ssh` binary, an SSH handshake with the gateway that pins its host key and
+  expects the auth refusal, no local lab running) and sends them with the learner's public key. Prints
+  one line per preflight item and "Ready. Start the exam on <origin>/app/exam/support-l1 when you have
+  3 free hours." (4 h 30 min with extra time). Exit 0 when the server lines are green.
+- **`dojo exam`**: reads the current attempt. With the machine `ready` or `running` and access `open` it
+  writes the `ssh exam` entry (as 3.12's `ssh dojo`, `Host exam`) and runs the system `ssh` exactly as
+  `dojo ssh` does; it prints "Exam machine (no internet, no AI, no hints). The clock is running: 2 h 41
+  min left." first, or "Connecting starts the clock." before it started. Paused: "Your exam is paused.
+  Resume it on the exam page." Preparing: "Your exam machine is not ready yet." None: "No exam is open.
+  Run dojo exam check first."
+- **`dojo exam submit`**: lists parts with an answer and parts not started, asks "Submit now? You cannot
+  change anything after. [y/N]", then `POST .../submit`. `--yes` skips the prompt.
+- **`dojo status`** adds an exam line: state, time left, "paused, resumes by 10:57".
+- **`dojo mcp`** refuses to start while `exam_open` is true: "dojo mcp is off while your exam is open."
+
+**Web.** The exam pages drop the app nav for the on-call header (2.1): role, the parts as an ordered
+list with `aria-current="step"`, "No hints, no AI", the clock (section 4), Pause and Leave.
+
+| Screen and state | Shows |
+|---|---|
+| L6 rules, not eligible | The rules (three hours, one pause of 15 minutes, 4 of 5 items, no hints, no AI, retry 7 days after a result) and each reason in words, with a link (the next ticket, the retry date). R1 and S1 offer Test out only where `test_out_allowed`. |
+| L6 preflight | The checklist: rules, no hosted lab running, an exam machine free, then the CLI lines with "Run dojo exam check" when unknown; "I have 3 free hours" (or 4 h 30 min) as a checkbox; Start, enabled when the server lines are green and the box is ticked; Cancel. `exam_full`: "All exam machines are in use. Try again in a few minutes. Your clock has not started." |
+| H1 for the exam (`/exam/:role/machine`) | 3.11's component with the exam's steps ("Setting up your work day" for `setup`); ready: "Your machine is ready. The clock starts when you open the work day or connect with dojo exam, or in 15 minutes." and Open the work day. Failed: "The machine did not start. Your clock has not started." and Try again. |
+| R3/H2 running | The part strip; the current part's message and its answer boxes ("Saved 10:42", "Saving", "Not saved, retrying"); the terminal on the right ("root@exam hosted machine, no internet"); the clock; Submit. |
+| clock states | "Extra time on, 4:30"; hidden on request (remembered per browser), the warnings stay; warnings at 30, 10 and 5 minutes as a text banner and a polite live region (assertive at 5); expired: "Time is up. Your saved answers were submitted." |
+| paused | The parts hidden; "Paused. The clock is stopped and your machine is waiting. Resume by 10:57, or it resumes then by itself." and Resume; "Pause used" from then on. |
+| submit confirm | Parts with an answer, parts not started, "The fixes on the machine are checked after you submit.", Submit and Back. |
+| Leave dialog | "The clock keeps running while you are away. Your answers are saved. Come back to this page before 13:42." |
+| machine lost while running | "Your exam machine stopped working. Your answers are saved." (the next step waits on R65's NEEDS-DECISION). |
+| phone (under 768 px) | Before the clock: "The work day needs a computer. Open this page on one. Your clock has not started." Running: "Your clock is running. Open this page on a computer." No terminal. |
+| L6 defend | Three questions, answers saved as typed, "Feedback only, never scored.", "Closes at 13:12", Send and Skip. |
+| L6 submitted | "Submitted. Checking your work." with the submitted time, until publication; in `grade_pending`, "Submitted. Checking your pass." |
+| L6 Not yet | The five items with held or not yet and the summary, one retry date, Practice. |
+| R4 passed | "Support L1 passed. Verified by Dojo." and See your track record. |
+| voided | "This attempt was canceled by Dojo. You can start the exam again." |
+| R5 | Entries with their label; Share switch (on shows the link once with Copy, then Regenerate and Turn off); a Show switch per item. Empty: "Your record fills in as you pass tickets and roles." |
+| public `/r/:token` | The shared entries, "Verified by Dojo" or "Practice", no app nav, no sign-in. Unknown: "This record is not shared." |
+
+S1 gets the "Extra time (1.5x) on role exams" switch, "Applies to the next exam you start. No proof
+asked." L6 and R3/H2 are desktop pages (2.10).
+
+**A2 void.** In the operator service, with the 3.7 sign-in, CSRF and Origin rules. The learner page
+lists their attempts: role, variant, state, started, submitted, result, retry date, "Scoring failed"
+when it applies, and Void on any attempt not voided.
+
+- `GET /learners/{id}/attempts/{attempt}/void`: the attempt as it is, what voiding does ("The result and
+  the retry date are dropped, a role pass is removed, a running machine is destroyed. The learner can
+  start again at once."), a reason box and Void.
+- `POST` the same path: `expected_state`, `reason` (1 to 500 characters), `csrf_token`. One
+  `admin.WithAudit` transaction calls `void_attempt`, refuses a changed state, and writes the audit row
+  (`exam.void`, target `exam_attempt`, `before` `{state, result}`, `after` `{state: voided, result:
+  nil}`, the reason).
+
+**Deleting an account and suspension.** `delete_learner` writes the tombstone, then deletes the learner's
+`machines` rows, then the learner (R66); attempts, their rubric copies, answers, results, the role pass
+and `record_items` cascade, and the reconciler destroys the orphan instance. A suspended learner's exam machine is stopped by
+3.11's timer like a lab; the attempt stays as it is (an operator voids it if needed) and every exam
+route answers `403 account_suspended`.
+
+**Test plan.** On the local stack, aging rows with the migration-role connection as in 3.11 and 3.12.
+
+- Content: the fixture loads; each field rule refuses a bad file naming it, a `duration_minutes` of 241
+  and a `pause_minutes` of 31 included; a missing variant retires; no exam object is under `bundles/`.
+- Snapshot (R67): a load that changes the exam's items, `pass_items`, a rubric and the defend list
+  after Start changes nothing the attempt shows, is scored on or is published by; the old exam bundle
+  object is still there; `variant_id` and `def_snapshot` survive a failed setup and the next Start.
+- Eligibility: each reason code alone and together; test out skips only the tickets rule; a tombstone
+  blocks a re-created account with the same GitHub id; Start on the learner's own `preflight` attempt is
+  never `open_attempt`, an open attempt of another role is.
+- Machines: a Start takes a slot outside the lab ceiling with labs at their ceiling; the third Start
+  with two slots is `exam_full`; a warm exam row is absorbed, a warm lab row never; with
+  `exam_warm_pool_size` equal to `max_exam_machines` and the whole pool warm, every Start up to the slot
+  count absorbs a row and none is `exam_full`; the refill never takes the pool past `max_exam_machines`
+  minus exams in use; A3 refuses a pool size above the slots and slots below the pool size; a failed setup
+  puts the attempt back to `preflight`; the reaper keeps a 9 h 14 min exam instance and destroys a 9 h 16
+  min one (injected clock), and keeps a 3 h 1 min exam instance a lab would lose; the R53 invariant test
+  sums the `internal/exam/limits` validation bounds, not copies of them; the runner's `assign` refuses
+  both or neither of `item_id` and `attempt_id`.
+- Clock: opening the exam terminal starts it; an SSH connection through the gateway starts it at the
+  session time; an aged `ready_at` starts it; `deadline` uses 1.5 with extra time; the session is
+  `exam` and absent from `/v1/me` `quota`; no idle stop after an aged `last_activity_at`; an exam session
+  aged past 4 hours closes with its real `seconds`, while a lab session still caps at 14,400.
+- Pause: the open SSH connection drops, a new one is refused, the terminal is `409 exam_paused`, an
+  answer write is refused; a `learner.pub` written back on the machine during the pause is emptied and the
+  connection dropped on the next sweeper pass; resume restores access and moves the deadline by the time paused; an aged
+  pause resumes by itself; a second pause is `pause_used`; a runner down during pause is retried.
+- Answers and submit: a write after an aged deadline is refused by the trigger even through SQL; the
+  sweeper submits at the deadline; submit destroys the machine and closes the session.
+- Scoring and publication: the stand-in's pass, not yet and error paths; publication waits for defend
+  (answered, skipped, aged 30 minutes); a Not yet is published with `retry_after` and E3 in Mailpit;
+  with the flag off a pass writes the role pass and E2 (none with the `role_passed` email off); with it
+  on the attempt goes to `grade_pending` and nothing is sent.
+- Record: entries and labels; share on, the public route through Caddy with its two headers, regenerate
+  kills the old link, off gives `404`; a shown flag only on passed items; after requests to `/r/<token>`
+  and `GET /v1/records/<token>` through Caddy (one hit, one miss, one rate-limited), the token appears
+  nowhere in the API's captured log output or Caddy's output (R64).
+- Void: in A2 with a reason, the audit row, the role pass gone, the machine destroyed, a new attempt
+  allowed at once; a stale `expected_state` changes nothing; `void_attempt` from every state (`preflight`,
+  `preparing`, `running`, `paused`, `submitted`, `grade_pending`, `published`) commits under the clock
+  CHECKs with `paused_at` cleared and the other clock columns kept, and a second call returns false.
+- Deletion: `delete_learner` with an exam machine `running` (and again `preparing`, and the attempt
+  `paused`) commits, writes the tombstone, leaves no `machines`, attempt or rubric row of the learner, and
+  the reconciler then destroys the instance.
+- Grants and triggers: every refusal listed under Grants, and each forbidden state move.
+- End to end: the done-line above, CLI and API, with the browser path as in 3.12 (the API's WebSocket
+  test plus a manual check at close on the dev stack, desktop and 390 px).
+
+**Build order.** Small PRs, one concern each, under about 300 lines of code where possible, tests and
+docs in each; one open PR per lane; integration lanes pass `IT_PROJECT=dojo-it-<lane>` and their own
+gateway port, as in 3.12.
+
+| PR | Lane | Concern | Needs |
+|---|---|---|---|
+| 1 | catalog | `internal/exam/limits` (the R53 bounds and backstop); `exam.yaml` and `variant.yaml` decoding and validation, the exam bundle build, the fixture exam | |
+| 2 | catalog | Migration 00037; the load writes the exam tables and puts exam bundles under `exams/` (retire; nothing under `exams/` deleted, R67); the stand-in bucket rules for `exams/` | 1 |
+| 3 | api | Migration 00038 (attempts with `def_snapshot`, `exam_attempt_rubrics` and its copy trigger, `machines.attempt_id`, the exam session cap), the grants test | 2 |
+| 4 | api | Migration 00039: results, role passes, the guard trigger, `publish_attempt`, `void_attempt` (from every state), `exam_rubrics`, the `PUBLIC` revokes, the inbox kind, the flag; function and trigger tests | 3 |
+| 5 | api | Migration 00040: tombstones, the prune, `delete_learner` (tombstone, then machine rows, then the learner) with its running-exam test | 4 |
+| 6 | api | Migration 00041: the record columns and `record_items` | |
+| 7 | runner | `KindExam` in the backend, container `Create` and `List`, the create and destroy routes off their `KindLab` hard-code, `assign` with `attempt_id` (`runnerapi.Owner`, `backend.Owner`, exactly one of `item_id` and `attempt_id`), the reaper's exam backstop (R53) with its invariant test over `internal/exam/limits`, the gateway lookup and activity for exams | 1 |
+| 8 | runner | `POST /v1/machines/{id}/disconnect` | 7 |
+| 9 | api | The exam flags in `internal/flags` (the slots bound), lab admission counting free exam slots, `make flag KEY=` | 3 |
+| 10 | api | `GET /v1/exams/{role}`, `POST .../attempts`, `PUT .../preflight`, `DELETE /v1/exams/current`, the attempt object up to `preflight`, `event: exam` | 3, 4, 9 |
+| 11 | api | `POST .../start`: the variant draw and snapshot (R67), exam admission and the exam pool, the worker's exam path (exam bundle setup, failure back to `preflight`), `409 exam_open` and `lab_open` (R61) | 7, 10 |
+| 12 | api | The clock: the activity poll for exam rows, the exam terminal route, `expires_at`, the timers skipping exams | 8, 11 |
+| 13 | api | The exam sweeper (class 7): clock start, auto-resume, access, deadline, defend close, publication; the submit transaction (defend rows, machine stop) that step 4 and PR 14's route share; the pause and resume routes | 4, 12 |
+| 14 | api | Answers, the submit route over PR 13's transaction, the defend routes | 13 |
+| 15 | api | `internal/exam/score`, the stand-in, the scoring worker | 4, 14 |
+| 16 | mail | E2 and E3 templates and sender wiring | 4 |
+| 17 | api | The record routes, the public route, the Caddy `/r/*` rule, the token redaction and its log test (R64); `/v1/me` `extra_time` and `exam_open`; `/v1/path` passed from `role_passes` | 5, 6 |
+| 18 | admin | A2 attempts list and void | 4 |
+| 19 | cli | `dojo exam check`, the `ssh exam` entry, bare `dojo exam`, `dojo exam submit`, `status`, the `mcp` refusal | 12, 14, 17 |
+| 20 | web | L6 rules and preflight, Start, H1 for the exam | 11 |
+| 21 | web | R3/H2: header, clock states, warnings, pause, Leave, answers, terminal, submit confirm, phone | 13, 14, 20 |
+| 22 | web | Defend, L6 submitted, Not yet, voided, R4 | 15, 21 |
+| 23 | web | R5, the public record, S1 extra time, R1 test out | 17 |
+| 24 | api | End-to-end integration test: the done-line on the fixture catalog | 15, 16, 17, 18, 19 |
+| 25 | docs | Close-out: README and runbook (`DOJO_EXAM_SCORER`, the exam flags, `make flag KEY=pass_review_required`), `docs/plan.md` M6a done, the card's `next_gate` | 22, 23, 24 |
+
+Lanes start in parallel at once: catalog (1), api (6); runner starts after PR 1 (it imports
+`internal/exam/limits`), mail after PR 4, admin after PR 4. Migration order is 00037 (PR 2), 00038 (PR 3), 00039 (PR 4), 00040 (PR 5), 00041 (PR 6); if PR 6
+merges first it takes 00037 and the others renumber (3.10 rule). PR 24 is the milestone end-to-end test
+and PR 25 closes the docs. Size watch: PRs 11, 13 and 21 are the largest; a builder who finds one over
+about 300 lines splits it along the same seams (for example the exam pool out of PR 11, the pause routes
+out of PR 13; the submit transaction stays with the sweeper) and records the split here.
+
 ## 4. Accessibility carried into the build
 
 - Dialogs (palette, install sheet, danger zone) trap focus, restore it on close, close on Escape.
@@ -3697,6 +4318,33 @@ not designed here.
   be bought before M8, so until then the copy names the reset date and local labs (R36).
 - Section 3.11 had a hosted start fetch no bundle; `dojo check` needs `check.sh`, so it does (R38).
 
+**Inside this document, resolved by the M6a contracts (section 3.13, 2026-12-04).**
+
+- Section 3.3 had both `exam_attempts.machine_id` and `machines.attempt_id`; only the second stays (R17).
+- Section 3.3 put the rubric on `exam_items`, one per role; plan C3 asks for variants per attempt, so the
+  rubric, the messages and the defend questions live on `exam_variants` (R49).
+- The 2.7 diagram had no way back from `preparing` and no cancel, while H1 says a failed start is
+  retried with the clock not started: `preparing` returns to `preflight`, and a cancel deletes the row
+  (R50).
+- Section 2.7 has preparing use a warm machine, but a lab pool machine is labeled `lab` for good and the
+  runner reaps labs at 3 hours: exams get their own pool (R52).
+- Sections 3.5 and 3.7 send an exam's normal end, a void and a deletion through `teardown_jobs`; in M6a
+  the machine worker and the reconciler do it, and `teardown_jobs` arrives with evidence volumes in M6b
+  (R46).
+- Section 3.11 expected M6a to write `machines.state` `paused`; the pause is the attempt's and the machine
+  stays `running` (R56).
+- Section 8 put `admin_publish_attempt` in M6a and had "the local compose seed" turn
+  `pass_review_required` off; the function lands with A1 in M6b, and the flag is seeded on everywhere and
+  turned off on the dev stack by `make flag` (R47).
+- Section 3.4 pointed record sharing at section 3.10, which has no record routes; they are in 3.13.
+- Section 3.3 named the defend table `exam_defence`; it is created as `exam_defense` (American English).
+- Section 2.7 writes the defend questions from a diff of the disk, which M6a cannot read: M6a uses
+  authored questions and M6b adds the diff (R59).
+- Section 3.7 has `publish_attempt` require all five item rows; the count is the attempt's snapshot,
+  whatever the exam defines (R67).
+- Section 3.12 caps every hosted session at 4 hours; an exam session can run past that, so the cap is
+  10 hours for `counted_as = exam` (R55).
+
 ## 7. Open questions
 
 Answered on 2026-11-20 and applied above: exam rubric scoring with operator confirmation of passes
@@ -3755,9 +4403,9 @@ parallel (section 5).
   fail-closed 2FA check (the fake GitHub returns the field and the `X-OAuth-Scopes` header), admin sessions, the audit table with `prune_admin_audit()` and its job,
   `dojo-admin bootstrap`, the 404 edge test, `delete_learner` (S1) with the `email_outbox` table it queues E8 into
   (an E8 row and its address wait unsent until the template lands in M9; there are no learners
-  before launch). Its tombstone and teardown steps are added with the exam tables in M6a. `mark_email_sent` lands with
-  the first email in M3; `publish_attempt`, `admin_publish_attempt`, `void_attempt`
-  and the attempt triggers land with the exam tables in M6a, `resolve_appeal` in M6b, `trip_ai_cap()` in
+  before launch). Its tombstone step is added with the exam tables in M6a and its teardown step in M6b (section 3.13, R46, R66). `mark_email_sent` lands with
+  the first email in M3; `publish_attempt`, `void_attempt`
+  and the attempt triggers land with the exam tables in M6a, `admin_publish_attempt` and `resolve_appeal` in M6b, `trip_ai_cap()` in
   M7.
 - **M2: Tickets on local labs, mirrored on the web.** The contracts are in section 3.8. Catalog
   sync and bundles (`catalog_items` only; `catalog_secrets` waits for M7), CLI verb changes
@@ -3795,16 +4443,18 @@ parallel (section 5).
 - **M5b: Gateway and browser terminal.** The contracts and the PR order are in section 3.12. SSH gateway, the browser terminal, `dojo ssh` and
   `dojo check` on hosted labs, `hosted_sessions` and idle stop, opening `hosted_labs_open`, free hours, Supporter fair-use caps in the quota, `dojo status
   --quota` and E4. Operator A3 system switches (the machine ceilings and caps start here). Migrations 00034 to 00036.
-- **M6a: Exam clock and results.** Exam definition and items, preflight, work-day screens and
-  states, server clock and sweeper, answer autosave, submit, defend, results published
-  automatically through `publish_attempt` (the local compose seed turns `pass_review_required`
-  off until M6b; migrations seed it on for `pre` and `pro`), operator A2 void, role passes, E2 and E3, R4, track record R5 with the
-  token share link.
+- **M6a: Exam clock and results.** The contracts and the PR order are in section 3.13. Exam content
+  with variants and a fixture exam, preflight, exam machines with reserved slots, work-day screens and
+  states, server clock and sweeper, pause, answer autosave, submit, defend, a scoring seam with a
+  deterministic stand-in, results published through `publish_attempt` (`pass_review_required` is
+  seeded on everywhere; the dev stack turns it off with `make flag` until A1 lands in M6b), operator A2
+  void, role passes, E2 and E3, R4, track record R5 with the token share link (migrations 00037 to
+  00041).
 - **M6b: Checker, rubric and review queue.** Spike first: prove the local compose checker design
   (state on a named volume, read-only mount in a second container, systemd under Docker Desktop),
   or scope the claim to "exercises the same runner code path"; and decide kernel mount against
   userspace reading. Then the checker and disk reading, rubric scoring, passes pending with `pass_review_required` on, the
-  review queue (A1), appeals and `resolve_appeal`, the exam spend alarm. End-to-end exam run with escape attempts.
+  review queue (A1) with `admin_publish_attempt`, appeals and `resolve_appeal`, evidence volumes and `teardown_jobs`, the exam spend alarm. End-to-end exam run with escape attempts.
 - **M7: AI hint button.** The hint endpoint on the Bedrock adapter from M4, `dojo hint`, caps (20
   a day, EUR 50 a month), the budget alarm, the output guard with `catalog_secrets` (the table and
   its deploy-time load arrive here; nothing reads the patterns before).
