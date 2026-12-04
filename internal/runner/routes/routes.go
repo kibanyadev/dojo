@@ -156,7 +156,7 @@ func (h *handler) health(w http.ResponseWriter, _ *http.Request) {
 // fail answers a backend error: our own deadline is a 504, anything else a 502, and the detail goes to the log only.
 func (h *handler) fail(w http.ResponseWriter, op, id string, err error) {
 	if errors.Is(err, backend.ErrKindMismatch) {
-		h.Log.Warn("runner call refused", "op", op, "machine", id, "error", err)
+		h.Log.Warn("runner call refused", "op", op, "machine", id, "error", backend.ErrKindMismatch)
 		reply(w, http.StatusConflict, errBody("kind_mismatch"))
 		return
 	}
