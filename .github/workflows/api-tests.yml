@@ -50,37 +50,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      # Our own diff, not a third-party action. The job always runs so the required check never hangs.
-      - name: Detect API changes
-        id: changes
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if [ "$EVENT" != "pull_request" ]; then
-            echo "api=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # A failed diff must fail the step, not skip the tests.
-          files=$(git diff --name-only "$BASE_SHA"...HEAD)
-          if printf '%s\n' "$files" | grep -E '^(cmd/dojo-api/|cmd/dojo-admin/|cmd/dojo-runner/|internal/runner/|internal/runnerapi/|internal/server/|internal/mail/|internal/admin/|db/|sqlc\.yaml$|Dockerfile$|\.dockerignore$|compose\.yaml$|compose\.it\.yaml$|caddy/|images/|web/|app/|\.env\.example$|go\.mod$|go\.sum$|Makefile$|\.github/workflows/api-tests\.yml$)' > /dev/null; then
-            echo "api=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "api=false" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Set up Go
-        if: steps.changes.outputs.api == 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: Check generated sqlc code is up to date
-        if: steps.changes.outputs.api == 'true'
         run: make sqlc-check
 
       - name: Run integration tests
-        if: steps.changes.outputs.api == 'true'
         run: make test-integration

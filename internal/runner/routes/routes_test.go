@@ -166,7 +166,8 @@ func TestCreateErrors(t *testing.T) {
 		wantCode(t, call(newHandler(f), "PUT", "/v1/machines/"+id, `{"kind":"lab"}`), 504, "timeout")
 	})
 	for name, body := range map[string]string{
-		"exam kind":      `{"kind":"exam"}`,
+		"unknown kind":   `{"kind":"probe"}`,
+		"empty kind":     `{"kind":""}`,
 		"no kind":        `{}`,
 		"empty body":     ``,
 		"unknown field":  `{"kind":"lab","extra":1}`,
@@ -195,6 +196,76 @@ func TestCreateErrors(t *testing.T) {
 		big := `{"kind":"lab","pad":"` + strings.Repeat("a", MaxBody) + `"}`
 		wantCode(t, call(newHandler(newFake()), "PUT", "/v1/machines/"+id, big), 400, "bad_request")
 	})
+}
+
+func TestCreateExam(t *testing.T) {
+	f := newFake()
+	h := newHandler(f)
+	id := uuid.NewString()
+	wantCode(t, call(h, "PUT", "/v1/machines/"+id, `{"kind":"exam"}`), 200, "")
+	if len(f.created) != 1 || f.created[0] != backend.KindExam {
+		t.Fatalf("created kinds = %v, want [exam]", f.created)
+	}
+	rec := call(h, "GET", "/v1/machines", "")
+	wantCode(t, rec, 200, "")
+	if !strings.Contains(rec.Body.String(), `"kind":"exam"`) {
+		t.Fatalf("list hides the exam machine: %s", rec.Body.String())
+	}
+}
+
+func TestCreateKindMismatchIs409(t *testing.T) {
+	f := newFake()
+	f.err = backend.ErrKindMismatch
+	wantCode(t, call(newHandler(f), "PUT", "/v1/machines/"+uuid.NewString(), `{"kind":"exam"}`), 409, "kind_mismatch")
+}
+
+func TestAssignAttempt(t *testing.T) {
+	f := newFake()
+	h := newHandler(f)
+	id, learner, attempt := uuid.New(), uuid.NewString(), uuid.NewString()
+	f.addKind(id, backend.KindExam)
+	wantCode(t, call(h, "POST", "/v1/machines/"+id.String()+"/assign", `{"learner_id":"`+learner+`","attempt_id":"`+attempt+`"}`), 204, "")
+	if len(f.assigned) != 1 || f.assigned[0] != (backend.Owner{LearnerID: learner, AttemptID: attempt}) {
+		t.Fatalf("assigned = %+v", f.assigned)
+	}
+}
+
+func TestAssignNeedsExactlyOneOwner(t *testing.T) {
+	learner, attempt := uuid.NewString(), uuid.NewString()
+	for name, body := range map[string]string{
+		"both":               `{"learner_id":"` + learner + `","item_id":"role/x","attempt_id":"` + attempt + `"}`,
+		"neither":            `{"learner_id":"` + learner + `"}`,
+		"empty attempt":      `{"learner_id":"` + learner + `","attempt_id":""}`,
+		"attempt not a uuid": `{"learner_id":"` + learner + `","attempt_id":"nope"}`,
+		"attempt uppercase":  `{"learner_id":"` + learner + `","attempt_id":"` + strings.ToUpper(attempt) + `"}`,
+		"attempt no learner": `{"attempt_id":"` + attempt + `"}`,
+		"both, bad item":     `{"learner_id":"` + learner + `","item_id":"ab","attempt_id":"` + attempt + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			id := uuid.New()
+			f.addKind(id, backend.KindExam)
+			wantCode(t, call(newHandler(f), "POST", "/v1/machines/"+id.String()+"/assign", body), 400, "bad_request")
+			if len(f.assigned) != 0 {
+				t.Fatal("assigned")
+			}
+		})
+	}
+}
+
+func TestDestroyPassesTheListedKind(t *testing.T) {
+	f := newFake()
+	h := newHandler(f)
+	lab, exam, gone := uuid.New(), uuid.New(), uuid.New()
+	f.addKind(lab, backend.KindLab)
+	f.addKind(exam, backend.KindExam)
+	for _, id := range []uuid.UUID{lab, exam, gone} {
+		wantCode(t, call(h, "DELETE", "/v1/machines/"+id.String(), ""), 204, "")
+	}
+	// An id the backend does not list is still destroyed (leftovers), with no kind to claim.
+	if want := []string{backend.KindLab, backend.KindExam, ""}; strings.Join(f.destroyedKinds, ",") != strings.Join(want, ",") {
+		t.Fatalf("destroy kinds = %q, want %q", f.destroyedKinds, want)
+	}
 }
 
 func TestAssign(t *testing.T) {
@@ -411,7 +482,7 @@ func TestSessions(t *testing.T) {
 	}
 	a, b, gone := uuid.New(), uuid.New(), uuid.New()
 	f.add(a)
-	f.add(b)
+	f.addKind(b, backend.KindExam) // an exam machine's activity is reported like a lab's (3.12)
 	tr.Open(a.String())
 	tr.Open(a.String())
 	tr.Open(gone.String()) // machine no longer in the backend

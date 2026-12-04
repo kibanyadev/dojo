@@ -66,6 +66,74 @@ func TestCreateOrderAndOptions(t *testing.T) {
 	}
 }
 
+func TestCreateExamKind(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	id := uuid.New()
+	inst, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindExam})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst.Kind != backend.KindExam {
+		t.Fatalf("Kind = %q", inst.Kind)
+	}
+	if got := e.specs[0].Labels["dojo.kind"]; got != "exam" {
+		t.Fatalf("dojo.kind label = %q", got)
+	}
+	// The second Create returns the running machine with the kind it was made with.
+	again, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindExam})
+	if err != nil || again.Kind != backend.KindExam {
+		t.Fatalf("second Create = %+v, %v", again, err)
+	}
+}
+
+func TestCreateRefusesAKindThatDiffersFromTheRunningMachine(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	id := uuid.New()
+	if _, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindLab}); err != nil {
+		t.Fatal(err)
+	}
+	e.calls = nil
+	if _, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: backend.KindExam}); !errors.Is(err, backend.ErrKindMismatch) {
+		t.Fatalf("Create exam over a lab = %v, want ErrKindMismatch", err)
+	}
+	if e.has("ctr remove") {
+		t.Fatalf("the running lab was touched: %v", e.calls)
+	}
+}
+
+func TestCreateRefusesOtherKinds(t *testing.T) {
+	for _, kind := range []string{"", "probe", "Exam"} {
+		b := newTestBackend(t, newFake(), okCtl())
+		if _, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: kind}); err == nil {
+			t.Errorf("kind %q accepted", kind)
+		}
+	}
+}
+
+func TestListReturnsBothKinds(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	lab, exam := uuid.New(), uuid.New()
+	for id, kind := range map[uuid.UUID]string{lab: backend.KindLab, exam: backend.KindExam} {
+		if _, err := b.Create(context.Background(), backend.Spec{ID: id, Kind: kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := b.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[uuid.UUID]string{}
+	for _, m := range got {
+		kinds[m.MachineID] = m.Kind
+	}
+	if len(got) != 2 || kinds[lab] != backend.KindLab || kinds[exam] != backend.KindExam {
+		t.Fatalf("List = %+v", got)
+	}
+}
+
 func TestCreateUploadsKeysByTar(t *testing.T) {
 	e := newFake()
 	b := newTestBackend(t, e, okCtl())
@@ -211,11 +279,13 @@ func TestCreateReturnsTheRunningMachine(t *testing.T) {
 
 func TestCreateRejectsWhatItCannotRun(t *testing.T) {
 	b := newTestBackend(t, newFake(), okCtl())
-	if _, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: "exam"}); err == nil {
-		t.Fatal("kind exam accepted")
+	if _, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: "probe"}); err == nil {
+		t.Fatal("kind probe accepted")
 	}
-	if _, err := b.Create(context.Background(), backend.Spec{Kind: backend.KindLab}); err == nil {
-		t.Fatal("nil id accepted")
+	for _, kind := range []string{backend.KindLab, backend.KindExam} {
+		if _, err := b.Create(context.Background(), backend.Spec{Kind: kind}); err == nil {
+			t.Fatalf("nil id accepted for %s", kind)
+		}
 	}
 }
 

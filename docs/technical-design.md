@@ -75,7 +75,7 @@ Pieces, one repo (public now; it will likely become one private monorepo, sectio
 
 ### 1.1 Choices and why
 
-Each row says why for this project. Nothing is here because another Kiban project uses it.
+Each row says why for this project. Nothing is here because another Kibanya project uses it.
 
 | Layer | Choice | Why this and not the alternative |
 |---|---|---|
@@ -97,7 +97,7 @@ Each row says why for this project. Nothing is here because another Kiban projec
 | Web analytics | PostHog Cloud EU, loaded only after consent | Confirmed 2026-11-20: EU hosting, consent first. A signed-out visitor's choice lives in a first-party cookie and fills `learners.analytics_consent` at sign-in only while it is null; a choice already on the account wins. The cookie is `dojo_analytics_consent`, value `granted` or `denied` (anything else reads as unknown, which means no tracking), host-only, `Path=/`, `Max-Age` one year, `SameSite=Lax`, `Secure` on https, set by us and never by a third party. No table and no new API route: the choice is a cookie plus the existing `learners.analytics_consent`. A signed-in learner sets it through the existing `PATCH /v1/me` `analytics_consent` field, and the sign-in callback copies the cookie onto the account while it is null, with a conditional `UPDATE ... WHERE analytics_consent IS NULL` so a concurrent PATCH is never overwritten; a failed copy is logged and never fails the sign-in. |
 | CLI telemetry | Our own `POST /v1/telemetry`, a table in our database, kept 12 months | The CLI must not talk to a third party. Opt-out with `dojo telemetry off`; events carry command names, results and timings, never files or output. Anonymous events are accepted, rate limited per IP; authenticated ones per learner. The nightly job deletes rows older than 12 months (`prune_telemetry()`, section 3.3). |
 | Infrastructure as code | OpenTofu in `infra/`, state in S3, GitHub OIDC for CI | Portable HCL with no long-lived AWS keys. |
-| Domain and accounts | `dojo.kyoten.dev`, kept a config value (`PUBLIC_ORIGIN`); an AWS Organization with an app account and a machines account, created in M0b | Decided 2026-11-20. Dojo may get its own domain later, so no code, cookie name or email template hardcodes the host. `kyoten.dev` is not registered yet (ledger): NEEDS-DECISION to buy it; until then M0b runs on the CloudFront default domain. |
+| Domain and accounts | `stackdojo.dev` (was `dojo.kyoten.dev`), kept a config value (`PUBLIC_ORIGIN`); an AWS Organization with an app account and a machines account, created in M0b | Decided 2026-11-20 that no code, cookie name or email template hardcodes the host. `stackdojo.dev` was registered and chosen on 2026-12-03; until it is wired, M0b runs on the CloudFront default domain. |
 | Environments | `pre` from M0b, `pro` created only at launch | Halves fixed cost until there are learners (the research estimates about USD 55 to 60 per environment). `pre` and `pro` are separate stacks (VPC, database, ECS) in the app account; the machines account holds the machine networks of both. Names are `pre` and `pro`, never "prod". |
 
 ### 1.2 Engineering bars (from the first commit)
@@ -4400,7 +4400,7 @@ Still open:
    `pass_review_required` is switched off.
 2. **Appeal window:** 7 days after publication is proposed; confirm, and who reviews when the operator
    is the one who confirmed the grade.
-3. **`kyoten.dev`:** not registered yet (ledger). Needed for the domain step in M0b; until then M0b
+3. **`stackdojo.dev`:** registered, replacing the earlier `kyoten.dev` plan. Needed for the domain step in M0b; until then M0b
    runs on the CloudFront default domain.
 4. **Tax before the first charge:** Stripe Tax, a merchant of record or a gestor, and the
    self-employment timing (pricing research, section 7).
@@ -4414,7 +4414,7 @@ Still open:
    (Spanish explanations) once Spanish copy exists is open.
 
 Not blocking v1: running-system exam checks for later roles; per-learner variants; Teams; moving
-the web and API to a shared Kiban platform if that parked decision lands.
+the web and API to a shared Kibanya platform if that parked decision lands.
 
 ## 8. Build order
 
@@ -4429,7 +4429,7 @@ parallel (section 5).
   `API: Tests`). Needs no AWS account.
 - **M0b: Public "coming soon".** The AWS Organization with the app account and the machines
   account, OpenTofu with `Infra: Plan`, GitHub OIDC, and S3 plus CloudFront serving a "coming soon"
-  Astro page on a public URL: the CloudFront default domain until `dojo.kyoten.dev` is bought.
+  Astro page on a public URL: the CloudFront default domain until `stackdojo.dev` is wired.
   When it is, the domain step adds DNS and an ACM certificate in `us-east-1` (CloudFront needs it
   there). Checks Bedrock and SES availability in `eu-south-2`. The ECS API, RDS, deploy to `pre`
   on merge, the operator service (private subnet, count 0, SSM port-forward only, nightly scale

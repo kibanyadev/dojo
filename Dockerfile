@@ -25,6 +25,7 @@ COPY internal/webpush ./internal/webpush
 COPY internal/runnerapi ./internal/runnerapi
 COPY internal/sshkey ./internal/sshkey
 COPY internal/flags ./internal/flags
+COPY internal/exam/limits ./internal/exam/limits
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/dojo-api ./cmd/dojo-api
 
 FROM ${GO_IMAGE} AS build-admin
@@ -48,6 +49,7 @@ COPY internal/exam/limits ./internal/exam/limits
 COPY internal/catalogload ./internal/catalogload
 COPY internal/dbpool ./internal/dbpool
 COPY internal/storage ./internal/storage
+COPY internal/exam/limits ./internal/exam/limits
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/dojo-catalog-load ./cmd/dojo-catalog-load
 
 FROM ${GO_IMAGE} AS build-fake-github
@@ -73,6 +75,7 @@ COPY cmd/dojo-runner ./cmd/dojo-runner
 COPY internal/runner ./internal/runner
 COPY internal/runnerapi ./internal/runnerapi
 COPY internal/sshkey ./internal/sshkey
+COPY internal/exam/limits ./internal/exam/limits
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/dojo-runner ./cmd/dojo-runner
 
 FROM ${GO_IMAGE} AS build-goose
