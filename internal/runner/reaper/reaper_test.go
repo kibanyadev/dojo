@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kibanyadev/dojo/internal/exam/limits"
 	"github.com/kibanyadev/dojo/internal/runner/backend"
 )
 
@@ -103,9 +104,9 @@ func TestSweepKeepsYoungAndDestroysOld(t *testing.T) {
 
 func TestSweepSkipsAnUnknownCreationTimeAndOtherKinds(t *testing.T) {
 	noTime := backend.Instance{MachineID: uuid.New(), Kind: backend.KindLab, CreatedAt: time.Unix(0, 0)}
-	exam := lab(30 * time.Hour)
-	exam.Kind = "exam"
-	f := &fakeMachines{list: []backend.Instance{noTime, exam}}
+	other := lab(30 * time.Hour)
+	other.Kind = "probe"
+	f := &fakeMachines{list: []backend.Instance{noTime, other}}
 	var buf bytes.Buffer
 	newReaper(f, &buf).Sweep(context.Background())
 	if len(f.destroyed) != 0 {
@@ -113,6 +114,65 @@ func TestSweepSkipsAnUnknownCreationTimeAndOtherKinds(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), noTime.MachineID.String()) {
 		t.Fatalf("an unknown creation time is not reported: %s", buf.String())
+	}
+}
+
+func examMachine(age time.Duration) backend.Instance {
+	m := lab(age)
+	m.Kind = backend.KindExam
+	return m
+}
+
+// R53: the exam backstop is 9 h 15 min, and a lab's 3 hours do not reap an exam.
+func TestSweepExamBackstop(t *testing.T) {
+	keep3h := examMachine(3*time.Hour + time.Minute)
+	keep := examMachine(9*time.Hour + 14*time.Minute)
+	edge := examMachine(limits.Backstop)
+	old := examMachine(9*time.Hour + 16*time.Minute)
+	oldLab := lab(3*time.Hour + time.Minute)
+	f := &fakeMachines{list: []backend.Instance{keep3h, keep, edge, old, oldLab}}
+	var buf bytes.Buffer
+	newReaper(f, &buf).Sweep(context.Background())
+	if len(f.destroyed) != 2 || f.destroyed[0] != old.MachineID || f.destroyed[1] != oldLab.MachineID {
+		t.Fatalf("destroyed = %v, want the 9h16 exam and the 3h01 lab only", f.destroyed)
+	}
+	if !strings.Contains(buf.String(), old.MachineID.String()) {
+		t.Fatalf("the exam machine id is not logged: %s", buf.String())
+	}
+}
+
+func TestSweepNeverReapsAnExamWithoutCreationTime(t *testing.T) {
+	m := examMachine(100 * time.Hour)
+	m.CreatedAt = time.Unix(0, 0)
+	f := &fakeMachines{list: []backend.Instance{m}}
+	var buf bytes.Buffer
+	newReaper(f, &buf).Sweep(context.Background())
+	if len(f.destroyed) != 0 || !strings.Contains(buf.String(), m.MachineID.String()) {
+		t.Fatalf("destroyed = %v, log = %s", f.destroyed, buf.String())
+	}
+}
+
+func TestSweepLogsAnUnknownKind(t *testing.T) {
+	m := lab(100 * time.Hour)
+	m.Kind = "mystery"
+	f := &fakeMachines{list: []backend.Instance{m}}
+	var buf bytes.Buffer
+	newReaper(f, &buf).Sweep(context.Background())
+	if len(f.destroyed) != 0 || !strings.Contains(buf.String(), "mystery") {
+		t.Fatalf("destroyed = %v, log = %s", f.destroyed, buf.String())
+	}
+}
+
+// R53: the reaper's exam backstop is the constant that internal/exam/limits derives from the content bounds.
+func TestExamMaxAgeIsTheLimitsBackstop(t *testing.T) {
+	if ExamMaxAge != limits.Backstop {
+		t.Fatalf("ExamMaxAge = %s, limits.Backstop = %s", ExamMaxAge, limits.Backstop)
+	}
+	longestShift := time.Duration(float64(limits.MaxDurationMinutes) * limits.MaxTimeFactor * float64(time.Minute))
+	sum := limits.WarmLifetime + limits.PreparingCap + limits.UnconnectedWait + longestShift +
+		time.Duration(limits.MaxPauseMinutes)*time.Minute + limits.PostDeadlineCap + limits.Margin
+	if ExamMaxAge != sum {
+		t.Fatalf("ExamMaxAge = %s, sum of the validation bounds = %s", ExamMaxAge, sum)
 	}
 }
 

@@ -19,21 +19,25 @@ type write struct {
 
 // fakeBackend keeps machines in memory and records what the routes asked of it.
 type fakeBackend struct {
-	mu        sync.Mutex
-	machines  map[uuid.UUID]backend.Instance
-	err       error // returned by every call that can fail
-	exec      backend.ExecResult
-	execReq   backend.ExecRequest
-	assigned  []backend.Owner
-	writes    []write
-	destroyed []uuid.UUID
-	left      time.Duration // time left on the context of the last Create, Exec, WriteFile or Destroy
+	mu             sync.Mutex
+	machines       map[uuid.UUID]backend.Instance
+	err            error // returned by every call that can fail
+	exec           backend.ExecResult
+	execReq        backend.ExecRequest
+	assigned       []backend.Owner
+	writes         []write
+	destroyed      []uuid.UUID
+	destroyedKinds []string
+	created        []string      // kinds Create was asked for
+	left           time.Duration // time left on the context of the last Create, Exec, WriteFile or Destroy
 }
 
 func newFake() *fakeBackend { return &fakeBackend{machines: map[uuid.UUID]backend.Instance{}} }
 
-func (f *fakeBackend) add(id uuid.UUID) backend.Instance {
-	i := backend.Instance{MachineID: id, InstanceID: "cid-" + id.String(), PrivateIP: "10.213.0.3", Kind: backend.KindLab,
+func (f *fakeBackend) add(id uuid.UUID) backend.Instance { return f.addKind(id, backend.KindLab) }
+
+func (f *fakeBackend) addKind(id uuid.UUID, kind string) backend.Instance {
+	i := backend.Instance{MachineID: id, InstanceID: "cid-" + id.String(), PrivateIP: "10.213.0.3", Kind: kind,
 		CreatedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
 	f.machines[id] = i
 	return i
@@ -55,7 +59,8 @@ func (f *fakeBackend) Create(ctx context.Context, s backend.Spec) (backend.Insta
 	if i, ok := f.machines[s.ID]; ok {
 		return i, nil
 	}
-	return f.add(s.ID), nil
+	f.created = append(f.created, s.Kind)
+	return f.addKind(s.ID, s.Kind), nil
 }
 
 func (f *fakeBackend) List(context.Context) ([]backend.Instance, error) {
@@ -99,6 +104,7 @@ func (f *fakeBackend) Destroy(ctx context.Context, i backend.Instance) error {
 	defer f.mu.Unlock()
 	f.note(ctx)
 	f.destroyed = append(f.destroyed, i.MachineID)
+	f.destroyedKinds = append(f.destroyedKinds, i.Kind)
 	delete(f.machines, i.MachineID)
 	return f.err
 }

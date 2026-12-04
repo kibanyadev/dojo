@@ -38,7 +38,9 @@ type Instance struct {
 // Owner is the body of POST /v1/machines/{id}/assign.
 type Owner struct {
 	LearnerID string `json:"learner_id"`
-	ItemID    string `json:"item_id"`
+	// Exactly one of ItemID (a lab) and AttemptID (an exam machine, R51) is set; the runner refuses both or neither.
+	ItemID    string `json:"item_id,omitempty"`
+	AttemptID string `json:"attempt_id,omitempty"`
 }
 
 // ExecResult is the answer of POST /v1/machines/{id}/setup. Output is the last 16 KiB, never parsed.

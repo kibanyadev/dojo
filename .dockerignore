@@ -23,6 +23,7 @@
 !internal/runner
 !internal/runnerapi
 !internal/sshkey
+!internal/exam/limits
 !internal/flags
 !db/migrations
 !caddy/Caddyfile

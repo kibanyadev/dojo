@@ -13,8 +13,17 @@ import (
 // ErrNotSupported is returned by calls a backend does not implement yet (Stop, DetachDisk, CheckDisk until M6b).
 var ErrNotSupported = errors.New("backend: not supported")
 
-// Kind of machine. M5a creates only labs; exams arrive in M6a.
-const KindLab = "lab"
+// ErrKindMismatch is returned by Create when a machine already runs under the id with another kind.
+var ErrKindMismatch = errors.New("backend: a machine of another kind exists under this id")
+
+// Kinds of machine: a lab for an item, an exam machine for an attempt (R51).
+const (
+	KindLab  = "lab"
+	KindExam = "exam"
+)
+
+// ValidKind reports whether kind is one a backend creates and lists.
+func ValidKind(kind string) bool { return kind == KindLab || kind == KindExam }
 
 // Spec asks for a machine; ID is the row's runner_id.
 type Spec struct {
@@ -31,10 +40,12 @@ type Instance struct {
 	CreatedAt  time.Time
 }
 
-// Owner tags an instance for operators and cost tracking.
+// Owner tags an instance for operators and cost tracking. A lab has an ItemID, an exam machine an AttemptID;
+// exactly one is set.
 type Owner struct {
 	LearnerID string
 	ItemID    string
+	AttemptID string
 }
 
 // ExecRequest is a script run as root over the control SSH.
