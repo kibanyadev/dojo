@@ -57,6 +57,8 @@ var registry = []Def{
 	{"free_hosted_h", KindInt, 0, 100, "Free hosted hours a month. Applies to the next start; a running session keeps its stop time."},
 	{softKey, KindInt, 1, MaxHours, "Supporter hours after which we ask for an hour pack."},
 	{hardKey, KindInt, 1, MaxHours, "Supporter hours after which hosted machines stop for the month."},
+	{"max_exam_machines", KindInt, 0, 100, "Exam slots, kept free for exams only. Raising it takes slots from hosted labs."},
+	{"exam_warm_pool_size", KindInt, 0, 20, "Spare exam machines kept running so an exam starts fast. Each costs money while it waits."},
 	{"ai_reviews_enabled", KindBool, 0, 0, "Writing-task and feedback reviews. Reaches every API task within 30 seconds."},
 }
 
@@ -173,6 +175,54 @@ func CheckCaps(key string, val, soft, hard int) error {
 	case hardKey:
 		if val < soft {
 			return capError{other: soft}
+		}
+	}
+	return nil
+}
+
+const (
+	examKey     = "max_exam_machines"
+	examPoolKey = "exam_warm_pool_size"
+	ceilingKey  = "max_concurrent_machines"
+)
+
+// LinkedKeys returns the keys whose stored values CheckLimits reads for key, including key itself. Writers
+// lock them sorted by key, so every writer takes them in the same order. It is nil for a key with no cross-flag rule.
+func LinkedKeys(key string) []string {
+	switch key {
+	case softKey, hardKey:
+		return []string{hardKey, softKey}
+	case examKey, examPoolKey, ceilingKey:
+		return []string{ceilingKey, examPoolKey, examKey}
+	}
+	return nil
+}
+
+type limitError struct{ msg string }
+
+func (e limitError) Error() string      { return e.msg }
+func (limitError) Is(target error) bool { return target == ErrCapOrder }
+
+// CheckLimits enforces the cross-flag rules of the exam slots (design 3.13): exam_warm_pool_size <=
+// max_exam_machines <= max_concurrent_machines, in both directions, so lowering the ceiling below the slots
+// is refused as well. stored returns another flag's stored value, false when it is missing or malformed
+// (such a partner imposes no limit). A key outside these three passes.
+func CheckLimits(key string, val int, stored func(key string) (int, bool)) error {
+	switch key {
+	case examKey:
+		if c, ok := stored(ceilingKey); ok && val > c {
+			return limitError{fmt.Sprintf("The exam slots cannot be above the machine ceiling (%d).", c)}
+		}
+		if p, ok := stored(examPoolKey); ok && val < p {
+			return limitError{fmt.Sprintf("The exam slots cannot be below the exam warm pool (%d).", p)}
+		}
+	case examPoolKey:
+		if m, ok := stored(examKey); ok && val > m {
+			return limitError{fmt.Sprintf("The exam warm pool cannot be above the exam slots (%d).", m)}
+		}
+	case ceilingKey:
+		if m, ok := stored(examKey); ok && val < m {
+			return limitError{fmt.Sprintf("The machine ceiling cannot be below the exam slots (%d).", m)}
 		}
 	}
 	return nil
