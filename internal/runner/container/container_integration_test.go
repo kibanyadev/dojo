@@ -201,6 +201,41 @@ stat -c '%n %a %u:%g' /usr/local/lib/dojo /usr/local/lib/dojo/host_ed25519 /usr/
 		t.Fatalf("second Create = %+v, %v", again, err)
 	}
 
+	// An exam machine boots the same way, carries its kind in the label, and List returns it beside the lab
+	// (the gateway and /v1/sessions read List, so an exam hidden there would be unreachable, R51).
+	exID := uuid.New()
+	t.Cleanup(func() { _ = be.Destroy(context.Background(), backend.Instance{MachineID: exID}) })
+	ex, err := be.Create(ctx, backend.Spec{ID: exID, Kind: backend.KindExam})
+	if err != nil || ex.Kind != backend.KindExam {
+		t.Fatalf("Create exam = %+v, %v", ex, err)
+	}
+	if out := run(ctx, t, be, ex, "echo up"); !strings.Contains(out, "up") {
+		t.Errorf("exam machine exec: %q", out)
+	}
+	both, err := be.List(ctx)
+	if err != nil || len(both) != 2 {
+		t.Fatalf("List with an exam = %+v, %v", both, err)
+	}
+	kinds := map[uuid.UUID]string{}
+	for _, m := range both {
+		kinds[m.MachineID] = m.Kind
+	}
+	if kinds[id] != backend.KindLab || kinds[exID] != backend.KindExam {
+		t.Fatalf("List kinds = %v", kinds)
+	}
+	if again, err := be.Create(ctx, backend.Spec{ID: exID, Kind: backend.KindExam}); err != nil || again.InstanceID != ex.InstanceID || again.Kind != backend.KindExam {
+		t.Fatalf("second Create exam = %+v, %v", again, err)
+	}
+	if _, err := be.Create(ctx, backend.Spec{ID: exID, Kind: backend.KindLab}); !errors.Is(err, backend.ErrKindMismatch) {
+		t.Fatalf("Create lab over a running exam = %v, want ErrKindMismatch", err)
+	}
+	if err := be.Destroy(ctx, ex); err != nil {
+		t.Fatalf("Destroy exam: %v", err)
+	}
+	if _, err := dc.ContainerInspect(ctx, machineName(exID)); !errors.Is(err, docker.ErrNotFound) {
+		t.Errorf("exam container left: %v", err)
+	}
+
 	if err := be.Destroy(ctx, inst); err != nil {
 		t.Fatalf("Destroy: %v", err)
 	}

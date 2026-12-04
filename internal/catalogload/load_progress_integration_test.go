@@ -104,6 +104,12 @@ func TestDroppedRoleGoesAfterItsTicketsMove(t *testing.T) {
 	for _, n := range []string{"perms-01", "service-02"} {
 		rewrite(filepath.Join(dir, "support-l2", n, "ticket.yaml"))
 	}
+	// The role's exam moves with it.
+	if err := os.Rename(filepath.Join(dir, "exams", "support-l1"), filepath.Join(dir, "exams", "support-l2")); err != nil {
+		t.Fatal(err)
+	}
+	rewrite(filepath.Join(dir, "exams", "support-l2", "exam.yaml"))
+	rewrite(filepath.Join(dir, "exams", "support-l2", "day-01", "variant.yaml"))
 	mustLoad(t, dir, v2, "4 tickets")
 
 	if got := psql(t, "SELECT string_agg(slug, ',' ORDER BY slug) FROM roles"); got != "foundations,support-l2" {
