@@ -7,7 +7,7 @@ project:
   waiting: "the first learner (FP ASIR/SMR students)"
   monthly_cost: 0
   board: "https://github.com/orgs/kibanyadev/projects/3"
-  next_gate: "M5b: SSH gateway, browser terminal, hosted sessions and idle stop, hosted hours and quotas, hosted labs open (contracts in design 3.12); M5a runner and pool done 2026-12-02"
+  next_gate: "M6a: exam clock, work-day screens and states, submit, results, role pass, track record; operator void (by 2027-02-14); M5b hosted labs done 2026-12-04"
   close_if: "no learner passes Support L1 by 2027-03-31, or local labs fail on typical student PCs and hosted machines cost more than the budget allows"
   merge: manual
 ---

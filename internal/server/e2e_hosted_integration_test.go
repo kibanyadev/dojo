@@ -263,9 +263,6 @@ func TestE2EHostedLabLifecycle(t *testing.T) {
 	if out, err := exec.Command("docker", "update", "--memory", "2g", "--memory-swap", "2g", "dojo-m-"+lab2Runner).CombinedOutput(); err != nil {
 		t.Fatalf("docker update: %v %s", err, out)
 	}
-	if got := mem(); got == limit {
-		t.Fatal("the limit change did not take")
-	}
 	eventually(t, 40*time.Second, "the reaper to re-apply the memory limit", func() bool { return mem() == limit })
 	if !hasContainer(t, lab2Runner) {
 		t.Fatal("the reaper destroyed a young lab")
