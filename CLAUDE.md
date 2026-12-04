@@ -30,6 +30,6 @@ CLI that runs Kiban Dojo katas on a local lab VM (Lima on macOS/Linux, WSL2 on W
 - `permissions: {}` at the top, the minimum per job; `if: github.repository == 'kibanyadev/dojo'`;
   Harden Runner with `egress-policy: block` on Linux jobs; actions pinned by SHA with the tag in a comment.
 - Job `name:` values are the required checks in the `main` ruleset: renaming a job means updating it.
-- Required checks cannot be path-filtered: a skipped required check blocks the PR forever. When a
-  second component arrives, skip steps inside the job when its files did not change, using our own
-  `git diff` (not tj-actions/changed-files, compromised in March 2025), never `on.paths`.
+- Required checks are never path-filtered, neither with `on.paths` (a skipped required check blocks
+  the PR forever) nor by skipping steps inside the job: the in-job filter of API Integration missed
+  `internal/catalog` and `internal/exam`, passed #351 without running, and left `main` red.
