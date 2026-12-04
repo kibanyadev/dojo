@@ -19,7 +19,8 @@ jobs:
     if: github.repository == 'kibanyadev/dojo'
     name: Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # macOS runners can queue for over 15 minutes on the Free plan; the timeout counts queue time.
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:

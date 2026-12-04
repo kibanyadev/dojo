@@ -3541,8 +3541,9 @@ no clock override exists in the product.
   `hosted_labs_open` reaches `POST /v1/labs`.
 - CLI: `dojo start --hosted`, `dojo ssh` (non-interactive through a pseudo-terminal), `dojo check`
   passing a fixture ticket with its `check.run` event, `dojo status --quota`.
-- End to end: A3 opens hosted labs, the CLI starts, connects, checks; the browser end-to-end profile
-  opens `/app/lab`, types `echo ok` and reads `ok`; idle and quota stops follow.
+- End to end: A3 opens hosted labs, the CLI starts, connects, checks; idle and quota stops follow. The
+  repo has no browser end-to-end profile yet, so the browser path is the API's WebSocket end-to-end test
+  plus a manual check at close: `/app/lab` on the dev stack, type `echo ok`, read `ok`, desktop and 390 px.
 
 **Build order.** Small PRs, one concern each, under about 300 lines of code where possible, tests and
 docs in each; one open PR per lane; integration lanes pass `IT_PROJECT=dojo-it-<lane>` and, from PR 8,
