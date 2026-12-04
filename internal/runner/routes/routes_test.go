@@ -89,7 +89,7 @@ func TestBadIDIsRefusedOnEveryRoute(t *testing.T) {
 	for _, id := range []string{upper, "not-a-uuid", "%2e%2e", "0123456789abcdef0123456789abcdef", "{" + uuid.NewString() + "}"} {
 		for _, r := range []struct{ method, suffix, body string }{
 			{"PUT", "", `{"kind":"lab"}`}, {"DELETE", "", ""}, {"POST", "/assign", `{"learner_id":"` + uuid.NewString() + `","item_id":"a/b"}`},
-			{"POST", "/setup", `{"script":""}`}, {"PUT", "/keys", `{"keys":[]}`},
+			{"POST", "/setup", `{"script":""}`}, {"PUT", "/keys", `{"keys":[]}`}, {"POST", "/disconnect", ""},
 		} {
 			rec := call(h, r.method, "/v1/machines/"+id+r.suffix, r.body)
 			if rec.Code != 400 {
@@ -530,4 +530,28 @@ func TestDestroyForgetsActivity(t *testing.T) {
 	if len(tr.Snapshot()) != 0 {
 		t.Fatal("destroy kept the entry")
 	}
+}
+
+func TestDisconnectUnknownBadAndFailing(t *testing.T) {
+	f := newFake()
+	h := newHandler(f)
+	id := uuid.New()
+	wantCode(t, call(h, "POST", "/v1/machines/"+id.String()+"/disconnect", ""), 404, "not_found")
+	wantCode(t, call(h, "POST", "/v1/machines/not-a-uuid/disconnect", ""), 400, "bad_request")
+	wantCode(t, call(h, "GET", "/v1/machines/"+id.String()+"/disconnect", ""), 405, "method_not_allowed")
+	f.add(id)
+	wantCode(t, call(h, "POST", "/v1/machines/"+id.String()+"/disconnect", ""), 204, "")
+	f.addKind(uuid.New(), backend.KindExam)
+	f.err = errDocker
+	wantCode(t, call(h, "POST", "/v1/machines/"+id.String()+"/disconnect", ""), 502, "backend_error")
+}
+
+func TestDisconnectTimesOutWhenASessionStaysOpen(t *testing.T) {
+	f := newFake()
+	tr := activity.New(nil)
+	h := New(Config{Name: "container", Backend: f, Scope: "dojo-it", Log: quiet, Activity: tr, DisconnectWait: 50 * time.Millisecond})
+	id := uuid.New()
+	f.add(id)
+	tr.Open(id.String()) // a session that never closes
+	wantCode(t, call(h, "POST", "/v1/machines/"+id.String()+"/disconnect", ""), 504, "timeout")
 }

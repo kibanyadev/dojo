@@ -233,9 +233,8 @@ func (s *Server) session(ctx context.Context, sc *ssh.ServerConn, chans <-chan s
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				defer open.Add(-1)
 				s.cfg.Tracker.Input(id, 1)
-				proxyChannel(nch, onward, s.cfg.Tracker, id)
+				proxyChannel(nch, onward, s.cfg.Tracker, id, func() { open.Add(-1) })
 			}()
 		}
 	}
