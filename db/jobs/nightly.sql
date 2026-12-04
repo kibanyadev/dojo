@@ -14,3 +14,5 @@ SELECT prune_machines() AS machines_deleted \gset
 \echo prune: machines deleted :machines_deleted
 SELECT prune_hosted_sessions() AS hosted_sessions_deleted \gset
 \echo prune: hosted_sessions deleted :hosted_sessions_deleted
+SELECT prune_exam_tombstones() AS exam_tombstones_deleted \gset
+\echo prune: exam_tombstones deleted :exam_tombstones_deleted
