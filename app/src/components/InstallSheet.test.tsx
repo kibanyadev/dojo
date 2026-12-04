@@ -80,10 +80,10 @@ describe('InstallSheet', () => {
     await chromePrompt();
     await mount();
     expect(dialog()?.getAttribute('aria-modal')).toBe('true');
-    expect(dialog()?.textContent).toContain('Put Dojo on your home screen');
+    expect(dialog()?.textContent).toContain('Put Stack Dojo on your home screen');
     expect(dialog()?.textContent).toContain('one tap to your ticket');
     expect(dialog()?.textContent).toContain('Get a ping on your phone when dojo check finishes on your laptop, when a colleague sends a ticket and when an exam opens.');
-    expect(button('Install Dojo')).toBeTruthy();
+    expect(button('Install Stack Dojo')).toBeTruthy();
     expect(button('Not now')).toBeTruthy();
     expect(dialog()?.textContent).toContain('On iPhone: tap Share');
     expect(dialog()?.textContent).toContain('Add to Home Screen');
@@ -93,7 +93,7 @@ describe('InstallSheet', () => {
     setup({ ua: IPHONE });
     await mount();
     expect(dialog()).not.toBeNull();
-    expect(button('Install Dojo')).toBeUndefined();
+    expect(button('Install Stack Dojo')).toBeUndefined();
     expect(dialog()?.textContent).toContain('Add to Home Screen');
   });
 
@@ -143,11 +143,11 @@ describe('InstallSheet', () => {
     expect(dialog()).not.toBeNull();
   });
 
-  it('Install Dojo runs Chrome\'s prompt', async () => {
+  it('Install Stack Dojo runs Chrome\'s prompt', async () => {
     setup();
     await chromePrompt();
     await mount();
-    await act(async () => button('Install Dojo')!.click());
+    await act(async () => button('Install Stack Dojo')!.click());
     await settle();
     expect(prompt).toHaveBeenCalledOnce();
   });
@@ -165,7 +165,7 @@ describe('InstallSheet', () => {
     const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
     await act(async () => void document.dispatchEvent(tab));
     expect(tab.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(button('Install Dojo'));
+    expect(document.activeElement).toBe(button('Install Stack Dojo'));
     await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     expect(dialog()).toBeNull();
     expect(document.activeElement).toBe(opener);

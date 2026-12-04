@@ -1,4 +1,4 @@
-// Dojo app-shell worker. Bump VERSION when this file's own logic changes.
+// Stack Dojo app-shell worker. Bump VERSION when this file's own logic changes.
 const VERSION = 'v3';
 const PREFIX = 'dojo-shell-';
 const CACHE = PREFIX + VERSION;
@@ -143,7 +143,7 @@ self.addEventListener('push', (event) => {
   // userVisibleOnly: every push must show something, so a bad payload gets a neutral notification.
   const valid = payload && typeof payload.title === 'string' && payload.title !== '';
   const target = (valid && appUrl(payload.url)) || new URL('/app/today', self.location.origin).href;
-  const title = valid ? payload.title : 'Dojo';
+  const title = valid ? payload.title : 'Stack Dojo';
   const body = valid && typeof payload.body === 'string' ? payload.body : '';
   // The url names the ticket or item, so a newer notification about it replaces the older one.
   event.waitUntil(self.registration.showNotification(title, { body, icon: ICON, tag: target, data: { url: target } }));

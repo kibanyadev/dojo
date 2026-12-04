@@ -358,7 +358,7 @@ describe('push', () => {
       shown = [];
       await receive(data);
       expect(shown).toHaveLength(1);
-      expect(shown[0]!.title).toBe('Dojo');
+      expect(shown[0]!.title).toBe('Stack Dojo');
       expect(shown[0]!.options.body).toBe('');
       expect(shown[0]!.options.data).toEqual({ url: `${ORIGIN}/app/today` });
     }

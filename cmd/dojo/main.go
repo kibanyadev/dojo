@@ -1,4 +1,4 @@
-// Command dojo runs Kiban Dojo katas on a local lab VM.
+// Command dojo runs Stack Dojo katas on a local lab VM.
 package main
 
 import (

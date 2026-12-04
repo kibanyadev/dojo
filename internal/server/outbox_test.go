@@ -140,7 +140,7 @@ func TestSweepSendsOnlyTemplatedKinds(t *testing.T) {
 		t.Fatalf("asked for kinds %v: only E1 and E4 have a template", q.listed)
 	}
 	got := m.sent[0]
-	if got.From != "carmen@dojo.test" || got.To != "ada@example.test" || got.Subject != "Welcome to Dojo" {
+	if got.From != "carmen@dojo.test" || got.To != "ada@example.test" || got.Subject != "Welcome to Stack Dojo" {
 		t.Fatalf("message: %+v", got)
 	}
 	if !strings.Contains(got.Text, "Systems and DevOps path") || !strings.Contains(got.Text, "http://localhost:8080/app") {

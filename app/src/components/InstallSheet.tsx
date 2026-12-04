@@ -111,7 +111,7 @@ function Sheet({ canPrompt, onNotNow }: { canPrompt: boolean; onNotNow: () => vo
           </div>
           <div className="flex flex-col gap-0.5">
             <h2 id={titleId} className="m-0 text-[19px] font-extrabold tracking-[-0.3px]">
-              Put Dojo on your home screen
+              Put Stack Dojo on your home screen
             </h2>
             <span className="font-mono text-xs text-muted">one tap to your ticket</span>
           </div>
@@ -122,7 +122,7 @@ function Sheet({ canPrompt, onNotNow }: { canPrompt: boolean; onNotNow: () => vo
         <div className="flex flex-col gap-2.5">
           {canPrompt && (
             <button type="button" onClick={() => void install()} disabled={busy} className={`${btn} bg-accent text-accentfg disabled:opacity-45`}>
-              Install Dojo
+              Install Stack Dojo
             </button>
           )}
           <button type="button" onClick={onNotNow} className={`${btn} bg-transparent text-fg2`}>
