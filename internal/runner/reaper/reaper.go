@@ -1,5 +1,6 @@
 // Package reaper is the runner's own backstop (technical design 3.11, R7 and R18): it destroys any lab
-// instance older than three hours whatever the API says, and keeps every machine's limits applied.
+// instance older than three hours (an exam instance, 9 h 15 min: R53) whatever the API says, and keeps
+// every machine's limits applied.
 package reaper
 
 import (
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kibanyadev/dojo/internal/exam/limits"
 	"github.com/kibanyadev/dojo/internal/runner/backend"
 )
 
@@ -20,6 +22,10 @@ const (
 	Margin       = 20 * time.Minute
 	MaxAge       = WarmLifetime + PreparingCap + LabCap + Margin
 )
+
+// ExamMaxAge is the backstop for an exam instance (R53). It is the one number internal/exam/limits derives
+// from the content bounds; the unit test sums those bounds against it.
+const ExamMaxAge = limits.Backstop
 
 // Per-call limits, so a hung Docker call cannot stall a loop forever.
 const (
@@ -44,7 +50,7 @@ type Reaper struct {
 	ReapEvery, LimitEvery time.Duration
 	// ListTimeout, DestroyTimeout and LimitTimeout default to 15 s, 60 s and 10 s.
 	ListTimeout, DestroyTimeout, LimitTimeout time.Duration
-	// OnDestroy, when set, is called with the id of each lab destroyed, so its open streams end (3.12).
+	// OnDestroy, when set, is called with the id of each machine destroyed, so its open streams end (3.12).
 	OnDestroy func(id string)
 }
 
@@ -68,8 +74,19 @@ func (r *Reaper) defaults() {
 	}
 }
 
-// Sweep destroys every lab created more than MaxAge ago and logs its machine id. A failure is logged and
-// the next machine is tried; the next sweep retries. An unknown creation time is reported, never reaped:
+// maxAgeOf is the hard cap of a kind: MaxAge for a lab, ExamMaxAge for an exam machine.
+func maxAgeOf(kind string) (time.Duration, bool) {
+	switch kind {
+	case backend.KindLab:
+		return MaxAge, true
+	case backend.KindExam:
+		return ExamMaxAge, true
+	}
+	return 0, false
+}
+
+// Sweep destroys every lab created more than MaxAge ago and every exam machine more than ExamMaxAge ago,
+// and logs its machine id. A failure is logged and the next machine is tried; the next sweep retries. An unknown creation time is reported, never reaped:
 // reading it as 1970 would destroy every learner's lab at once.
 func (r *Reaper) Sweep(ctx context.Context) {
 	r.defaults()
@@ -82,14 +99,16 @@ func (r *Reaper) Sweep(ctx context.Context) {
 	}
 	now := r.Now()
 	for _, m := range list {
-		if m.Kind != backend.KindLab {
+		maxAge, ok := maxAgeOf(m.Kind)
+		if !ok { // List drops invalid kinds; reaping an unknown one at the lab age would kill exams of a newer runner
+			r.Log.Warn("reaper: machine has an unknown kind, not reaped", "machine", m.MachineID, "kind", m.Kind)
 			continue
 		}
 		if m.CreatedAt.Unix() <= 0 {
 			r.Log.Warn("reaper: machine has no creation time, not reaped", "machine", m.MachineID)
 			continue
 		}
-		if now.Sub(m.CreatedAt) <= MaxAge {
+		if now.Sub(m.CreatedAt) <= maxAge {
 			continue
 		}
 		dctx, cancel := context.WithTimeout(ctx, r.DestroyTimeout)
@@ -102,7 +121,7 @@ func (r *Reaper) Sweep(ctx context.Context) {
 		if r.OnDestroy != nil {
 			r.OnDestroy(m.MachineID.String())
 		}
-		r.Log.Warn("reaper: destroyed a lab older than the hard cap", "machine", m.MachineID, "created_at", m.CreatedAt, "max_age", MaxAge)
+		r.Log.Warn("reaper: destroyed a machine older than the hard cap", "machine", m.MachineID, "kind", m.Kind, "created_at", m.CreatedAt, "max_age", maxAge)
 	}
 }
 

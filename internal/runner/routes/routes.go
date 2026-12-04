@@ -155,6 +155,11 @@ func (h *handler) health(w http.ResponseWriter, _ *http.Request) {
 
 // fail answers a backend error: our own deadline is a 504, anything else a 502, and the detail goes to the log only.
 func (h *handler) fail(w http.ResponseWriter, op, id string, err error) {
+	if errors.Is(err, backend.ErrKindMismatch) {
+		h.Log.Warn("runner call refused", "op", op, "machine", id, "error", backend.ErrKindMismatch)
+		reply(w, http.StatusConflict, errBody("kind_mismatch"))
+		return
+	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, control.ErrTimeout) {
 		h.Log.Warn("runner call timed out", "op", op, "machine", id, "error", err)
 		reply(w, http.StatusGatewayTimeout, errBody("timeout"))
@@ -238,18 +243,34 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.Kind != backend.KindLab {
+	if !backend.ValidKind(in.Kind) {
 		badRequest(w)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), CreateTimeout)
 	defer cancel()
-	inst, err := h.Backend.Create(ctx, backend.Spec{ID: id, Kind: backend.KindLab})
+	inst, err := h.Backend.Create(ctx, backend.Spec{ID: id, Kind: in.Kind})
 	if err != nil {
 		h.fail(w, "create", id.String(), err)
 		return
 	}
 	reply(w, http.StatusOK, runnerapi.Instance{ID: id.String(), InstanceID: inst.InstanceID, PrivateIP: inst.PrivateIP, CreatedAt: inst.CreatedAt})
+}
+
+// validOwner is true for a canonical learner uuid and exactly one of an item id (a lab, 3 to 64 characters
+// of the item pattern) and a canonical attempt uuid (an exam machine); an empty string counts as absent.
+func validOwner(in runnerapi.Owner) bool {
+	if l, err := uuid.Parse(in.LearnerID); err != nil || l.String() != in.LearnerID {
+		return false
+	}
+	if (in.ItemID == "") == (in.AttemptID == "") {
+		return false
+	}
+	if in.AttemptID != "" {
+		a, err := uuid.Parse(in.AttemptID)
+		return err == nil && a.String() == in.AttemptID
+	}
+	return len(in.ItemID) >= 3 && len(in.ItemID) <= 64 && itemRE.MatchString(in.ItemID)
 }
 
 func (h *handler) assign(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +282,7 @@ func (h *handler) assign(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if l, err := uuid.Parse(in.LearnerID); err != nil || l.String() != in.LearnerID || len(in.ItemID) < 3 || len(in.ItemID) > 64 || !itemRE.MatchString(in.ItemID) {
+	if !validOwner(in) {
 		badRequest(w)
 		return
 	}
@@ -271,7 +292,7 @@ func (h *handler) assign(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := h.Backend.Assign(ctx, inst, backend.Owner{LearnerID: in.LearnerID, ItemID: in.ItemID}); err != nil {
+	if err := h.Backend.Assign(ctx, inst, backend.Owner{LearnerID: in.LearnerID, ItemID: in.ItemID, AttemptID: in.AttemptID}); err != nil {
 		h.fail(w, "assign", id.String(), err)
 		return
 	}
@@ -356,7 +377,21 @@ func (h *handler) destroy(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), DestroyTimeout)
 	defer cancel()
-	if err := h.Backend.Destroy(ctx, backend.Instance{MachineID: id, Kind: backend.KindLab}); err != nil {
+	// The kind of the listed instance goes with the call (an EC2 backend needs it); an id nothing lists is still
+	// destroyed, for what a half-made machine left, with no kind.
+	list, err := h.Backend.List(ctx)
+	if err != nil {
+		h.fail(w, "destroy", id.String(), err)
+		return
+	}
+	inst := backend.Instance{MachineID: id}
+	for _, m := range list {
+		if m.MachineID == id {
+			inst = m
+			break
+		}
+	}
+	if err := h.Backend.Destroy(ctx, inst); err != nil {
 		h.fail(w, "destroy", id.String(), err)
 		return
 	}

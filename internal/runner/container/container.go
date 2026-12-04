@@ -126,7 +126,7 @@ func (b *Backend) labels(machine, kind string) map[string]string {
 // Create makes the machine for spec.ID and returns once it answers over the control SSH and systemd has
 // settled. A machine already running for that id is returned as it is. A failure leaves nothing behind.
 func (b *Backend) Create(ctx context.Context, spec backend.Spec) (backend.Instance, error) {
-	if spec.Kind != backend.KindLab || spec.ID == uuid.Nil {
+	if !backend.ValidKind(spec.Kind) || spec.ID == uuid.Nil {
 		return backend.Instance{}, fmt.Errorf("container: cannot create a %q machine with id %s", spec.Kind, spec.ID)
 	}
 	defer b.lock(spec.ID)()
@@ -135,6 +135,8 @@ func (b *Backend) Create(ctx context.Context, spec backend.Spec) (backend.Instan
 	switch {
 	case err == nil && ci.Config.Labels["dojo.scope"] != b.cfg.Scope:
 		return backend.Instance{}, errForeign(name)
+	case err == nil && ci.State.Running && ci.Config.Labels["dojo.kind"] != spec.Kind:
+		return backend.Instance{}, fmt.Errorf("container: %s is a %q machine, not %q: %w", name, ci.Config.Labels["dojo.kind"], spec.Kind, backend.ErrKindMismatch)
 	case err == nil && ci.State.Running:
 		return instance(spec.ID, ci)
 	case err != nil && !errors.Is(err, docker.ErrNotFound):
@@ -162,7 +164,7 @@ func (b *Backend) Create(ctx context.Context, spec backend.Spec) (backend.Instan
 }
 
 func (b *Backend) build(ctx context.Context, spec backend.Spec, name string, tarball []byte) (backend.Instance, error) {
-	id, err := b.provision(ctx, name, b.labels(spec.ID.String(), backend.KindLab), nil, tarball)
+	id, err := b.provision(ctx, name, b.labels(spec.ID.String(), spec.Kind), nil, tarball)
 	if err != nil {
 		return backend.Instance{}, err
 	}
@@ -239,7 +241,7 @@ func instance(id uuid.UUID, ci docker.ContainerInfo) (backend.Instance, error) {
 		return backend.Instance{}, fmt.Errorf("container: %s has no address on its network", machineName(id))
 	}
 	created, _ := time.Parse(time.RFC3339Nano, ci.Created)
-	return backend.Instance{MachineID: id, InstanceID: ci.ID, PrivateIP: ip, Kind: backend.KindLab, CreatedAt: created}, nil
+	return backend.Instance{MachineID: id, InstanceID: ci.ID, PrivateIP: ip, Kind: ci.Config.Labels["dojo.kind"], CreatedAt: created}, nil
 }
 
 // Assign is a no-op: a container has no tags to set.
@@ -345,7 +347,7 @@ func ignoreMissing(err error) error {
 	return err
 }
 
-// List returns the lab machines of this runner's scope.
+// List returns the lab and exam machines of this runner's scope.
 func (b *Backend) List(ctx context.Context) ([]backend.Instance, error) {
 	l, err := b.eng.ContainerList(ctx, "dojo.scope="+b.cfg.Scope)
 	if err != nil {
@@ -354,11 +356,12 @@ func (b *Backend) List(ctx context.Context) ([]backend.Instance, error) {
 	var out []backend.Instance
 	for _, c := range l {
 		id, perr := uuid.Parse(c.Labels["dojo.machine"])
-		if c.Labels["dojo.kind"] != backend.KindLab || perr != nil {
+		kind := c.Labels["dojo.kind"]
+		if !backend.ValidKind(kind) || perr != nil {
 			continue
 		}
 		out = append(out, backend.Instance{MachineID: id, InstanceID: c.ID, PrivateIP: c.NetworkSettings.Networks[machineName(id)].IPAddress,
-			Kind: backend.KindLab, CreatedAt: time.Unix(c.Created, 0).UTC()})
+			Kind: kind, CreatedAt: time.Unix(c.Created, 0).UTC()})
 	}
 	return out, nil
 }

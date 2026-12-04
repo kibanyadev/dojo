@@ -23,7 +23,8 @@ type lister interface {
 	List(ctx context.Context) ([]backend.Instance, error)
 }
 
-// labs finds a lab's control SSH address among this scope's instances.
+// labs finds a machine's control SSH address among this scope's instances; labs and exam machines both
+// reach the gateway (the exam's `ssh exam` entry, 3.13).
 type labs struct{ be lister }
 
 func (l labs) Addr(ctx context.Context, id string) (string, error) {
@@ -32,7 +33,7 @@ func (l labs) Addr(ctx context.Context, id string) (string, error) {
 		return "", err
 	}
 	for _, in := range insts {
-		if in.Kind == backend.KindLab && in.MachineID.String() == id {
+		if backend.ValidKind(in.Kind) && in.MachineID.String() == id {
 			return net.JoinHostPort(in.PrivateIP, "22"), nil
 		}
 	}
