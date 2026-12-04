@@ -65,7 +65,7 @@ func load(t *testing.T, dir, version string) (string, error) {
 func wipe(t *testing.T) {
 	t.Helper()
 	sql := "DELETE FROM hint_opens; DELETE FROM item_completions; DELETE FROM ticket_progress; DELETE FROM learners WHERE github_id = 9101; " +
-		"DELETE FROM catalog_items; DELETE FROM belt_awards; DELETE FROM belt_marks; DELETE FROM path_roles; DELETE FROM paths; DELETE FROM roles; DELETE FROM catalog_state"
+		"DELETE FROM exam_variants; DELETE FROM exam_defs; DELETE FROM catalog_items; DELETE FROM belt_awards; DELETE FROM belt_marks; DELETE FROM path_roles; DELETE FROM paths; DELETE FROM roles; DELETE FROM catalog_state"
 	psql(t, sql)
 	t.Cleanup(func() { psql(t, sql) })
 }
@@ -91,6 +91,15 @@ func fixture(t *testing.T) string {
 		if err := os.WriteFile(c, append(b, nonce...), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The exam bundle is content addressed too.
+	setup := filepath.Join(dst, "exams", "support-l1", "day-01", "setup.sh")
+	b, err := os.ReadFile(setup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(setup, append(b, nonce...), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	return dst
 }

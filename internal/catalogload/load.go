@@ -25,6 +25,9 @@ var ErrWouldChangeKind = errors.New("catalog load refused: items with learner pr
 // ErrWouldDropMark means the load would remove belt marks learners hold.
 var ErrWouldDropMark = errors.New("catalog load refused: marks that learners hold would disappear")
 
+// ErrWouldDropExamRole means the load would remove a role that still has exam variants.
+var ErrWouldDropExamRole = errors.New("catalog load refused: roles with exam variants would disappear")
+
 var versionRE = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
 var commitRE = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
@@ -44,6 +47,17 @@ type Result struct {
 	Reused   int // bundles whose key already existed
 	Tickets  int // role tickets
 	Practice int
+
+	ExamVariants int // exam variants in the catalog
+	ExamUploaded int // exam bundles put in the store, under exams/
+	ExamReused   int // exam bundles whose key already existed
+	ExamRetired  int // variants the load retired (R49)
+}
+
+// String is the load's one-line report.
+func (r Result) String() string {
+	return fmt.Sprintf("%d tickets, %d practice, %d bundles uploaded, %d reused; exams: %d variants, %d uploaded, %d reused, %d retired",
+		r.Tickets, r.Practice, r.Uploaded, r.Reused, r.ExamVariants, r.ExamUploaded, r.ExamReused, r.ExamRetired)
 }
 
 // Beginner opens the transaction; *pgxpool.Pool satisfies it.
@@ -70,6 +84,10 @@ func Load(ctx context.Context, db Beginner, store storage.Store, tree fs.FS, ver
 			return res, err
 		}
 	}
+	defs, variants, err := examRows(cat, func(id string) (*catalog.Bundle, error) { return catalog.BuildExamBundle(tree, id) })
+	if err != nil {
+		return res, err
+	}
 	// Objects are content addressed, so uploading before the transaction is safe: a refused or failed
 	// load leaves only unreferenced objects behind.
 	for _, b := range bundles {
@@ -83,6 +101,20 @@ func Load(ctx context.Context, db Beginner, store storage.Store, tree fs.FS, ver
 			res.Reused++
 		}
 	}
+	// Exam bundles go under exams/ (their Key). Nothing under exams/ is ever deleted (R67): the load has
+	// no way to, and a variant a later load drops is retired in the table, its objects kept.
+	for _, v := range variants {
+		put, err := upload(ctx, store, v.Bundle)
+		if err != nil {
+			return res, err
+		}
+		if put {
+			res.ExamUploaded++
+		} else {
+			res.ExamReused++
+		}
+	}
+	res.ExamVariants = len(variants)
 	res.Tickets = len(cat.Tickets)
 	res.Practice = len(cat.Practice)
 
@@ -96,6 +128,13 @@ func Load(ctx context.Context, db Beginner, store storage.Store, tree fs.FS, ver
 		return res, fmt.Errorf("lock: %w", err)
 	}
 	if err := write(ctx, tx, cat, bundles, version); err != nil {
+		return res, err
+	}
+	var org string
+	if err := tx.QueryRow(ctx, `SELECT id FROM orgs WHERE slug = 'public'`).Scan(&org); err != nil {
+		return res, fmt.Errorf("find org: %w", err)
+	}
+	if res.ExamRetired, err = writeExams(ctx, tx, org, version, defs, variants); err != nil {
 		return res, err
 	}
 	if err := tx.Commit(ctx); err != nil {
