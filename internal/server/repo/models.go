@@ -248,6 +248,22 @@ type ExamItem struct {
 	Position  int16
 }
 
+type ExamItemResult struct {
+	ID             pgtype.UUID
+	OrgID          pgtype.UUID
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	AttemptID      pgtype.UUID
+	ItemCode       string
+	Passed         bool
+	RubricResult   []byte
+	LearnerSummary string
+	InternalOutput string
+	OverridePassed pgtype.Bool
+	OverriddenBy   pgtype.UUID
+	OverrideNote   pgtype.Text
+}
+
 type ExamVariant struct {
 	ID             string
 	OrgID          pgtype.UUID
@@ -473,6 +489,17 @@ type Role struct {
 	HasExam   bool
 	Advanced  bool
 	Summary   string
+}
+
+type RolePass struct {
+	ID         pgtype.UUID
+	OrgID      pgtype.UUID
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
+	LearnerID  pgtype.UUID
+	RoleID     pgtype.UUID
+	AttemptID  pgtype.UUID
+	ExamResult string
 }
 
 type Session struct {
