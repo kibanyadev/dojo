@@ -28,7 +28,12 @@ func TestLabsAddr(t *testing.T) {
 	if got, err := l.Addr(context.Background(), lab.String()); err != nil || got != "10.213.0.2:22" {
 		t.Fatalf("got %q, %v", got, err)
 	}
-	for name, id := range map[string]string{"exam machine": exam.String(), "unknown": uuid.NewString()} {
+	if got, err := l.Addr(context.Background(), exam.String()); err != nil || got != "10.213.0.10:22" {
+		t.Fatalf("exam machine: got %q, %v", got, err)
+	}
+	probe := uuid.New()
+	l.be = fakeLister{insts: []backend.Instance{{MachineID: probe, Kind: "probe", PrivateIP: "10.213.0.20"}}}
+	for name, id := range map[string]string{"other kind": probe.String(), "unknown": uuid.NewString()} {
 		if _, err := l.Addr(context.Background(), id); !errors.Is(err, gateway.ErrNotFound) {
 			t.Errorf("%s: err = %v, want ErrNotFound", name, err)
 		}
