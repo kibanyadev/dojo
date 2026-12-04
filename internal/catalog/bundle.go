@@ -40,13 +40,25 @@ type Bundle struct {
 	SHA256   string // lower-case hex of Data
 	Unpacked int64  // sum of file sizes
 	Entries  int    // files and directories
+
+	exam bool // an exam bundle (BuildExamBundle), stored under exams/
 }
 
-// Key is the immutable object key: bundles/<role>/<ticket>/<sha256>.tar.gz.
-func (b *Bundle) Key() string { return BundleKey(b.ID, b.SHA256) }
+// Key is the immutable object key: bundles/<role>/<ticket>/<sha256>.tar.gz, or for an exam bundle
+// exams/<role>/<variant>/<sha256>.tar.gz.
+func (b *Bundle) Key() string {
+	if b.exam {
+		return ExamBundleKey(b.ID, b.SHA256)
+	}
+	return BundleKey(b.ID, b.SHA256)
+}
 
 // BundleKey builds the object key of a ticket id and a bundle hash.
 func BundleKey(id, sha string) string { return "bundles/" + id + "/" + sha + ".tar.gz" }
+
+// ExamBundleKey builds the object key of an exam variant id and a bundle hash. It is never under
+// bundles/: no route serves it and the CLI never reads it (section 3.13).
+func ExamBundleKey(id, sha string) string { return ExamsDir + "/" + id + "/" + sha + ".tar.gz" }
 
 type entry struct {
 	name string // no trailing slash
@@ -141,7 +153,7 @@ func BuildBundle(tree fs.FS, id string) (*Bundle, error) {
 			return nil, fmt.Errorf("%s/%s: not a regular file (links and devices are refused)", id, f.name)
 		}
 	}
-	extra, err := collectFiles(tree, id)
+	extra, err := collectFiles(tree, id, "files", true)
 	if err != nil {
 		return nil, err
 	}
@@ -166,9 +178,10 @@ func noSymlinkAbove(tree fs.FS, id string) error {
 	return nil
 }
 
-// collectFiles walks <id>/files without following links.
-func collectFiles(tree fs.FS, id string) ([]entry, error) {
-	root := path.Join(id, "files")
+// collectFiles walks <dir>/<sub> without following links. noSolution refuses solution-like names
+// (a ticket's files/ reach the learner; an exam's checks/ never do).
+func collectFiles(tree fs.FS, dir, sub string, noSolution bool) ([]entry, error) {
+	root := path.Join(dir, sub)
 	info, err := fs.Lstat(tree, root)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -177,7 +190,7 @@ func collectFiles(tree fs.FS, id string) ([]entry, error) {
 		return nil, err
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("%s: files must be a directory (links are refused)", root)
+		return nil, fmt.Errorf("%s: %s must be a directory (links are refused)", root, sub)
 	}
 	var out []entry
 	var total int64
@@ -185,12 +198,14 @@ func collectFiles(tree fs.FS, id string) ([]entry, error) {
 		if err != nil {
 			return err
 		}
-		name := strings.TrimPrefix(p, id+"/")
+		name := strings.TrimPrefix(p, dir+"/")
 		if err := validName(name); err != nil {
 			return fmt.Errorf("%s: %w", p, err)
 		}
-		if err := notASolution(name); err != nil {
-			return fmt.Errorf("%s: %w", p, err)
+		if noSolution {
+			if err := notASolution(name); err != nil {
+				return fmt.Errorf("%s: %w", p, err)
+			}
 		}
 		switch {
 		case d.IsDir():

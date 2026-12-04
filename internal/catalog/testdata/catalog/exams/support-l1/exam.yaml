@@ -1,0 +1,16 @@
+role: support-l1
+duration_minutes: 180
+pause_minutes: 15
+pass_items: 4
+test_out: true
+parts:
+  - {code: ticket, title: "A ticket from Javi"}
+  - {code: brief, title: "A vague brief from Lucía"}
+  - {code: incident, title: "An incident"}
+  - {code: handoff, title: "The handoff"}
+items:
+  - {code: fixes, kind: machine, part: ticket, title: "The fixes, checked on the machine"}
+  - {code: reply, kind: rubric, part: ticket, title: "Your reply to Javi"}
+  - {code: brief, kind: rubric, part: brief, title: "Your questions on the brief"}
+  - {code: update, kind: rubric, part: incident, title: "Your incident update"}
+  - {code: handoff, kind: rubric, part: handoff, title: "Your handoff"}
