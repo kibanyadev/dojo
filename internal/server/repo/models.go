@@ -157,6 +157,58 @@ type Event struct {
 	ClientAt      pgtype.Timestamptz
 }
 
+type ExamArtifact struct {
+	ID        pgtype.UUID
+	OrgID     pgtype.UUID
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+	AttemptID pgtype.UUID
+	ItemCode  string
+	Body      string
+	SavedAt   pgtype.Timestamptz
+}
+
+type ExamAttempt struct {
+	ID                pgtype.UUID
+	OrgID             pgtype.UUID
+	CreatedAt         pgtype.Timestamptz
+	UpdatedAt         pgtype.Timestamptz
+	LearnerID         pgtype.UUID
+	RoleID            pgtype.UUID
+	VariantID         pgtype.Text
+	DefSnapshot       []byte
+	DefVersion        pgtype.Text
+	State             string
+	TestOut           bool
+	Preflight         []byte
+	Access            string
+	TimeFactor        pgtype.Numeric
+	StartedAt         pgtype.Timestamptz
+	Deadline          pgtype.Timestamptz
+	PausedAt          pgtype.Timestamptz
+	PauseUsed         bool
+	PausedS           int32
+	SubmittedAt       pgtype.Timestamptz
+	SubmitReason      pgtype.Text
+	DefendSkipped     bool
+	DefendClosedAt    pgtype.Timestamptz
+	ScoreTries        int16
+	ScoreNextAt       pgtype.Timestamptz
+	ProvisionalResult []byte
+	GradeStatus       string
+	Result            pgtype.Text
+	ItemsPassed       pgtype.Int2
+	PublishedAt       pgtype.Timestamptz
+	RetryAfter        pgtype.Timestamptz
+	VoidedAt          pgtype.Timestamptz
+	LostAt            pgtype.Timestamptz
+}
+
+type ExamAttemptRubric struct {
+	AttemptID pgtype.UUID
+	Rubrics   []byte
+}
+
 type ExamDef struct {
 	ID             pgtype.UUID
 	OrgID          pgtype.UUID
@@ -169,6 +221,18 @@ type ExamDef struct {
 	PassItems      int16
 	TestOut        bool
 	Parts          []byte
+}
+
+type ExamDefense struct {
+	ID        pgtype.UUID
+	OrgID     pgtype.UUID
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+	AttemptID pgtype.UUID
+	Position  int16
+	Question  string
+	Answer    string
+	SavedAt   pgtype.Timestamptz
 }
 
 type ExamItem struct {
@@ -270,6 +334,7 @@ type Learner struct {
 	EmailSource      pgtype.Text
 	FirstRunSeenAt   pgtype.Timestamptz
 	TimeZone         pgtype.Text
+	ExtraTime        bool
 }
 
 type Machine struct {
@@ -299,6 +364,7 @@ type Machine struct {
 	FailureDetail  pgtype.Text
 	LastActivityAt pgtype.Timestamptz
 	QuotaEndsAt    pgtype.Timestamptz
+	AttemptID      pgtype.UUID
 }
 
 type NotificationPref struct {
