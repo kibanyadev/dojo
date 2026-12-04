@@ -85,7 +85,7 @@ func TestMachinesOneActiveLabPerLearner(t *testing.T) {
 	asOwner(t, machineSQL(l, cols+", end_reason", "'lab', 'a/b', 'stopping', 'stopped'"))
 	asOwner(t, machineSQL(l, cols+", end_reason, ended_at", "'lab', 'a/b', 'destroyed', 'stopped', now()"))
 	asOwner(t, machineSQL(l, cols+", end_reason, ended_at", "'lab', 'a/b', 'failed', 'lost', now()"))
-	asOwner(t, machineSQL(l, "kind, item_id, state", "'exam', 'a/b', 'queued'"))
+	asOwner(t, machineSQL(l, "kind, state", "'exam', 'queued'"))
 	// A pool row never counts, whoever owns the table.
 	asOwner(t, "INSERT INTO machines (kind, state) VALUES ('lab', 'warm'), ('lab', 'warm')")
 	// Once the active lab ends the learner may start again.
