@@ -63,6 +63,9 @@ func Load(tree fs.FS) (*Catalog, error) {
 			}
 		}
 	}
+	if err := loadExams(tree, c); err != nil {
+		errs = append(errs, err)
+	}
 	if len(c.Practice) > MaxOrder {
 		errs = append(errs, &Error{File: PracticeDir, Msg: fmt.Sprintf("has %d tickets, at most %d", len(c.Practice), MaxOrder)})
 	}

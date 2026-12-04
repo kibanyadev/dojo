@@ -1,0 +1,32 @@
+id: support-l1/day-01
+parts:
+  ticket:
+    from: {name: Javi, role: Reception}
+    body: "The printer on floor 2 stopped taking jobs this morning. Its queue shows jobs stuck since 08:40."
+  brief:
+    from: {name: Lucía, role: Marketing}
+    body: "Can you make the shared drive better before the campaign starts? Thanks!"
+  incident:
+    from: {name: Monitoring, role: Alert}
+    body: "web-01 disk at 98%. Write the update the team will read."
+  handoff:
+    from: {name: Carmen, role: Team lead}
+    body: "Before you go, leave a handoff for the evening shift."
+rubrics:
+  reply:
+    - {id: cause, text: "Names what was wrong in words Javi understands", required: true}
+    - {id: next, text: "Says what Javi should do if it happens again", required: true}
+    - {id: tone, text: "Polite, no blame", required: false}
+  brief:
+    - {id: scope, text: "Asks what better means and for whom", required: true}
+    - {id: deadline, text: "Asks when the campaign starts", required: true}
+  update:
+    - {id: impact, text: "Says what is affected and what is not", required: true}
+    - {id: action, text: "Says what was done and what comes next", required: true}
+  handoff:
+    - {id: state, text: "Says what is fixed and what is still open", required: true}
+    - {id: watch, text: "Says what the next shift should watch", required: true}
+defend:
+  - "Why did you change the queue instead of reinstalling the driver?"
+  - "What would you check first if the printer stopped again?"
+  - "What did you leave unfinished, and why?"

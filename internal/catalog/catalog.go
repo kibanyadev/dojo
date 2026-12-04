@@ -71,6 +71,7 @@ type Catalog struct {
 	Quizzes   []*Quiz     `yaml:"-"`
 	Stories   []*Story    `yaml:"-"`
 	Feedbacks []*Feedback `yaml:"-"`
+	Exams     []*Exam     `yaml:"-"` // sorted by role, each with its variants
 }
 
 // ParseCatalog decodes and validates the bytes of a catalog.yaml; file names it in errors.
@@ -134,6 +135,9 @@ func (c *Catalog) validate(is *issues) {
 		checkSlug(is, f+".slug", r.Slug)
 		if r.Slug == PracticeDir {
 			is.add(f+".slug", "%q is reserved for practice tickets", r.Slug)
+		}
+		if r.Slug == ExamsDir {
+			is.add(f+".slug", "%q is reserved for exam content", r.Slug)
 		}
 		if roles[r.Slug] {
 			is.add(f+".slug", "%q appears twice", r.Slug)
