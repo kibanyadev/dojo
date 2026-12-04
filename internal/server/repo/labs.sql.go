@@ -77,20 +77,30 @@ const countMachineLoad = `-- name: CountMachineLoad :one
 SELECT
     count(*) FILTER (WHERE state IN ('creating', 'warm', 'preparing', 'ready', 'running', 'paused', 'stopping', 'checking'))::bigint AS held,
     count(*) FILTER (WHERE kind = 'lab' AND learner_id IS NOT NULL AND state IN ('preparing', 'ready', 'running', 'paused', 'stopping'))::bigint AS labs_held,
-    count(*) FILTER (WHERE kind = 'lab' AND state = 'queued')::bigint AS queued
+    count(*) FILTER (WHERE kind = 'lab' AND state = 'queued')::bigint AS queued,
+    count(*) FILTER (WHERE kind = 'exam' AND learner_id IS NOT NULL AND state IN ('preparing', 'ready', 'running', 'paused', 'stopping', 'checking'))::bigint AS exams_in_use,
+    count(*) FILTER (WHERE kind = 'exam' AND learner_id IS NULL AND state IN ('creating', 'warm', 'stopping'))::bigint AS exam_pool
 FROM machines
 `
 
 type CountMachineLoadRow struct {
-	Held     int64
-	LabsHeld int64
-	Queued   int64
+	Held       int64
+	LabsHeld   int64
+	Queued     int64
+	ExamsInUse int64
+	ExamPool   int64
 }
 
 func (q *Queries) CountMachineLoad(ctx context.Context) (CountMachineLoadRow, error) {
 	row := q.db.QueryRow(ctx, countMachineLoad)
 	var i CountMachineLoadRow
-	err := row.Scan(&i.Held, &i.LabsHeld, &i.Queued)
+	err := row.Scan(
+		&i.Held,
+		&i.LabsHeld,
+		&i.Queued,
+		&i.ExamsInUse,
+		&i.ExamPool,
+	)
 	return i, err
 }
 

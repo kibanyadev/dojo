@@ -130,7 +130,8 @@ func TestFlagChangeWritesTheValueAndItsAuditRow(t *testing.T) {
 }
 
 func TestFlagChangeRefusals(t *testing.T) {
-	flagState(t, map[string]string{"free_hosted_h": "10", "supporter_soft_cap_h": "60", "supporter_hard_cap_h": "100"})
+	flagState(t, map[string]string{"free_hosted_h": "10", "supporter_soft_cap_h": "60", "supporter_hard_cap_h": "100",
+		"max_concurrent_machines": "10", "max_exam_machines": "4", "exam_warm_pool_size": "2"})
 	foreignFlag(t)
 	b := signedInBrowser(t)
 	tok := b.csrf()
@@ -145,12 +146,17 @@ func TestFlagChangeRefusals(t *testing.T) {
 		{"not a number", "free_hosted_h", "10", "ten", "x", http.StatusBadRequest, "Enter a whole number"},
 		{"soft above hard", "supporter_soft_cap_h", "60", "101", "x", http.StatusBadRequest, "The soft cap cannot be above the hard cap (100)."},
 		{"hard below soft", "supporter_hard_cap_h", "100", "59", "x", http.StatusBadRequest, "The hard cap cannot be below the soft cap (60)."},
+		{"slots above the ceiling", "max_exam_machines", "4", "11", "x", http.StatusBadRequest, "The exam slots cannot be above the machine ceiling (10)."},
+		{"slots below the pool", "max_exam_machines", "4", "1", "x", http.StatusBadRequest, "The exam slots cannot be below the exam warm pool (2)."},
+		{"pool above the slots", "exam_warm_pool_size", "2", "5", "x", http.StatusBadRequest, "The exam warm pool cannot be above the exam slots (4)."},
+		{"ceiling below the slots", "max_concurrent_machines", "10", "3", "x", http.StatusBadRequest, "The machine ceiling cannot be below the exam slots (4)."},
 		{"missing reason", "free_hosted_h", "10", "5", "", http.StatusBadRequest, "Write a reason."},
 		{"same value", "free_hosted_h", "10", "10", "x", http.StatusBadRequest, "already the value"},
 		{"not in the registry", "zz_other_flag", "250", "1", "x", http.StatusForbidden, ""},
 		{"unknown key", "no_such_flag", "1", "1", "x", http.StatusNotFound, ""},
 	}
-	before := map[string]string{"free_hosted_h": "10", "supporter_soft_cap_h": "60", "supporter_hard_cap_h": "100", "zz_other_flag": flagValue(t, "zz_other_flag")}
+	before := map[string]string{"free_hosted_h": "10", "supporter_soft_cap_h": "60", "supporter_hard_cap_h": "100", "zz_other_flag": flagValue(t, "zz_other_flag"),
+		"max_concurrent_machines": "10", "max_exam_machines": "4", "exam_warm_pool_size": "2"}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			code, body := postFlag(b, tt.key, url.Values{"csrf_token": {tok}, "expected": {tt.expected}, "value": {tt.value}, "reason": {tt.reason}}, nil)

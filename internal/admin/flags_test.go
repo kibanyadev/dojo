@@ -126,6 +126,9 @@ func TestFlagPost(t *testing.T) {
 		{"unchanged", "warm_pool_size", url.Values{"value": {"1"}, "expected": {"1"}, "reason": {"x"}}, ErrFlagUnchanged, 400, "already the value", nil},
 		{"cap order", "supporter_soft_cap_h", url.Values{"value": {"120"}, "expected": {"60"}, "reason": {"x"}}, flags.CheckCaps("supporter_soft_cap_h", 120, 60, 100), 400,
 			"The soft cap cannot be above the hard cap (100).", nil},
+		{"exam limit", "max_exam_machines", url.Values{"value": {"11"}, "expected": {"1"}, "reason": {"x"}},
+			flags.CheckLimits("max_exam_machines", 11, func(string) (int, bool) { return 10, true }), 400,
+			"The exam slots cannot be above the machine ceiling (10).", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

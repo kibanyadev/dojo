@@ -402,3 +402,53 @@ func TestPoolConcurrentTicksNeverOverfill(t *testing.T) {
 		t.Fatalf("admitted rows share runner ids: %s distinct", n)
 	}
 }
+
+// Lab admission counts the free exam slots as taken (R51): with 2 of the 4 machines kept for exams, only two
+// labs are admitted; lowering the slots lets the head of the line in, and an exam in use or in the exam pool
+// takes its slot out of the free count rather than out of the labs' share a second time.
+func TestLabAdmissionLeavesTheExamSlotsFree(t *testing.T) {
+	hostedLabs(t, 4, 8)
+	flag(t, "max_exam_machines", "2")
+	us := labFixture(t, "ada", "bob", "cy")
+	for _, name := range []string{"ada", "bob"} {
+		if code, m := us[name].start("foundations/a", ""); code != 202 || labOf(t, m)["state"] != "preparing" {
+			t.Fatalf("%s: %d %v", name, code, m)
+		}
+	}
+	if code, m := us["cy"].start("foundations/a", ""); code != 202 || labOf(t, m)["state"] != "queued" {
+		t.Fatalf("cy took an exam slot: %d %v", code, m)
+	}
+	s := poolStore(t)
+	if res := balance(t, s); res.Admitted != 0 {
+		t.Fatalf("the worker took an exam slot: %+v", res)
+	}
+
+	// One slot fewer: held 2 + 1 free is under 4.
+	flag(t, "max_exam_machines", "1")
+	if res := balance(t, s); res.Admitted != 1 {
+		t.Fatalf("slot released: %+v", res)
+	}
+}
+
+// The lab pool refill leaves the free exam slots alone, and an exam in use or in its pool is not counted twice.
+func TestLabPoolRefillLeavesTheExamSlotsFree(t *testing.T) {
+	hostedLabs(t, 4, 8)
+	s := poolStore(t)
+	flag(t, "max_exam_machines", "2")
+	flag(t, "warm_pool_size", "9")
+	if res := balance(t, s); res.Refilled != 2 {
+		t.Fatalf("4 machines minus 2 exam slots: %+v", res)
+	}
+
+	asOwner(t, "DELETE FROM machines")
+	learner := poolLearners(t, 1)[0]
+	asOwner(t, "INSERT INTO machines (org_id, learner_id, kind, state, expires_at) SELECT org_id, id, 'exam', 'paused', now() + interval '3 hours' FROM learners WHERE id = '"+learner+"'")
+	asOwner(t, "INSERT INTO machines (kind, state, runner_id, instance_id, ready_at, expires_at) VALUES ('exam', 'warm', gen_random_uuid(), 'inst-exam', now(), now() + interval '1 hour')")
+	// held 2 (the exam in use and the exam pool row), free exam slots 0: two lab rows fit under 4.
+	if res := balance(t, s); res.Refilled != 2 {
+		t.Fatalf("exam in use and pool counted twice: %+v", res)
+	}
+	if n := count(t, "kind = 'lab' AND state = 'creating'"); n != "2" {
+		t.Fatalf("lab pool rows: %s", n)
+	}
+}

@@ -17,7 +17,9 @@ WHERE learner_id = $1 AND kind = 'lab' AND state IN ('queued', 'preparing', 'rea
 SELECT
     count(*) FILTER (WHERE state IN ('creating', 'warm', 'preparing', 'ready', 'running', 'paused', 'stopping', 'checking'))::bigint AS held,
     count(*) FILTER (WHERE kind = 'lab' AND learner_id IS NOT NULL AND state IN ('preparing', 'ready', 'running', 'paused', 'stopping'))::bigint AS labs_held,
-    count(*) FILTER (WHERE kind = 'lab' AND state = 'queued')::bigint AS queued
+    count(*) FILTER (WHERE kind = 'lab' AND state = 'queued')::bigint AS queued,
+    count(*) FILTER (WHERE kind = 'exam' AND learner_id IS NOT NULL AND state IN ('preparing', 'ready', 'running', 'paused', 'stopping', 'checking'))::bigint AS exams_in_use,
+    count(*) FILTER (WHERE kind = 'exam' AND learner_id IS NULL AND state IN ('creating', 'warm', 'stopping'))::bigint AS exam_pool
 FROM machines;
 
 -- The oldest usable warm row (R7: its expires_at is still ahead); a row another transaction holds is skipped.

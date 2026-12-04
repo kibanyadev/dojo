@@ -76,8 +76,10 @@ func liveLabs(t *testing.T) {
 	asOwner(t, "DELETE FROM machines")
 	// Pool size first: the live pool refill must never see the flag open with a pool of 1.
 	asOwner(t, "UPDATE system_flags SET value = '0'::jsonb WHERE key = 'warm_pool_size'")
+	asOwner(t, "UPDATE system_flags SET value = '0'::jsonb WHERE key = 'max_exam_machines'") // live lab tests keep every machine for labs (R51)
 	asOwner(t, "UPDATE system_flags SET value = 'true'::jsonb WHERE key = 'hosted_labs_open'")
 	t.Cleanup(func() {
+		asOwner(t, "UPDATE system_flags SET value = '2'::jsonb WHERE key = 'max_exam_machines'")
 		asOwner(t, "UPDATE system_flags SET value = 'false'::jsonb WHERE key = 'hosted_labs_open'")
 		asOwner(t, "UPDATE system_flags SET value = '1'::jsonb WHERE key = 'warm_pool_size'")
 		endLiveMachines(t)
