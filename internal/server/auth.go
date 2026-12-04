@@ -78,6 +78,8 @@ type Auth struct {
 	Notifications *Notifications
 	// Labs backs POST /v1/labs; nil (no runner configured) leaves the route out.
 	Labs *Labs
+	// Exams backs /v1/exams (design 3.13); nil leaves the routes out.
+	Exams *Exams
 	// HostedOpen reports hosted_labs_open for GET /v1/me; nil (no runner configured) is always false.
 	HostedOpen func(context.Context) bool
 	// Quota reads the learner's hosted hours for GET /v1/me (design 3.12); nil leaves the object out.

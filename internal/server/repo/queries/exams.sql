@@ -1,0 +1,88 @@
+-- Exam preflight (design 3.13, PR 10). exam_variants is read by its dojo_api columns only: never SELECT * on it.
+
+-- name: GetExamRole :one
+SELECT id, org_id, slug, title, has_exam, advanced FROM roles WHERE slug = $1;
+
+-- name: GetExamDef :one
+SELECT duration_s, pause_s, pass_items, test_out, parts FROM exam_defs WHERE role_id = $1;
+
+-- name: ListExamItems :many
+SELECT code, kind, part, title FROM exam_items WHERE role_id = $1 ORDER BY position;
+
+-- R49: a retired variant is never drawn, so the exam is ready only while one is live.
+-- name: CountLiveExamVariants :one
+SELECT count(*)::bigint FROM exam_variants WHERE role_id = $1 AND retired_at IS NULL;
+
+-- R60: every ticket of the role, revisit counting as passed.
+-- name: CountTicketsLeft :one
+SELECT count(*)::bigint FROM catalog_items i
+WHERE i.role_id = @role_id AND i.kind = 'ticket'
+  AND NOT EXISTS (SELECT 1 FROM ticket_progress p
+                  WHERE p.learner_id = @learner_id AND p.item_id = i.id AND p.state IN ('passed', 'revisit'));
+
+-- name: HasRolePass :one
+SELECT EXISTS (SELECT 1 FROM role_passes WHERE learner_id = $1 AND role_id = $2);
+
+-- The learner's open attempt (the partial unique index allows one).
+-- name: GetOpenExamAttempt :one
+SELECT a.id, a.state, r.slug AS role_slug
+FROM exam_attempts a JOIN roles r ON r.id = a.role_id
+WHERE a.learner_id = $1 AND a.state IN ('preflight', 'preparing', 'running', 'paused', 'submitted', 'grade_pending');
+
+-- R60: the retry date of the learner's latest published attempt of the role.
+-- name: GetLatestExamRetryAfter :one
+SELECT retry_after FROM exam_attempts
+WHERE learner_id = $1 AND role_id = $2 AND published_at IS NOT NULL
+ORDER BY published_at DESC, id DESC
+LIMIT 1;
+
+-- The learner row is the first lock of every exam transaction (lock order learner, attempt, machine).
+-- name: LockLearnerForExam :one
+SELECT extra_time FROM learners WHERE id = $1 FOR UPDATE;
+
+-- name: InsertExamAttempt :one
+INSERT INTO exam_attempts (org_id, learner_id, role_id, test_out)
+VALUES (@org_id, @learner_id, @role_id, @test_out)
+RETURNING id;
+
+-- The learner's current attempt (design 3.13): the open one, else the newest published, voided or lost one of
+-- the last 7 days. Every column is the object's; the rubrics and the snapshot never leave the database here.
+-- name: GetCurrentExamAttempt :one
+SELECT a.id, a.state, a.test_out, a.preflight, a.time_factor::float8 AS time_factor, a.started_at, a.deadline,
+       a.paused_at, a.pause_used, a.submitted_at, a.submit_reason, a.lost_at, a.created_at,
+       r.slug AS role_slug, r.title AS role_title,
+       coalesce((a.def_snapshot->>'pause_s')::int, d.pause_s, 0)::int AS pause_s
+FROM exam_attempts a
+JOIN roles r ON r.id = a.role_id
+LEFT JOIN exam_defs d ON d.role_id = a.role_id
+WHERE a.learner_id = $1
+  AND (a.state IN ('preflight', 'preparing', 'running', 'paused', 'submitted', 'grade_pending')
+       OR (a.state IN ('published', 'voided', 'lost')
+           AND coalesce(a.published_at, a.voided_at, a.lost_at) > clock_timestamp() - interval '7 days'))
+ORDER BY (a.state IN ('preflight', 'preparing', 'running', 'paused', 'submitted', 'grade_pending')) DESC, a.created_at DESC, a.id DESC
+LIMIT 1;
+
+-- Locks the open attempt (after the learner row, before any machine row).
+-- name: LockOpenExamAttempt :one
+SELECT id, state FROM exam_attempts
+WHERE learner_id = $1 AND state IN ('preflight', 'preparing', 'running', 'paused', 'submitted', 'grade_pending')
+FOR UPDATE;
+
+-- name: SetExamPreflight :exec
+UPDATE exam_attempts SET preflight = @preflight, updated_at = now() WHERE id = @id;
+
+-- R50: a canceled preparing attempt goes back to preflight first, then is deleted (the guard allows both).
+-- name: SetExamAttemptPreflightState :exec
+UPDATE exam_attempts SET state = 'preflight', updated_at = now() WHERE id = $1;
+
+-- name: DeleteExamAttempt :exec
+DELETE FROM exam_attempts WHERE id = $1;
+
+-- R50: the attempt's live machine goes to stopping with canceled, and the worker destroys it.
+-- name: StopExamMachineCanceled :exec
+UPDATE machines SET state = 'stopping', end_reason = 'canceled', lease_until = NULL, updated_at = now()
+WHERE attempt_id = $1 AND state IN ('preparing', 'ready', 'running');
+
+-- The preflight line exam_slot (R51): the same counts as admission, read without the class 4 lock.
+-- name: CountUsableWarmExam :one
+SELECT count(*)::bigint FROM machines WHERE kind = 'exam' AND state = 'warm' AND expires_at > clock_timestamp();
