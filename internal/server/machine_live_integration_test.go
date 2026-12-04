@@ -92,7 +92,7 @@ func liveLabs(t *testing.T) {
 func endLiveMachines(t *testing.T) {
 	t.Helper()
 	asOwner(t, "UPDATE machines SET state = 'stopping', end_reason = 'stopped', lease_until = NULL "+
-		"WHERE kind = 'lab' AND state IN ('creating', 'warm', 'preparing', 'ready') AND runner_id IS NOT NULL")
+		"WHERE kind = 'lab' AND state IN ('creating', 'warm', 'preparing', 'ready', 'running') AND runner_id IS NOT NULL")
 	for end := time.Now().Add(90 * time.Second); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
 		if strings.TrimSpace(asOwner(t, "SELECT count(*) FROM machines WHERE state = 'stopping'")) == "0" {
 			return

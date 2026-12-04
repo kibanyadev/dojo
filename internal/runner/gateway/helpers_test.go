@@ -126,6 +126,9 @@ func (m *fakeMachine) serve(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			_ = r.Reply(true, nil)
 			var s oneString
 			_ = ssh.Unmarshal(r.Payload, &s)
+			if s.S == "hang" { // like sshd with a command and no pty: the channel stays open after the learner's close
+				continue
+			}
 			_, _ = io.WriteString(ch, "out:"+s.S)
 			_, _ = io.WriteString(ch.Stderr(), "err")
 			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ C uint32 }{3}))
