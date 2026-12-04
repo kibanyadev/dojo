@@ -2,6 +2,6 @@
 strictDepBuilds: true
 allowBuilds: {}
 
-# GHSA-ghv9-86vm-4v8m (critical) in cross-spawn 7.0.6, pulled only by eslint (dev). Drop once eslint requires >= 7.1.0.
+# GHSA-ghv9-86vm-4v8m (critical, < 7.1.0) and GHSA-w3gc-668g-rf8f (high, < 7.1.1) in cross-spawn, pulled only by eslint (dev). Drop once eslint requires >= 7.1.1.
 overrides:
-  cross-spawn: 7.1.0
+  cross-spawn: 7.1.2
