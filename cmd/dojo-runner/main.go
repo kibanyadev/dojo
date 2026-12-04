@@ -166,14 +166,14 @@ func serve(cfg config) error {
 	if err != nil {
 		return err
 	}
-	act := activity.New(nil) // one tracker for every route, and for the gateway later (R29)
+	act := activity.New(nil) // one tracker for every route and the gateway (R29)
 	ln, err := listenRunnerAPI(ctx, dc, cfg.Port)
 	if err != nil {
 		return err
 	}
 	go (&reaper.Reaper{M: be, OnDestroy: act.End}).Run(ctx)
 	errc := make(chan error, 3) // two HTTP servers and the gateway
-	gwDone, err := startGateway(ctx, cfg, dc, be, activity.New(nil), errc)
+	gwDone, err := startGateway(ctx, cfg, dc, be, act, errc)
 	if err != nil {
 		return err
 	}
