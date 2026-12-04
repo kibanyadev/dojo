@@ -55,7 +55,7 @@ func (q *Queries) ListNotificationPrefs(ctx context.Context, learnerID pgtype.UU
 }
 
 const setTimeZone = `-- name: SetTimeZone :one
-UPDATE learners SET time_zone = $1, updated_at = now() WHERE id = $2 RETURNING id, org_id, created_at, updated_at, github_id, github_login, username, email, language, age_confirmed_at, terms_accepted_at, usage_stats, analytics_consent, suspended_at, terms_version, chosen_path_id, hosted_default, email_source, first_run_seen_at, time_zone, extra_time
+UPDATE learners SET time_zone = $1, updated_at = now() WHERE id = $2 RETURNING id, org_id, created_at, updated_at, github_id, github_login, username, email, language, age_confirmed_at, terms_accepted_at, usage_stats, analytics_consent, suspended_at, terms_version, chosen_path_id, hosted_default, email_source, first_run_seen_at, time_zone, extra_time, record_shared, record_token_hash, record_name
 `
 
 type SetTimeZoneParams struct {
@@ -89,6 +89,9 @@ func (q *Queries) SetTimeZone(ctx context.Context, arg SetTimeZoneParams) (Learn
 		&i.FirstRunSeenAt,
 		&i.TimeZone,
 		&i.ExtraTime,
+		&i.RecordShared,
+		&i.RecordTokenHash,
+		&i.RecordName,
 	)
 	return i, err
 }
