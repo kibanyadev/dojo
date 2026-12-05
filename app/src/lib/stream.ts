@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { INBOX_KEY } from './inbox';
+import { EXAM_KEY } from './exam';
 import { LAB_KEY } from './lab';
 import type { CheckStatus } from './onboarding';
 import { ACTIVITY_KEY, CHECKS_KEY, ITEM_KEY_PREFIX, itemKey, PATH_KEY, PRACTICE_KEY, readBlockedUntil, ticketKey, TICKET_KEY_PREFIX, TODAY_KEY, type Ticket, type TicketState } from './read';
@@ -62,6 +63,8 @@ export interface StreamHandlers {
   onInbox?: () => void;
   /** The `machine` event (3.11): the learner's hosted lab changed state, step or queue position. */
   onMachine?: () => void;
+  /** The `exam` event (3.13): the learner's exam attempt changed state. */
+  onExam?: () => void;
 }
 
 /** Opens GET /v1/stream; returns a close function. Reconnect, idle and polling rules: technical-design 3.8. */
@@ -136,6 +139,7 @@ export function openStream(h: StreamHandlers, url: string = STREAM_URL): () => v
     listen('review', h.onReview);
     listen('inbox', h.onInbox && (() => h.onInbox?.()));
     listen('machine', h.onMachine && (() => h.onMachine?.()));
+    listen('exam', h.onExam && (() => h.onExam?.()));
     es.onerror = () => {
       startPoll();
       // CLOSED means a refused connect (429, 401): EventSource will not retry, so the page does after 30 s.
@@ -227,10 +231,11 @@ function makeLive(client: QueryClient): Live {
     clearTimeout(live.timer);
     live.timer = setTimeout(fire, Math.max(ms, readBlockedUntil() - Date.now(), 0));
   };
-  const all = [PATH_KEY, TODAY_KEY, ACTIVITY_KEY, CHECKS_KEY, PRACTICE_KEY, TICKET_KEY_PREFIX, ITEM_KEY_PREFIX, INBOX_KEY, LAB_KEY];
+  const all = [PATH_KEY, TODAY_KEY, ACTIVITY_KEY, CHECKS_KEY, PRACTICE_KEY, TICKET_KEY_PREFIX, ITEM_KEY_PREFIX, INBOX_KEY, LAB_KEY, EXAM_KEY];
   live.handlers = {
     onInbox: () => schedule([INBOX_KEY], PROGRESS_DEBOUNCE_MS),
     onMachine: () => schedule([LAB_KEY], PROGRESS_DEBOUNCE_MS),
+    onExam: () => schedule([EXAM_KEY], PROGRESS_DEBOUNCE_MS),
     // A completion changes what Today offers next and what Path marks done, so both refetch with the item.
     onItem: (e) => schedule([TODAY_KEY, PATH_KEY, itemKey(e.item_id)], PROGRESS_DEBOUNCE_MS),
     onReview: (e) => schedule([itemKey(e.item_id)], PROGRESS_DEBOUNCE_MS),
@@ -272,6 +277,7 @@ function subscribe(client: QueryClient): () => void {
     onReview: (e) => lives.forEach((l) => l.handlers.onReview?.(e)),
     onInbox: () => lives.forEach((l) => l.handlers.onInbox?.()),
     onMachine: () => lives.forEach((l) => l.handlers.onMachine?.()),
+    onExam: () => lives.forEach((l) => l.handlers.onExam?.()),
   });
   const mine = live;
   return () => {
