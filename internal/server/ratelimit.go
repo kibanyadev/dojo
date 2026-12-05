@@ -228,7 +228,7 @@ func (rl *RateLimits) wrap(mux *http.ServeMux, next http.Handler) http.Handler {
 			labsKey = "learner:" + p.learner.String()
 		}
 		var examSaveKey string
-		if p, authed := principalOf(r.Context()); authed && rl.ExamSaves != nil && pattern == "PUT "+examsPath+"/current/answers/{item}" {
+		if p, authed := principalOf(r.Context()); authed && rl.ExamSaves != nil && (pattern == "PUT "+examsPath+"/current/answers/{item}" || pattern == "PUT "+examsPath+"/current/defend/{n}") {
 			examSaveKey = "learner:" + p.learner.String()
 		}
 		isStart := pattern == "POST "+startPath && r.URL.Path == startPath
@@ -355,7 +355,7 @@ func isLearnerWrite(pattern string) bool {
 	switch pattern {
 	case "PATCH /v1/me", "DELETE /v1/me", "DELETE /v1/me/devices/{id}", "POST " + pushSubsPath, "DELETE " + pushSubsPath + "/{id}", "PUT " + notificationsPath, "DELETE " + labsPath + "/current",
 		"POST " + examsPath + "/{role}/attempts", "PUT " + examsPath + "/current/preflight", "DELETE " + examsPath + "/current",
-		"POST " + examsPath + "/current/start", "POST " + examsPath + "/current/pause", "POST " + examsPath + "/current/resume", "POST " + examsPath + "/current/submit", "PUT " + recordPath + "/share", "PUT " + recordPath + "/items/{ref...}", "PUT " + recordPath + "/name":
+		"POST " + examsPath + "/current/start", "POST " + examsPath + "/current/pause", "POST " + examsPath + "/current/resume", "POST " + examsPath + "/current/submit", "POST " + examsPath + "/current/defend/close", "PUT " + recordPath + "/share", "PUT " + recordPath + "/items/{ref...}", "PUT " + recordPath + "/name":
 		return true
 	}
 	return isOnboardingWrite(pattern) || pattern == "PUT "+confirmRoute || pattern == "DELETE "+confirmRoute
