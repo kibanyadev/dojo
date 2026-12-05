@@ -86,8 +86,10 @@ func termHandler(rd LabReader, d TerminalDialer, rl *RateLimits, f *fakeSessions
 	return New(fakeReady{}, Auth{Store: f, Labs: &Labs{Reader: rd, Terminals: d, Origin: termOrigin}}, rl, nil, nil)
 }
 
-func termReq(mod func(*http.Request)) *http.Request {
-	req := httptest.NewRequest(http.MethodGet, terminalPath+"?cols=80&rows=24", nil)
+func termReq(mod func(*http.Request)) *http.Request { return termReqAt(terminalPath, mod) }
+
+func termReqAt(path string, mod func(*http.Request)) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, path+"?cols=80&rows=24", nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookie, Value: goodToken})
 	req.Header.Set("Origin", termOrigin)
 	req.Header.Set("Upgrade", "websocket")
