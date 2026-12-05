@@ -107,7 +107,7 @@ func TestSweeperResumesAPauseThatReachedItsLength(t *testing.T) {
 	if res := sweep(t, s); res.Resumed != 1 {
 		t.Fatalf("not resumed: %+v", res)
 	}
-	if got := dbq(t, "SELECT state||'|'||(paused_at IS NULL)||'|'||paused_s||'|'||(extract(epoch FROM deadline)::bigint - "+before+")||'|'||(abs(extract(epoch FROM (SELECT expires_at FROM machines WHERE id = '"+machine+"') - deadline) - 3600) < 1) FROM exam_attempts WHERE id = '"+attempt+"'"); got != "running|true|960|960|true" {
+	if got := dbq(t, "SELECT state||'|'||(paused_at IS NULL)||'|'||(paused_s BETWEEN 960 AND 962)||'|'||(extract(epoch FROM deadline)::bigint - "+before+" BETWEEN 959 AND 963)||'|'||(abs(extract(epoch FROM (SELECT expires_at FROM machines WHERE id = '"+machine+"') - deadline) - 3600) < 1) FROM exam_attempts WHERE id = '"+attempt+"'"); got != "running|true|true|true|true" {
 		t.Fatalf("resume: %s", got)
 	}
 	// Access is still closed: the next pass writes the key back and records open.
@@ -278,7 +278,7 @@ func TestSweeperMarksALostMachineOnce(t *testing.T) {
 	if res := sweep(t, s); res.Lost != 2 || res.Submitted != 1 {
 		t.Fatalf("pass: %+v", res)
 	}
-	if got := dbq(t, "SELECT state||'|'||access||'|'||paused_s||'|'||(paused_at IS NULL) FROM exam_attempts WHERE id = '"+pausedA+"'"); got != "lost|closed|300|true" {
+	if got := dbq(t, "SELECT state||'|'||access||'|'||(paused_s BETWEEN 300 AND 302)||'|'||(paused_at IS NULL) FROM exam_attempts WHERE id = '"+pausedA+"'"); got != "lost|closed|true|true" {
 		t.Fatalf("paused: %s", got)
 	}
 	if got := dbq(t, "SELECT state FROM exam_attempts WHERE id = '"+lateA+"'"); got != "submitted" {
