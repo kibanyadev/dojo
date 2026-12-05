@@ -235,7 +235,7 @@ func TestDeleteLearnerExamRaces(t *testing.T) {
 		id := egAttempt(t, l, egRun, egRunV)
 		egMachine(t, l, id, "running", "", "1 minute")
 		out, err, waited := egRace(t, "dojo_api", apiPW, "SELECT delete_learner('"+l+"')",
-			"dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r')")
+			"dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r', (SELECT state FROM exam_attempts WHERE id = '"+id+"'))")
 		egExpect(t, out, err, "")
 		if out != "f" || waited < 1500*time.Millisecond {
 			t.Fatalf("void during the delete: %q after %v", out, waited)
@@ -249,7 +249,7 @@ func TestDeleteLearnerExamRaces(t *testing.T) {
 		l = tombLearner(t)
 		id := egAttempt(t, l, egRun, egRunV)
 		egMachine(t, l, id, "running", "", "1 minute")
-		out, err, waited := egRace(t, "dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r')",
+		out, err, waited := egRace(t, "dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r', (SELECT state FROM exam_attempts WHERE id = '"+id+"'))",
 			"dojo_api", apiPW, "SELECT delete_learner('"+l+"')")
 		egExpect(t, out, err, "")
 		if out != "t" || waited < 1500*time.Millisecond {

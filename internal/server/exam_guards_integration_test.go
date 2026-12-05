@@ -497,6 +497,31 @@ func TestPublishAttemptRefusals(t *testing.T) {
 	}
 }
 
+// A void deletes the attempt's unsent E2 and E3 rows, so the sender does not retry a voided attempt; sent rows and
+// the rows of other attempts stay (issue 373).
+func TestVoidDropsTheUnsentResultMail(t *testing.T) {
+	l := guardsFixture(t)
+	id := egScored(t, l, true, false, false)
+	if out, err := egPublish(t, id); err != nil || out != "published" {
+		t.Fatalf("publish: %v %q", err, out)
+	}
+	asOwner(t, "INSERT INTO email_outbox (learner_id, to_address, kind, ref, sent_at) VALUES ('"+l+"', NULL, 'E2', '"+id+"', now())")
+	asOwner(t, "INSERT INTO email_outbox (learner_id, to_address, kind, ref) VALUES ('"+l+"', '"+egEmail+"', 'E2', 'other-attempt')")
+	t.Cleanup(func() { asOwner(t, "DELETE FROM email_outbox WHERE ref = 'other-attempt' OR ref = '"+id+"'") })
+	if got := asOwner(t, "SELECT count(*) FROM email_outbox WHERE ref = '"+id+"' AND sent_at IS NULL"); got != "1" {
+		t.Fatalf("unsent rows before the void: %q", got)
+	}
+	if out, err := egAdmin(t, "SELECT void_attempt('"+id+"', 'r', 'published')"); err != nil || out != "t" {
+		t.Fatalf("void: %v %q", err, out)
+	}
+	if got := asOwner(t, "SELECT string_agg(kind||'/'||(sent_at IS NOT NULL)::text, ',' ORDER BY kind) FROM email_outbox WHERE ref = '"+id+"'"); got != "E2/true" {
+		t.Fatalf("rows of the voided attempt: %q, want only the sent E2", got)
+	}
+	if got := asOwner(t, "SELECT count(*) FROM email_outbox WHERE ref = 'other-attempt' AND sent_at IS NULL"); got != "1" {
+		t.Fatalf("another attempt's row: %q", got)
+	}
+}
+
 func TestPublishAttemptNotYet(t *testing.T) {
 	l := guardsFixture(t)
 	id := egScored(t, l, true, false, false)
@@ -671,7 +696,7 @@ func TestVoidAttemptFromEveryState(t *testing.T) {
 				asOwner(t, "INSERT INTO role_passes (org_id, learner_id, role_id, attempt_id, exam_result) SELECT org_id, learner_id, role_id, id, 'passed' FROM exam_attempts WHERE id = '"+id+"'")
 			}
 			before := asOwner(t, "SELECT (started_at IS NULL)||'/'||(deadline IS NULL)||'/'||(submitted_at IS NULL)||'/'||coalesce(variant_id, '-')||'/'||(def_snapshot IS NULL) FROM exam_attempts WHERE id = '"+id+"'")
-			if out, err := egAdmin(t, "SELECT void_attempt('"+id+"', 'operator correction')"); err != nil || out != "t" {
+			if out, err := egAdmin(t, "SELECT void_attempt('"+id+"', 'operator correction', (SELECT state FROM exam_attempts WHERE id = '"+id+"'))"); err != nil || out != "t" {
 				t.Fatalf("void: %v %q", err, out)
 			}
 			if got := asOwner(t, "SELECT state||'/'||(voided_at IS NOT NULL)||'/'||access||'/'||(result IS NULL)||'/'||(items_passed IS NULL)||'/'||(retry_after IS NULL)||'/'||(paused_at IS NULL) FROM exam_attempts WHERE id = '"+id+"'"); got != "voided/true/closed/true/true/true/true" {
@@ -698,7 +723,7 @@ func TestVoidAttemptFromEveryState(t *testing.T) {
 			if out, err := egOwner(t, attempt(l, "", "")); err != nil {
 				t.Fatalf("start again: %v %s", err, out)
 			}
-			if out, err := egAdmin(t, "SELECT void_attempt('"+id+"', 'again')"); err != nil || out != "f" {
+			if out, err := egAdmin(t, "SELECT void_attempt('"+id+"', 'again', (SELECT state FROM exam_attempts WHERE id = '"+id+"'))"); err != nil || out != "f" {
 				t.Fatalf("second void: %v %q", err, out)
 			}
 		})
@@ -706,21 +731,33 @@ func TestVoidAttemptFromEveryState(t *testing.T) {
 
 	egReset(t, l)
 	id := egAttempt(t, l, egLost, egLostV)
-	if out, err := egAdmin(t, "SELECT void_attempt('"+id+"', 'r')"); err != nil || out != "f" {
+	if out, err := egAdmin(t, "SELECT void_attempt('"+id+"', 'r', (SELECT state FROM exam_attempts WHERE id = '"+id+"'))"); err != nil || out != "f" {
 		t.Fatalf("void of a lost attempt: %v %q", err, out)
 	}
 	if got := egState(t, id); got != "lost" {
 		t.Fatalf("lost attempt after a void: %q", got)
 	}
-	if out, err := egAdmin(t, "SELECT void_attempt('00000000-0000-0000-0000-000000000000', 'r')"); err != nil || out != "f" {
+	if out, err := egAdmin(t, "SELECT void_attempt('00000000-0000-0000-0000-000000000000', 'r', 'running')"); err != nil || out != "f" {
 		t.Fatalf("void of an unknown attempt: %v %q", err, out)
 	}
 	for _, r := range []string{"''", "'   '", "NULL", "repeat('x', 501)"} {
-		out, err := egAdmin(t, "SELECT void_attempt('"+id+"', "+r+")")
+		out, err := egAdmin(t, "SELECT void_attempt('"+id+"', "+r+", (SELECT state FROM exam_attempts WHERE id = '"+id+"'))")
 		egExpect(t, out, err, "a void needs a reason")
 	}
-	if out, err := egAdmin(t, "SELECT void_attempt('"+id+"', repeat('x', 500))"); err != nil || out != "f" {
+	if out, err := egAdmin(t, "SELECT void_attempt('"+id+"', repeat('x', 500), (SELECT state FROM exam_attempts WHERE id = '"+id+"'))"); err != nil || out != "f" {
 		t.Fatalf("a 500-character reason: %v %q", err, out)
+	}
+
+	egReset(t, l)
+	id = egAttempt(t, l, egRun, egRunV)
+	out, err := egAdmin(t, "SELECT void_attempt('"+id+"', 'r', 'paused')")
+	egExpect(t, out, err, "the attempt changed: it is running now")
+	for _, st := range []string{"NULL", "''"} {
+		out, err := egAdmin(t, "SELECT void_attempt('"+id+"', 'r', "+st+")")
+		egExpect(t, out, err, "a void needs the state the operator saw")
+	}
+	if got := egState(t, id); got != "running" {
+		t.Fatalf("state after refused voids: %q", got)
 	}
 }
 
@@ -760,7 +797,7 @@ func TestExamFunctionsPrivileges(t *testing.T) {
 	t.Cleanup(func() { asOwner(t, "DROP OWNED BY it_public_only"); asOwner(t, "DROP ROLE it_public_only") })
 	for _, sql := range []string{
 		"SELECT publish_attempt('" + id + "')",
-		"SELECT void_attempt('" + id + "', 'r')",
+		"SELECT void_attempt('" + id + "', 'r', 'running')",
 		"SELECT exam_rubrics('" + id + "')",
 	} {
 		out, err := egOwner(t, "SET ROLE it_public_only; "+sql)
@@ -769,7 +806,7 @@ func TestExamFunctionsPrivileges(t *testing.T) {
 		}
 	}
 	// dojo_api cannot void.
-	if out, err := egAPI(t, "SELECT void_attempt('"+id+"', 'r')"); err == nil || !strings.Contains(out, "permission denied for function") {
+	if out, err := egAPI(t, "SELECT void_attempt('"+id+"', 'r', (SELECT state FROM exam_attempts WHERE id = '"+id+"'))"); err == nil || !strings.Contains(out, "permission denied for function") {
 		t.Fatalf("dojo_api void: %v %q", err, out)
 	}
 }
@@ -816,13 +853,27 @@ func TestExamGuardRaces(t *testing.T) {
 	t.Run("a submit waits for a void and is refused", func(t *testing.T) {
 		egReset(t, l)
 		id := egAttempt(t, l, egRun, egRunV)
-		out, err, waited := egRace(t, "dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r')",
+		out, err, waited := egRace(t, "dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r', (SELECT state FROM exam_attempts WHERE id = '"+id+"'))",
 			"dojo_api", apiPW, "UPDATE exam_attempts SET state = 'submitted', submitted_at = now(), submit_reason = 'learner' WHERE id = '"+id+"'")
 		egExpect(t, out, err, "an attempt in voided cannot move")
 		if waited < 1500*time.Millisecond {
 			t.Fatalf("the submit did not wait for the void: %v", waited)
 		}
 		if got := egState(t, id); got != "voided" {
+			t.Fatalf("state: %q", got)
+		}
+	})
+
+	t.Run("a void waits for a pause and refuses the state it expected", func(t *testing.T) {
+		egReset(t, l)
+		id := egAttempt(t, l, egRun, egRunV)
+		out, err, waited := egRace(t, "dojo_api", apiPW, "UPDATE exam_attempts SET state = 'paused', paused_at = now() WHERE id = '"+id+"'",
+			"dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r', 'running')")
+		egExpect(t, out, err, "the attempt changed: it is paused now")
+		if waited < 1500*time.Millisecond {
+			t.Fatalf("the void did not wait for the pause: %v", waited)
+		}
+		if got := egState(t, id); got != "paused" {
 			t.Fatalf("state: %q", got)
 		}
 	})
@@ -871,7 +922,7 @@ func TestExamGuardRaces(t *testing.T) {
 	t.Run("a publication waits for a void and publishes nothing", func(t *testing.T) {
 		id := egScored(t, l, true, true, true)
 		asOwner(t, "UPDATE system_flags SET value = 'false'::jsonb WHERE key = 'pass_review_required'")
-		out, err, waited := egRace(t, "dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r')",
+		out, err, waited := egRace(t, "dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r', (SELECT state FROM exam_attempts WHERE id = '"+id+"'))",
 			"dojo_api", apiPW, "SELECT publish_attempt('"+id+"')")
 		egExpect(t, out, err, "the attempt is not submitted")
 		if waited < 1500*time.Millisecond {
@@ -882,11 +933,25 @@ func TestExamGuardRaces(t *testing.T) {
 		}
 	})
 
-	t.Run("a void waits for a publication and deletes its pass", func(t *testing.T) {
+	t.Run("a void that saw submitted waits for a publication and is refused", func(t *testing.T) {
 		id := egScored(t, l, true, true, true)
 		asOwner(t, "UPDATE system_flags SET value = 'false'::jsonb WHERE key = 'pass_review_required'")
 		out, err, waited := egRace(t, "dojo_api", apiPW, "SELECT publish_attempt('"+id+"')",
-			"dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r')")
+			"dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r', 'submitted')")
+		egExpect(t, out, err, "the attempt changed: it is published now")
+		if waited < 1500*time.Millisecond {
+			t.Fatalf("the void did not wait for the publication: %v", waited)
+		}
+		if got := asOwner(t, "SELECT state||'/'||(SELECT count(*) FROM role_passes WHERE attempt_id = '"+id+"') FROM exam_attempts WHERE id = '"+id+"'"); got != "published/1" {
+			t.Fatalf("after publish then a stale void: %q", got)
+		}
+	})
+
+	t.Run("a void that saw published waits for a publication and deletes its pass", func(t *testing.T) {
+		id := egScored(t, l, true, true, true)
+		asOwner(t, "UPDATE system_flags SET value = 'false'::jsonb WHERE key = 'pass_review_required'")
+		out, err, waited := egRace(t, "dojo_api", apiPW, "SELECT publish_attempt('"+id+"')",
+			"dojo_admin", adminPW, "SELECT void_attempt('"+id+"', 'r', 'published')")
 		egExpect(t, out, err, "")
 		if out != "t" || waited < 1500*time.Millisecond {
 			t.Fatalf("void after a publication: %q after %v", out, waited)
