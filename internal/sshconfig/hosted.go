@@ -76,6 +76,15 @@ func OptPath(p string) (string, error) {
 
 // HostedBlock is the "Host dojo" entry of a hosted lab (design 3.12).
 func HostedBlock(g Gateway, identity, dir string) (string, error) {
+	return hostBlock("dojo", "dojo start and dojo ssh", g, identity, dir)
+}
+
+// ExamBlock is the "Host exam" entry of an exam machine (design 3.13).
+func ExamBlock(g Gateway, identity, dir string) (string, error) {
+	return hostBlock("exam", "dojo exam", g, identity, dir)
+}
+
+func hostBlock(alias, rewrittenBy string, g Gateway, identity, dir string) (string, error) {
 	id, err := OptPath(identity)
 	if err != nil {
 		return "", err
@@ -84,6 +93,6 @@ func HostedBlock(g Gateway, identity, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("# Managed by dojo: rewritten on every dojo start and dojo ssh.\nHost dojo\n  HostName %s\n  Port %d\n  User %s\n  IdentityFile %s\n  IdentitiesOnly yes\n  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n",
-		g.Host, g.Port, g.User, id, kh), nil
+	return fmt.Sprintf("# Managed by dojo: rewritten on every %s.\nHost %s\n  HostName %s\n  Port %d\n  User %s\n  IdentityFile %s\n  IdentitiesOnly yes\n  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n",
+		rewrittenBy, alias, g.Host, g.Port, g.User, id, kh), nil
 }

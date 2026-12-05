@@ -30,6 +30,7 @@ type HostedSSH struct {
 	Gateway  sshconfig.Gateway
 	Identity string // the learner's private key
 	Dir      string // the ssh directory holding dojo_config and dojo_known_hosts
+	Exam     bool   // the machine is an exam machine: its entry is "Host exam"
 }
 
 // hostedSSHBin overrides the ssh command of every hosted backend; tests point it at a fake.
@@ -76,8 +77,11 @@ func (h *HostedSSH) Reboot(context.Context) error               { return errNoHo
 func (h *HostedSSH) Delete(context.Context) error               { return errNoHostedOp }
 func (h *HostedSSH) AuthorizeKey(context.Context, []byte) error { return errNoHostedOp }
 
-// SSHConfig is the "Host dojo" entry for this gateway.
+// SSHConfig is the "Host dojo" entry for this gateway, or "Host exam" for an exam machine.
 func (h *HostedSSH) SSHConfig(_ context.Context, identityFile string) (string, error) {
+	if h.Exam {
+		return sshconfig.ExamBlock(h.Gateway, identityFile, h.Dir)
+	}
 	return sshconfig.HostedBlock(h.Gateway, identityFile, h.Dir)
 }
 
@@ -122,6 +126,11 @@ func (a *App) hostedEntry(ctx context.Context, st *state.State, lab *hostedLabVi
 	if lab.SSH == nil {
 		return nil, errors.New("the Dojo API did not say where the hosted machine is")
 	}
+	return a.installEntry(ctx, st, *lab.SSH, priv, false)
+}
+
+// installEntry pins gw's host key and writes the "Host dojo" (or, for an exam, "Host exam") entry.
+func (a *App) installEntry(ctx context.Context, st *state.State, gw sshconfig.Gateway, priv string, exam bool) (*HostedSSH, error) {
 	dir, err := sshconfig.Dir()
 	if err != nil {
 		return nil, err
@@ -131,7 +140,7 @@ func (a *App) hostedEntry(ctx context.Context, st *state.State, lab *hostedLabVi
 			return nil, err
 		}
 	}
-	h := &HostedSSH{Bin: hostedSSHBin, Gateway: *lab.SSH, Identity: priv, Dir: dir}
+	h := &HostedSSH{Bin: hostedSSHBin, Gateway: gw, Identity: priv, Dir: dir, Exam: exam}
 	if err := h.Gateway.Validate(); err != nil {
 		return nil, err
 	}
