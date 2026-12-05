@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { saveAnswer } from './exam';
+import { saveAnswer, type SaveResult } from './exam';
 
 export type SaveState = 'saving' | 'saved' | 'failed' | 'rejected';
 export interface Seed {
@@ -10,6 +10,8 @@ export interface AnswerOptions {
   paused: boolean;
   onStopped: () => void;
   onSignedOut: () => void;
+  /** The request that saves one box; the exam answers by default, or the defend answers. */
+  save?: (code: string, body: string, keepalive: boolean) => Promise<SaveResult>;
 }
 
 export const DEBOUNCE_MS = 2000;
@@ -28,13 +30,13 @@ const KEEPALIVE_BUDGET = 60000;
  * The server's text only seeds a box that has no draft yet.
  * A 409 `exam_not_running` holds the drafts and calls `onStopped`; it clears when a pause ends, and the drafts are sent again.
  */
-export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSignedOut }: AnswerOptions) {
+export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSignedOut, save }: AnswerOptions) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<Record<string, string>>({});
   const [states, setStates] = useState<Record<string, SaveState>>({});
   const [blocked, setBlocked] = useState(false);
   const seedRef = useRef(seed);
-  const hooks = useRef({ onStopped, onSignedOut });
+  const hooks = useRef({ onStopped, onSignedOut, save });
   const latest = useRef<Record<string, string>>({});
   const sent = useRef<Record<string, string>>({});
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
@@ -53,7 +55,7 @@ export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSi
 
   useEffect(() => {
     seedRef.current = seed;
-    hooks.current = { onStopped, onSignedOut };
+    hooks.current = { onStopped, onSignedOut, save };
   });
 
   const again = useRef<(code: string, mode: 'timed' | 'now' | 'unload') => Promise<void>>(async () => {});
@@ -94,7 +96,7 @@ export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSi
     delete dirtySince.current[code];
     setStates((s) => ({ ...s, [code]: 'saving' }));
     const keepalive = mode === 'unload' && new TextEncoder().encode(body).length + 100 <= KEEPALIVE_BUDGET;
-    const request: Promise<void> = saveAnswer(code, body, keepalive).then((result) => {
+    const request: Promise<void> = (hooks.current.save ?? saveAnswer)(code, body, keepalive).then((result) => {
       // An unload save can overtake this one: only the newest request for a box updates its state.
       if (flying.current.get(code) !== request) return;
       flying.current.delete(code);
@@ -189,5 +191,7 @@ export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSi
     .filter((s): s is string => Boolean(s))
     .sort()
     .at(-1);
-  return { value: (code: string) => drafts[code] ?? seed[code]?.body ?? '', change, flush, flushAll, state: (code: string) => states[code], savedAt, lastSaved, stopped: blocked };
+  // After a flush, a box still differing from what the server holds, or one the server refused, did not save.
+  const unsaved = useCallback(() => Object.keys(latest.current).some((c) => rejected.current.has(c) || dirty(c)), [dirty]);
+  return { value: (code: string) => drafts[code] ?? seed[code]?.body ?? '', change, flush, flushAll, unsaved, state: (code: string) => states[code], savedAt, lastSaved, stopped: blocked };
 }

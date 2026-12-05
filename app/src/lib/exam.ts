@@ -68,6 +68,20 @@ export interface ExamPart {
   items: ExamItem[];
 }
 
+/** The attempt's defend block from `submitted` on (3.13); `closed` lags `closes_at` by up to one sweeper pass. */
+export interface ExamDefend {
+  questions: string[];
+  answers: string[];
+  closes_at: string;
+  closed: boolean;
+}
+
+/** `result` of a grade_pending, voided or lost attempt (3.13); a published one is built in PR 22b. */
+export interface ExamResultBlock {
+  result: string;
+  lost_at?: string | null;
+}
+
 /** The attempt object up to the machine block (3.13); later states add fields. */
 export interface ExamAttempt {
   id: string;
@@ -81,6 +95,9 @@ export interface ExamAttempt {
   parts?: ExamPart[];
   preflight?: ExamCheck[];
   machine?: { state: HostedState; steps: LabStep[]; ready_at: string | null; end_reason: string | null } | null;
+  submitted_at?: string | null;
+  defend?: ExamDefend | null;
+  result?: ExamResultBlock | null;
 }
 
 export const fetchRules = (role: string) => getJSON<ExamRules>(`/v1/exams/${encodeURIComponent(role)}`);
@@ -94,7 +111,7 @@ export function useExam(role: string) {
   return { rules, current, attempt };
 }
 
-export type ExamFailure = 'exam_full' | 'lab_open' | 'not_eligible' | 'not_preflight' | 'exam_started' | 'exam_not_running' | 'exam_machine_lost' | 'pause_used' | 'no_pause' | 'exam_not_paused' | 'signed_out' | 'rate_limited' | 'failed';
+export type ExamFailure = 'exam_full' | 'lab_open' | 'not_eligible' | 'not_preflight' | 'exam_started' | 'exam_not_running' | 'exam_machine_lost' | 'pause_used' | 'no_pause' | 'exam_not_paused' | 'defend_closed' | 'signed_out' | 'rate_limited' | 'failed';
 export type ExamResult = { ok: true; attempt: ExamAttempt | null } | { ok: false; reason: ExamFailure };
 
 /** R68, the lost copy of 3.13. */
@@ -111,6 +128,7 @@ export const EXAM_MESSAGES: Record<Exclude<ExamFailure, 'signed_out'>, string> =
   pause_used: 'Your one pause is already used.',
   no_pause: 'This exam has no pause.',
   exam_not_paused: 'The clock is already running. Reloading.',
+  defend_closed: 'The time to answer is over. Reloading.',
   rate_limited: 'Too many tries in a row. Wait a minute and try again.',
   failed: 'Something went wrong. Please try again.',
 };
@@ -135,7 +153,7 @@ async function call(path: string, method: 'POST' | 'DELETE', body?: object): Pro
   if (res.status === 429) return { ok: false, reason: 'rate_limited' };
   if (res.status === 503) return { ok: false, reason: 'exam_full' };
   const code = res.status === 409 ? await errorCode(res) : '';
-  if (code === 'lab_open' || code === 'not_preflight' || code === 'exam_started' || code === 'exam_not_running' || code === 'exam_machine_lost' || code === 'pause_used' || code === 'no_pause' || code === 'exam_not_paused') return { ok: false, reason: code };
+  if (code === 'lab_open' || code === 'not_preflight' || code === 'exam_started' || code === 'exam_not_running' || code === 'exam_machine_lost' || code === 'pause_used' || code === 'no_pause' || code === 'exam_not_paused' || code === 'defend_closed') return { ok: false, reason: code };
   return { ok: false, reason: 'failed' };
 }
 
@@ -151,6 +169,9 @@ export const pauseAttempt = () => call('/v1/exams/current/pause', 'POST');
 export const resumeAttempt = () => call('/v1/exams/current/resume', 'POST');
 /** POST /v1/exams/current/submit: the learner confirmed; `exam_machine_lost` means the attempt is now lost (R68). */
 export const submitAttempt = () => call('/v1/exams/current/submit', 'POST', { confirm: true });
+
+/** POST /v1/exams/current/defend/close: send the answers (`skipped` false) or skip; answers the attempt. */
+export const closeDefend = (skipped: boolean) => call('/v1/exams/current/defend/close', 'POST', { skipped });
 
 export type SaveResult = { ok: true; saved_at: string } | { ok: false; reason: 'not_running' | 'not_found' | 'signed_out' | 'rate_limited' | 'failed' };
 
@@ -173,6 +194,28 @@ export async function saveAnswer(item: string, body: string, keepalive = false):
   if (res.status === 429) return { ok: false, reason: 'rate_limited' };
   if (res.status === 404) return { ok: false, reason: 'not_found' };
   if (res.status === 409 && (await errorCode(res)) === 'exam_not_running') return { ok: false, reason: 'not_running' };
+  return { ok: false, reason: 'failed' };
+}
+
+/** PUT /v1/exams/current/defend/{n}: one defend answer, at most 2,000 characters; `defend_closed` reads as `not_running`. */
+export async function saveDefend(n: number, answer: string, keepalive = false): Promise<SaveResult> {
+  let res: Response;
+  try {
+    res = await apiFetch(`/v1/exams/current/defend/${n}`, { method: 'PUT', body: JSON.stringify({ answer }), ...(keepalive ? { keepalive: true } : {}) });
+  } catch {
+    return { ok: false, reason: 'failed' };
+  }
+  if (res.ok) {
+    try {
+      return { ok: true, saved_at: ((await res.json()) as { saved_at: string }).saved_at };
+    } catch {
+      return { ok: false, reason: 'failed' };
+    }
+  }
+  if (res.status === 401) return { ok: false, reason: 'signed_out' };
+  if (res.status === 429) return { ok: false, reason: 'rate_limited' };
+  if (res.status === 404) return { ok: false, reason: 'not_found' };
+  if (res.status === 409 && (await errorCode(res)) === 'defend_closed') return { ok: false, reason: 'not_running' };
   return { ok: false, reason: 'failed' };
 }
 
