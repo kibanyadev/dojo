@@ -113,7 +113,8 @@ func (s *Store) startExam(ctx context.Context, learner pgtype.UUID) error {
 	case !errors.Is(err, pgx.ErrNoRows):
 		return fmt.Errorf("active lab: %w", err)
 	}
-	if err := admitExam(ctx, q, a.ID); err != nil {
+	warm, hasWarm, err := admitExam(ctx, q, a.ID)
+	if err != nil {
 		return err
 	}
 
@@ -125,9 +126,8 @@ func (s *Store) startExam(ctx context.Context, learner pgtype.UUID) error {
 	if err != nil {
 		return err
 	}
-	if _, err := q.InsertExamMachine(ctx, InsertExamMachineParams{OrgID: l.OrgID, LearnerID: l.ID, AttemptID: a.ID,
-		RunnerID: pgtype.UUID{Bytes: uuid.Must(uuid.NewV7()), Valid: true}}); err != nil {
-		return fmt.Errorf("insert machine: %w", err)
+	if err := placeExamMachine(ctx, q, l, a.ID, warm, hasWarm); err != nil {
+		return err
 	}
 	if err := notifyExam(ctx, tx, l.ID, a.ID, "preparing"); err != nil {
 		return err
@@ -138,26 +138,53 @@ func (s *Store) startExam(ctx context.Context, learner pgtype.UUID) error {
 	return nil
 }
 
-// admitExam is the admission of an exam Start (R51), under the class 4 lock: exams in use under the slots, and a
-// free slot with the ceiling not reached. A previous machine of the attempt that is still being destroyed holds
-// the slot, so the answer is the same as for a full pool.
-func admitExam(ctx context.Context, q *Queries, attempt pgtype.UUID) error {
+// admitExam is the admission of an exam Start (R51, R52), under the class 4 lock: exams in use under the slots, then
+// either a usable warm exam row, claimed here and absorbed with no other check, or a free slot with the ceiling not
+// reached. A previous machine of the attempt that is still being destroyed holds the slot, so the answer is the
+// same as for a full pool.
+func admitExam(ctx context.Context, q *Queries, attempt pgtype.UUID) (warm ClaimWarmExamRow, hasWarm bool, err error) {
 	holds, err := q.ExamAttemptHoldsMachine(ctx, attempt)
 	if err != nil {
-		return fmt.Errorf("attempt machine: %w", err)
+		return warm, false, fmt.Errorf("attempt machine: %w", err)
 	}
 	if holds {
-		return ErrExamFull
+		return warm, false, ErrExamFull
 	}
 	load, err := q.CountMachineLoad(ctx)
 	if err != nil {
-		return fmt.Errorf("count machines: %w", err)
+		return warm, false, fmt.Errorf("count machines: %w", err)
 	}
 	slots := flagInt(ctx, q, "max_exam_machines")
-	if load.ExamsInUse >= slots || freeExamSlots(slots, load.ExamsInUse, load.ExamPool) == 0 || load.Held >= flagInt(ctx, q, "max_concurrent_machines") {
-		return ErrExamFull
+	if load.ExamsInUse >= slots {
+		return warm, false, ErrExamFull
 	}
-	return nil
+	switch warm, err = q.ClaimWarmExam(ctx); {
+	case err == nil:
+		return warm, true, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return warm, false, fmt.Errorf("claim warm exam: %w", err)
+	}
+	if freeExamSlots(slots, load.ExamsInUse, load.ExamPool) == 0 || load.Held >= flagInt(ctx, q, "max_concurrent_machines") {
+		return warm, false, ErrExamFull
+	}
+	return warm, false, nil
+}
+
+// placeExamMachine writes the attempt's machine row: a fresh one with its own runner id, or the absorbed pool row's
+// instance moved in (R52), after which the pool row is gone and the exam total is unchanged.
+func placeExamMachine(ctx context.Context, q *Queries, l Learner, attempt pgtype.UUID, warm ClaimWarmExamRow, hasWarm bool) error {
+	if !hasWarm {
+		if _, err := q.InsertExamMachine(ctx, InsertExamMachineParams{OrgID: l.OrgID, LearnerID: l.ID, AttemptID: attempt,
+			RunnerID: pgtype.UUID{Bytes: uuid.Must(uuid.NewV7()), Valid: true}}); err != nil {
+			return fmt.Errorf("insert machine: %w", err)
+		}
+		return nil
+	}
+	id, err := q.InsertExamMachineFromPool(ctx, InsertExamMachineFromPoolParams{OrgID: l.OrgID, LearnerID: l.ID, AttemptID: attempt})
+	if err != nil {
+		return fmt.Errorf("insert machine: %w", err)
+	}
+	return absorbWarm(ctx, q, ClaimWarmMachineRow(warm), id)
 }
 
 // startExamFirst draws the variant (R49) and writes it with the snapshot (R67) and the move to preparing.
