@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -165,12 +166,18 @@ func (h *handler) fail(w http.ResponseWriter, op, id string, err error) {
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, control.ErrTimeout) {
-		h.Log.Warn("runner call timed out", "op", op, "machine", id, "error", err)
+		h.Log.Warn("runner call timed out", "op", op, "machine", id, "error", oneLine(err))
 		reply(w, http.StatusGatewayTimeout, errBody("timeout"))
 		return
 	}
-	h.Log.Error("runner call failed", "op", op, "machine", id, "error", err)
+	h.Log.Error("runner call failed", "op", op, "machine", id, "error", oneLine(err))
 	reply(w, http.StatusBadGateway, errBody("backend_error"))
+}
+
+// oneLine keeps a logged error on one line: a backend error can carry request input (go/log-injection).
+func oneLine(err error) string {
+	s := strings.ReplaceAll(err.Error(), "\n", " ")
+	return strings.ReplaceAll(s, "\r", " ")
 }
 
 func badRequest(w http.ResponseWriter) { reply(w, http.StatusBadRequest, errBody("bad_request")) }
