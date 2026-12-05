@@ -44,14 +44,14 @@ const (
 
 // Timeouts bound each call. Call, when set, replaces every per-route value (tests).
 type Timeouts struct {
-	Health, List, Sessions, Dial, Create, Assign, Setup, Keys, Destroy, Call time.Duration
+	Health, List, Sessions, Dial, Create, Assign, Setup, Keys, Destroy, Disconnect, Call time.Duration
 }
 
 // DefaultTimeouts are the runner's own limits (3.11: create 150 s, setup 120 s, keys 15 s) plus a margin,
 // so its 504 arrives before our deadline. The design gives none for the rest.
 func DefaultTimeouts() Timeouts {
 	return Timeouts{Health: 5 * time.Second, List: 15 * time.Second, Sessions: 10 * time.Second, Dial: 10 * time.Second, Create: 160 * time.Second,
-		Assign: 15 * time.Second, Setup: 130 * time.Second, Keys: 20 * time.Second, Destroy: 60 * time.Second}
+		Assign: 15 * time.Second, Setup: 130 * time.Second, Keys: 20 * time.Second, Destroy: 60 * time.Second, Disconnect: 15 * time.Second}
 }
 
 // Client is the API's side of the runner API: one method per route of 3.11, none more.
@@ -104,6 +104,7 @@ func (c *Client) SetTimeouts(t Timeouts) {
 	fill(&t.Setup, d.Setup)
 	fill(&t.Keys, d.Keys)
 	fill(&t.Destroy, d.Destroy)
+	fill(&t.Disconnect, d.Disconnect)
 	c.to = t
 }
 
@@ -229,6 +230,17 @@ func (c *Client) Destroy(ctx context.Context, id string) error {
 		return err
 	}
 	return c.do(ctx, c.limit(c.to.Destroy), http.MethodDelete, p, nil, http.StatusNoContent, nil)
+}
+
+// Disconnect is POST /v1/machines/{id}/disconnect: 204 once every connection of the machine is closed, also when there
+// were none. The runner waits up to 10 s for sessions to close, so the deadline here is longer; a 504 is the caller's
+// to retry.
+func (c *Client) Disconnect(ctx context.Context, id string) error {
+	p, err := machinePath(id, "/disconnect")
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, c.limit(c.to.Disconnect), http.MethodPost, p, nil, http.StatusNoContent, nil)
 }
 
 // machinePath builds a route from a canonical lower-case UUID, so an id can never alter the path.

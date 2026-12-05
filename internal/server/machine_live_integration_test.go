@@ -51,6 +51,17 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$`)
+	// The exam sweeper of the compose API (every transaction of it sets dojo.actor) must not move an attempt a test seeds
+	// by hand: clock start, resume, access, deadline submit, defend close, publication and the lost move all write it.
+	asOwner(t, `CREATE OR REPLACE FUNCTION it_quiet_exam() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('application_name') = 'dojo-api' AND current_setting('dojo.actor', true) = 'exam_sweeper' THEN
+    RAISE EXCEPTION 'it_quiet_exam: the exam sweeper is quiet in this test';
+  END IF;
+  RETURN NEW;
+END $$`)
+	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_exam ON exam_attempts")
+	asOwner(t, "CREATE TRIGGER it_quiet_exam BEFORE UPDATE ON exam_attempts FOR EACH ROW EXECUTE FUNCTION it_quiet_exam()")
 	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_machines ON machines")
 	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_api ON machines")
 	asOwner(t, "CREATE TRIGGER it_quiet_machines BEFORE INSERT OR UPDATE ON machines FOR EACH ROW EXECUTE FUNCTION it_quiet_machines()")
@@ -63,6 +74,7 @@ func dropQuietMachines(t *testing.T) func() {
 	return func() {
 		asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_machines ON machines")
 		asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_api ON machines")
+		asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_exam ON exam_attempts")
 	}
 }
 

@@ -115,6 +115,9 @@ func TestRoutesAndBodies(t *testing.T) {
 	if err := c.Destroy(ctx, mid); err != nil || got != (call{"DELETE", "/v1/machines/" + mid, ""}) {
 		t.Fatalf("destroy: %v %+v", err, got)
 	}
+	if err := c.Disconnect(ctx, mid); err != nil || got != (call{"POST", "/v1/machines/" + mid + "/disconnect", ""}) {
+		t.Fatalf("disconnect: %v %+v", err, got)
+	}
 }
 
 func TestErrorsMapToTypedErrors(t *testing.T) {
@@ -187,6 +190,9 @@ func TestIDsAndBodiesAreValidatedBeforeSending(t *testing.T) {
 	c := stub(t, func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(204) })
 	ctx := context.Background()
 	for _, id := range []string{"", "../x", strings.ToUpper(mid), mid + "/setup", "not-a-uuid", mid + "?x=1"} {
+		if err := c.Disconnect(ctx, id); !errors.Is(err, runnerapi.ErrBadRequest) {
+			t.Errorf("disconnect %q: %v", id, err)
+		}
 		if err := c.Destroy(ctx, id); !errors.Is(err, runnerapi.ErrBadRequest) {
 			t.Errorf("id %q: %v", id, err)
 		}
