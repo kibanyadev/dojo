@@ -11,6 +11,8 @@ import (
 // E2 and E3 queued by publish_attempt reach Mailpit once, with the doc's wording and dates in the learner's zone.
 func TestExamResultMailsReachMailpit(t *testing.T) {
 	l := guardsFixture(t)
+	// This test needs the compose API's sender, which guardsFixture quiets.
+	asOwner(t, "DROP TRIGGER IF EXISTS it_guards_quiet_outbox ON email_outbox")
 	asOwner(t, "UPDATE system_flags SET value = 'false'::jsonb WHERE key = 'pass_review_required'")
 	asOwner(t, "UPDATE learners SET time_zone = 'Europe/Madrid' WHERE id = '"+l+"'")
 	clearInbox(t)

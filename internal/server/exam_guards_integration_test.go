@@ -76,8 +76,21 @@ func guardsFixture(t *testing.T) string {
 		asOwner(t, "INSERT INTO system_flags (key, value) VALUES ('pass_review_required', 'true'::jsonb) ON CONFLICT (key) DO UPDATE SET value = 'true'::jsonb")
 		asOwner(t, "DELETE FROM notification_prefs WHERE learner_id = '"+l+"'")
 	}
+	// The compose API sends E2 and E3 and mark_email_sent clears to_address, which these reads key on.
+	asOwner(t, `CREATE OR REPLACE FUNCTION it_guards_quiet_outbox() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('application_name') = 'dojo-api' AND OLD.to_address = '`+egEmail+`' THEN
+    RAISE EXCEPTION 'it_guards_quiet_outbox: the outbox is quiet in this test';
+  END IF;
+  RETURN NEW;
+END $$`)
+	asOwner(t, "DROP TRIGGER IF EXISTS it_guards_quiet_outbox ON email_outbox")
+	asOwner(t, "CREATE TRIGGER it_guards_quiet_outbox BEFORE UPDATE ON email_outbox FOR EACH ROW EXECUTE FUNCTION it_guards_quiet_outbox()")
 	reset()
-	t.Cleanup(reset)
+	t.Cleanup(func() {
+		reset()
+		asOwner(t, "DROP TRIGGER IF EXISTS it_guards_quiet_outbox ON email_outbox")
+	})
 	return l
 }
 
