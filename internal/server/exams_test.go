@@ -37,10 +37,13 @@ type fakeExams struct {
 	pauseErr, resumeErr error
 	pausedBy            []pgtype.UUID
 
-	saveErr, submitErr error
-	saveAt             time.Time
-	saves              []savedAnswer
-	submits            []pgtype.UUID
+	saveErr, submitErr  error
+	saveAt              time.Time
+	saves               []savedAnswer
+	submits             []pgtype.UUID
+	defendErr, closeErr error
+	defends             []savedDefend
+	closes              []bool
 
 	beginGot []pgtype.UUID
 	startGot []repo.StartExamPreflightParams
@@ -501,4 +504,19 @@ func TestVersionAtLeast(t *testing.T) {
 			t.Errorf("%q >= %q: %v, want %v", c.have, c.min, got, c.want)
 		}
 	}
+}
+
+type savedDefend struct {
+	n      int
+	answer string
+}
+
+func (f *fakeExams) SaveExamDefend(_ context.Context, _ pgtype.UUID, n int, answer string) (time.Time, error) {
+	f.defends = append(f.defends, savedDefend{n, answer})
+	return f.saveAt, f.defendErr
+}
+
+func (f *fakeExams) CloseExamDefendByLearner(_ context.Context, _ pgtype.UUID, skipped bool) error {
+	f.closes = append(f.closes, skipped)
+	return f.closeErr
 }

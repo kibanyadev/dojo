@@ -33,3 +33,9 @@ const (
 	MaxAnswerChars = 20000
 	MaxAnswerBytes = 80 << 10
 )
+
+// Bounds on one defend answer (exam_defense.answer): characters, and bytes of the saved text.
+const (
+	MaxDefendChars = 2000
+	MaxDefendBytes = 8 << 10
+)

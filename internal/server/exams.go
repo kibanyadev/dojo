@@ -40,6 +40,8 @@ type ExamStore interface {
 	ResumeExam(ctx context.Context, learner pgtype.UUID) (pgtype.UUID, error)
 	SaveExamAnswer(ctx context.Context, learner pgtype.UUID, item, body string) (time.Time, error)
 	SubmitExam(ctx context.Context, learner pgtype.UUID) error
+	SaveExamDefend(ctx context.Context, learner pgtype.UUID, n int, answer string) (time.Time, error)
+	CloseExamDefendByLearner(ctx context.Context, learner pgtype.UUID, skipped bool) error
 }
 
 // Exams serves the exam routes of design 3.13. Each answer comes from the session, never from the URL's learner.
@@ -111,7 +113,7 @@ type examCheck struct {
 }
 
 // examAttemptView is the attempt object (design 3.13). This build draws it up to the parts of a running attempt:
-// defend is null and result is set for the states that carry no detail.
+// defend is null before submit and result is set for the states that carry no detail.
 type examAttemptView struct {
 	ID           string         `json:"id"`
 	Role         string         `json:"role"`
@@ -142,6 +144,9 @@ func examAttemptObject(v repo.ExamAttemptView, now time.Time) examAttemptView {
 	out.Machine = examMachineObject(v.Machine)
 	if v.Work != nil {
 		out.Parts = examParts(v.Work)
+	}
+	if v.Defend != nil {
+		out.Defend = examDefendObject(v.Defend)
 	}
 	switch r.State {
 	case "preflight":
