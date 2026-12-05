@@ -27,6 +27,7 @@ type fakeCatalog struct {
 	progress []repo.ListLearnerTicketStatesRow
 	checks   []repo.ListLearnerCheckRunsRow
 	done     []string
+	passes   []string
 	days     []repo.ListLearnerActivityDaysRow
 	total    int32
 	recent   []repo.ListLearnerRecentPassesRow
@@ -88,6 +89,10 @@ func (f *fakeCatalog) ListLearnerTicketStates(context.Context, pgtype.UUID) ([]r
 
 func (f *fakeCatalog) ListLearnerCompletedItems(context.Context, pgtype.UUID) ([]string, error) {
 	return f.done, f.err
+}
+
+func (f *fakeCatalog) ListLearnerRolePasses(context.Context, pgtype.UUID) ([]string, error) {
+	return f.passes, f.err
 }
 
 func (f *fakeCatalog) GetLearnerFirstRun(context.Context, pgtype.UUID) (repo.GetLearnerFirstRunRow, error) {
@@ -263,6 +268,15 @@ func TestPathLockedAndExamRoles(t *testing.T) {
 	}
 	if !roles[2].Locked || roles[2].Passed || roles[2].TicketsTotal != 0 || roles[2].Items == nil || len(roles[2].Items) != 0 {
 		t.Fatalf("systems-l2: %+v", roles[2])
+	}
+}
+
+func TestPathExamRolePassedByRolePass(t *testing.T) {
+	f := populatedCatalog()
+	f.passes = []string{"support-l1"}
+	_, _, roles := getPath(t, f)
+	if !roles[1].Passed || roles[2].Passed {
+		t.Fatalf("support-l1 %+v, systems-l2 %+v", roles[1], roles[2])
 	}
 }
 

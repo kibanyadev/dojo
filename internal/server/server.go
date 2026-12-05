@@ -99,6 +99,13 @@ func New(ready Readiness, auth Auth, limits *RateLimits, signin *SignIn, cli *CL
 		auth.Exams.termLimit = limits.Terminal
 		mux.HandleFunc("GET "+examTerminalPath, auth.Exams.terminal)
 	}
+	if auth.Record != nil && auth.Catalog != nil {
+		mux.HandleFunc("GET "+recordPath, requireSession(auth.record))
+		mux.HandleFunc("PUT "+recordPath+"/share", requireSession(auth.putShare))
+		mux.HandleFunc("PUT "+recordPath+"/items/{ref...}", requireSession(auth.putItem))
+		mux.HandleFunc("PUT "+recordPath+"/name", requireSession(auth.putName))
+		mux.HandleFunc("GET "+recordsPath, auth.publicRecord)
+	}
 	if auth.Stream != nil {
 		mux.HandleFunc("GET "+streamPath, auth.stream)
 	}

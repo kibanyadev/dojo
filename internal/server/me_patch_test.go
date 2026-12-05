@@ -40,6 +40,15 @@ func (f *fakeSessions) UpdateLearnerProfile(_ context.Context, a repo.UpdateLear
 	return l, nil
 }
 
+func (f *fakeSessions) SetLearnerExtraTime(_ context.Context, _ pgtype.UUID, on bool) (repo.Learner, error) {
+	f.learner.ExtraTime = on
+	return f.learner, nil
+}
+
+func (f *fakeSessions) HasOpenExamMachineAttempt(context.Context, pgtype.UUID) (bool, error) {
+	return f.examOpen, nil
+}
+
 func (f *fakeSessions) SetLearnerEmail(_ context.Context, _ pgtype.UUID, email string) (repo.Learner, bool, error) {
 	if f.learner.Email.Valid {
 		return repo.Learner{}, false, nil
