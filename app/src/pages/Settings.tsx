@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
+import { ExamsCard } from '../components/ExamsCard';
 import { DeleteAccountDialog } from '../components/DeleteAccountDialog';
 import { SettingsLayout } from '../components/SettingsLayout';
 import { ME_KEY, type Me } from '../lib/me';
@@ -310,6 +311,7 @@ export function Settings({ me }: { me: Me }) {
       <GithubCard me={me} />
       <UsernameCard me={me} />
       <LanguageCard me={me} />
+      <ExamsCard me={me} />
       <AnalyticsCard me={me} />
       <DangerCard me={me} />
     </SettingsLayout>

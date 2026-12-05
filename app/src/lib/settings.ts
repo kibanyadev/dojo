@@ -36,7 +36,7 @@ export const PATCH_MESSAGES: Record<PatchFailure, string> = {
 };
 
 /** PATCH /v1/me with a partial body; maps every failure to a reason the UI can word. */
-export async function patchMe(body: { username?: string; language?: Language; analytics_consent?: boolean; first_run_seen?: true; hosted_default?: boolean }): Promise<PatchResult> {
+export async function patchMe(body: { username?: string; language?: Language; analytics_consent?: boolean; first_run_seen?: true; hosted_default?: boolean; extra_time?: boolean }): Promise<PatchResult> {
   let res: Response;
   try {
     res = await apiFetch('/v1/me', { method: 'PATCH', body: JSON.stringify(body) });
