@@ -77,7 +77,13 @@ type fakeReader struct {
 	roles     []repo.ListCatalogRolesRow
 	chosen    string
 	flags     map[string]string
+	exam      repo.ExamMail
+	examErr   error
 	err       error
+}
+
+func (f fakeReader) GetExamMail(context.Context, pgtype.UUID, pgtype.UUID) (repo.ExamMail, error) {
+	return f.exam, f.examErr
 }
 
 func (f fakeReader) GetLearnerByID(context.Context, pgtype.UUID) (repo.Learner, error) {
@@ -136,8 +142,8 @@ func TestSweepSendsOnlyTemplatedKinds(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("sent %d, %v", n, err)
 	}
-	if len(q.listed) != 2 || q.listed[0] != "E1" || q.listed[1] != "E4" {
-		t.Fatalf("asked for kinds %v: only E1 and E4 have a template", q.listed)
+	if strings.Join(q.listed, ",") != "E1,E2,E3,E4" {
+		t.Fatalf("asked for kinds %v: only E1 to E4 have a template", q.listed)
 	}
 	got := m.sent[0]
 	if got.From != "carmen@dojo.test" || got.To != "ada@example.test" || got.Subject != "Welcome to Stack Dojo" {
