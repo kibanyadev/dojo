@@ -25,6 +25,10 @@ export interface Me {
   hosted_open?: boolean;
   /** The learner chose hosted labs (O3 or Settings); absent on an older API, read as false. */
   hosted_default?: boolean;
+  /** Exams get 1.5x time (3.13); absent on an older API, read as false. */
+  extra_time?: boolean;
+  /** An exam attempt is preparing, running or paused (R61); absent on an older API, read as false. */
+  exam_open?: boolean;
   /** Hosted hours this month, read fresh on every call; absent on an older API. */
   quota?: Quota;
 }
