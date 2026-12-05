@@ -78,6 +78,8 @@ export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSi
       }
       if (mode === 'timed' || inflight.current[code] === latest.current[code]) return;
     }
+    // Tab flapping must not resend at once while a box keeps failing: the backoff holds for an unload save too.
+    if (mode === 'unload' && (fails.current[code] ?? 0) > 0 && Date.now() < (notBefore.current[code] ?? 0)) return;
     if (mode === 'timed') {
       const now = Date.now();
       const wait = Math.max((lastStart.current[code] ?? -Infinity) + MIN_GAP_MS, notBefore.current[code] ?? 0, now + tokenWait()) - now;

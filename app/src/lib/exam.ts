@@ -94,8 +94,11 @@ export function useExam(role: string) {
   return { rules, current, attempt };
 }
 
-export type ExamFailure = 'exam_full' | 'lab_open' | 'not_eligible' | 'not_preflight' | 'exam_started' | 'exam_not_running' | 'pause_used' | 'no_pause' | 'exam_not_paused' | 'signed_out' | 'rate_limited' | 'failed';
+export type ExamFailure = 'exam_full' | 'lab_open' | 'not_eligible' | 'not_preflight' | 'exam_started' | 'exam_not_running' | 'exam_machine_lost' | 'pause_used' | 'no_pause' | 'exam_not_paused' | 'signed_out' | 'rate_limited' | 'failed';
 export type ExamResult = { ok: true; attempt: ExamAttempt | null } | { ok: false; reason: ExamFailure };
+
+/** R68, the lost copy of 3.13. */
+export const LOST_MESSAGE = 'Your exam machine stopped working. This attempt does not count. You can start again now. Your answers are kept with the attempt.';
 
 export const EXAM_MESSAGES: Record<Exclude<ExamFailure, 'signed_out'>, string> = {
   exam_full: 'All exam machines are in use. Try again in a few minutes. Your clock has not started.',
@@ -104,6 +107,7 @@ export const EXAM_MESSAGES: Record<Exclude<ExamFailure, 'signed_out'>, string> =
   not_preflight: 'This attempt already moved on. Reloading.',
   exam_started: 'The exam has started, so it cannot be canceled.',
   exam_not_running: 'The exam is not running. Reloading.',
+  exam_machine_lost: LOST_MESSAGE,
   pause_used: 'Your one pause is already used.',
   no_pause: 'This exam has no pause.',
   exam_not_paused: 'The clock is already running. Reloading.',
@@ -131,7 +135,7 @@ async function call(path: string, method: 'POST' | 'DELETE', body?: object): Pro
   if (res.status === 429) return { ok: false, reason: 'rate_limited' };
   if (res.status === 503) return { ok: false, reason: 'exam_full' };
   const code = res.status === 409 ? await errorCode(res) : '';
-  if (code === 'lab_open' || code === 'not_preflight' || code === 'exam_started' || code === 'exam_not_running' || code === 'pause_used' || code === 'no_pause' || code === 'exam_not_paused') return { ok: false, reason: code };
+  if (code === 'lab_open' || code === 'not_preflight' || code === 'exam_started' || code === 'exam_not_running' || code === 'exam_machine_lost' || code === 'pause_used' || code === 'no_pause' || code === 'exam_not_paused') return { ok: false, reason: code };
   return { ok: false, reason: 'failed' };
 }
 
@@ -145,6 +149,8 @@ export const cancelAttempt = () => call('/v1/exams/current', 'DELETE');
 /** POST /v1/exams/current/pause and /resume: the one pause; the server moves the deadline by the time paused. */
 export const pauseAttempt = () => call('/v1/exams/current/pause', 'POST');
 export const resumeAttempt = () => call('/v1/exams/current/resume', 'POST');
+/** POST /v1/exams/current/submit: the learner confirmed; `exam_machine_lost` means the attempt is now lost (R68). */
+export const submitAttempt = () => call('/v1/exams/current/submit', 'POST', { confirm: true });
 
 export type SaveResult = { ok: true; saved_at: string } | { ok: false; reason: 'not_running' | 'not_found' | 'signed_out' | 'rate_limited' | 'failed' };
 

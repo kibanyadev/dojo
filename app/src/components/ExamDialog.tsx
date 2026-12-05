@@ -15,7 +15,7 @@ export function ExamDialog({ title, modal = true, onClose, children }: { title: 
   });
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    box.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+    (box.current?.querySelector<HTMLElement>('[data-autofocus]') ?? box.current?.querySelector<HTMLElement>(FOCUSABLE))?.focus();
     function onKey(e: KeyboardEvent) {
       if (!modal) return;
       if (e.key === 'Escape') return close.current?.();
@@ -42,8 +42,8 @@ export function ExamDialog({ title, modal = true, onClose, children }: { title: 
     };
   }, [modal]);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4 py-6">
-      <div ref={box} role="dialog" aria-modal={modal} aria-labelledby={id} className="flex max-h-full w-full max-w-[560px] flex-col gap-3.5 overflow-y-auto rounded-[18px] border border-line bg-surface p-5 shadow-2xl md:p-7">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 md:items-center md:px-4 md:py-6">
+      <div ref={box} role="dialog" aria-modal={modal} aria-labelledby={id} className="flex max-h-full w-full max-w-[560px] flex-col gap-3.5 overflow-y-auto rounded-t-[18px] border border-line bg-surface p-5 shadow-2xl md:rounded-[18px] md:p-7">
         <h2 id={id} className="m-0 text-[26px] leading-[1.15] font-extrabold tracking-[-0.6px]">
           {title}
         </h2>
