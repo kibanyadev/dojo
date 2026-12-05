@@ -55,9 +55,49 @@ type termResize struct {
 
 func termSizeOK(cols, rows int) bool { return cols >= 10 && cols <= 500 && rows >= 5 && rows <= 200 }
 
-// terminal serves GET /v1/labs/current/terminal (design 3.12, R23, R40). The order of checks is the design's:
-// authentication, a suspended learner, Origin, the budget, the query, the active row, the runner dial, the upgrade.
+// termTarget is the machine a terminal opens and how the page learns that it ended: ended returns the reason of the
+// `closed` frame, or "" while the machine is still the learner's.
+type termTarget struct {
+	runnerID string
+	ended    func(ctx context.Context) string
+}
+
+// termFinder resolves the caller's machine; a non-zero status is the refusal to write.
+type termFinder func(ctx context.Context, p principal) (t termTarget, status int, code string)
+
+// termConfig is what a terminal route needs besides its finder.
+type termConfig struct {
+	terminals TerminalDialer
+	origin    string
+	limit     Limiter
+}
+
+// terminal serves GET /v1/labs/current/terminal (design 3.12, R23, R40).
 func (l *Labs) terminal(w http.ResponseWriter, r *http.Request) {
+	serveTerminal(w, r, termConfig{terminals: l.Terminals, origin: l.Origin, limit: l.termLimit}, l.findTerminal)
+}
+
+func (l *Labs) findTerminal(ctx context.Context, p principal) (termTarget, int, string) {
+	if l.Reader == nil {
+		return termTarget{}, http.StatusNotFound, "not_found"
+	}
+	row, found, err := l.Reader.CurrentLab(ctx, p.learner)
+	switch {
+	case err != nil:
+		slog.Error("terminal: reading the lab failed", "error", err)
+		return termTarget{}, http.StatusInternalServerError, "server_error"
+	case !found || row.State == "destroyed" || row.State == "failed":
+		return termTarget{}, http.StatusNotFound, "not_found"
+	case (row.State != "ready" && row.State != "running") || !row.RunnerID.Valid:
+		return termTarget{}, http.StatusConflict, "lab_not_ready"
+	}
+	lab := row.ID
+	return termTarget{runnerID: uuidText(row.RunnerID), ended: func(ctx context.Context) string { return l.endedReason(ctx, p.learner, lab) }}, 0, ""
+}
+
+// serveTerminal is the order of checks of 3.12 for any terminal: authentication, a suspended learner, Origin, the
+// budget, the query, the machine, the runner dial, the upgrade.
+func serveTerminal(w http.ResponseWriter, r *http.Request, cfg termConfig, find termFinder) {
 	w.Header().Set("Cache-Control", "no-store")
 	p, ok := principalOf(r.Context())
 	switch {
@@ -70,12 +110,12 @@ func (l *Labs) terminal(w http.ResponseWriter, r *http.Request) {
 	case p.suspended:
 		writeError(w, http.StatusForbidden, "account_suspended")
 		return
-	case l.Origin == "" || r.Header.Get("Origin") != l.Origin || !sameSite(r.Header.Get("Sec-Fetch-Site")):
+	case cfg.origin == "" || r.Header.Get("Origin") != cfg.origin || !sameSite(r.Header.Get("Sec-Fetch-Site")):
 		writeError(w, http.StatusForbidden, "csrf_rejected")
 		return
 	}
-	if l.termLimit != nil {
-		if ok, retry := l.termLimit.Allow("learner:" + p.learner.String()); !ok {
+	if cfg.limit != nil {
+		if ok, retry := cfg.limit.Allow("learner:" + p.learner.String()); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(max(1, int(retry.Seconds()+0.999))))
 			writeError(w, http.StatusTooManyRequests, "rate_limited")
 			return
@@ -88,24 +128,16 @@ func (l *Labs) terminal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
-	if l.Terminals == nil || l.Reader == nil {
+	if cfg.terminals == nil {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
-	row, found, err := l.Reader.CurrentLab(r.Context(), p.learner)
-	switch {
-	case err != nil:
-		slog.Error("terminal: reading the lab failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "server_error")
-		return
-	case !found || row.State == "destroyed" || row.State == "failed":
-		writeError(w, http.StatusNotFound, "not_found")
-		return
-	case (row.State != "ready" && row.State != "running") || !row.RunnerID.Valid:
-		writeError(w, http.StatusConflict, "lab_not_ready")
+	target, status, code := find(r.Context(), p)
+	if status != 0 {
+		writeError(w, status, code)
 		return
 	}
-	up, err := l.Terminals.Terminal(r.Context(), uuidText(row.RunnerID), cols, rows)
+	up, err := cfg.terminals.Terminal(r.Context(), target.runnerID, cols, rows)
 	switch {
 	case errors.Is(err, runnerapi.ErrFull):
 		writeError(w, http.StatusServiceUnavailable, "terminal_full")
@@ -129,14 +161,14 @@ func (l *Labs) terminal(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = c.CloseNow() }()
 	c.SetReadLimit(termReadLimit)
-	l.relay(r.Context(), c, up, p.learner, row.ID)
+	relay(r.Context(), c, up, target.ended)
 }
 
 // sameSite accepts what a browser sends for a same-origin handshake, or nothing at all.
 func sameSite(v string) bool { return v == "" || v == "same-origin" }
 
 // relay copies frames both ways until either side ends, then closes both and returns once every goroutine is done.
-func (l *Labs) relay(parent context.Context, client, up *websocket.Conn, learner, lab pgtype.UUID) {
+func relay(parent context.Context, client, up *websocket.Conn, ended func(context.Context) string) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var wg sync.WaitGroup
@@ -149,9 +181,9 @@ func (l *Labs) relay(parent context.Context, client, up *websocket.Conn, learner
 		}()
 	}
 	run(func() { clientToRunner(ctx, client, up) })
-	run(func() { l.runnerToClient(ctx, client, up, learner, lab) })
+	run(func() { runnerToClient(ctx, client, up, ended) })
 	run(func() { pingLoop(ctx, client) })
-	run(func() { l.watchLab(ctx, client, learner, lab) })
+	run(func() { watchEnd(ctx, client, ended) })
 	wg.Wait()
 }
 
@@ -189,14 +221,14 @@ func validClientFrame(t websocket.MessageType, b []byte) bool {
 	return json.Unmarshal(b, &m) == nil && m.Type == "resize" && termSizeOK(m.Cols, m.Rows)
 }
 
-func (l *Labs) runnerToClient(ctx context.Context, client, up *websocket.Conn, learner, lab pgtype.UUID) {
+func runnerToClient(ctx context.Context, client, up *websocket.Conn, ended func(context.Context) string) {
 	for {
 		t, b, err := up.Read(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return // the client side ended first
 			}
-			l.endClient(ctx, client, err, learner, lab)
+			endClient(ctx, client, err, ended)
 			return
 		}
 		if writeWithin(ctx, client, t, b) != nil {
@@ -207,7 +239,7 @@ func (l *Labs) runnerToClient(ctx context.Context, client, up *websocket.Conn, l
 
 // endClient closes the client after the runner stream ended: a shell exit as 1000, a protocol error as 4001, and
 // anything else as the machine's end when the row says so (4000 with its reason), else 4002 (design 3.12).
-func (l *Labs) endClient(ctx context.Context, client *websocket.Conn, err error, learner, lab pgtype.UUID) {
+func endClient(ctx context.Context, client *websocket.Conn, err error, ended func(context.Context) string) {
 	switch websocket.CloseStatus(err) {
 	case websocket.StatusNormalClosure:
 		_ = client.Close(websocket.StatusNormalClosure, "")
@@ -216,14 +248,14 @@ func (l *Labs) endClient(ctx context.Context, client *websocket.Conn, err error,
 		_ = client.Close(4001, "protocol")
 		return
 	}
-	if !l.closeIfEnded(ctx, client, learner, lab) {
+	if !closeIfEnded(ctx, client, ended) {
 		_ = client.Close(4002, "runner")
 	}
 }
 
 // closeIfEnded sends the `closed` frame and closes 4000 when the lab's row says the machine is ending or gone.
-func (l *Labs) closeIfEnded(ctx context.Context, client *websocket.Conn, learner, lab pgtype.UUID) bool {
-	reason := l.endedReason(ctx, learner, lab)
+func closeIfEnded(ctx context.Context, client *websocket.Conn, ended func(context.Context) string) bool {
+	reason := ended(ctx)
 	if reason == "" {
 		return false
 	}
@@ -236,9 +268,9 @@ func (l *Labs) closeIfEnded(ctx context.Context, client *websocket.Conn, learner
 	return true
 }
 
-// watchLab closes the client when the lab ends while the runner stream is still open: a destroyed container
+// watchEnd closes the client when the machine ends while the runner stream is still open: a destroyed container
 // leaves its SSH connection silent, not closed, so the stream alone may take minutes to notice.
-func (l *Labs) watchLab(ctx context.Context, client *websocket.Conn, learner, lab pgtype.UUID) {
+func watchEnd(ctx context.Context, client *websocket.Conn, ended func(context.Context) string) {
 	t := time.NewTicker(termWatchEvery)
 	defer t.Stop()
 	for {
@@ -246,7 +278,7 @@ func (l *Labs) watchLab(ctx context.Context, client *websocket.Conn, learner, la
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if l.closeIfEnded(ctx, client, learner, lab) {
+			if closeIfEnded(ctx, client, ended) {
 				return
 			}
 		}

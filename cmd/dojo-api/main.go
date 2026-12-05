@@ -127,6 +127,7 @@ func run(args []string) error {
 	}
 	var hostedOpen func(context.Context) bool
 	var labs *server.Labs
+	exams := &server.Exams{Store: store}
 	if runner != nil {
 		hostedOpen = server.NewHostedOpen(store.Queries(), flagTTL)
 		gateway, err := server.ParseGateway(os.Getenv, runner)
@@ -135,6 +136,7 @@ func run(args []string) error {
 		}
 		labs = &server.Labs{Starter: store, Reader: store, Canceler: store, Open: hostedOpen, Gateway: gateway,
 			Terminals: runner, Origin: strings.TrimRight(os.Getenv("PUBLIC_ORIGIN"), "/")}
+		exams.Gateway, exams.Terminals, exams.Origin = gateway, runner, labs.Origin
 		go logRunnerHealth(ctx, runner)
 		machineEvery, machineBatch, err := server.ParseMachine(os.Getenv)
 		if err != nil {
@@ -175,7 +177,7 @@ func run(args []string) error {
 	auth := server.Auth{Store: store.Queries(), Catalog: store.Queries(),
 		Bundles: &server.Bundles{Store: store.Queries(), Signer: objects}, Secure: secure, Events: store,
 		Stream: hub, StreamHeartbeat: heartbeat,
-		Tickets: &server.Tickets{Reader: store.Queries(), Opener: store}, Items: &server.Items{Reader: store.Queries(), Answerer: store, Chooser: store, Drafter: store, Submitter: store, FlagTTL: flagTTL}, Inbox: &server.Inbox{Store: store}, Notifications: &server.Notifications{Store: store}, Reports: store, HostedOpen: hostedOpen, Quota: store.ReadQuota, Labs: labs, Exams: &server.Exams{Store: store},
+		Tickets: &server.Tickets{Reader: store.Queries(), Opener: store}, Items: &server.Items{Reader: store.Queries(), Answerer: store, Chooser: store, Drafter: store, Submitter: store, FlagTTL: flagTTL}, Inbox: &server.Inbox{Store: store}, Notifications: &server.Notifications{Store: store}, Reports: store, HostedOpen: hostedOpen, Quota: store.ReadQuota, Labs: labs, Exams: exams,
 		Push: &server.Push{Store: store, Policy: pushCfg.Policy, VAPID: pushCfg.VAPID},
 		Onboarding: &server.Onboarding{Facts: store.Queries(), Doctor: store, Confirmer: store,
 			Env: os.Getenv("DOJO_ENV"), PublicOrigin: strings.TrimRight(os.Getenv("PUBLIC_ORIGIN"), "/")}}
