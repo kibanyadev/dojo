@@ -11,6 +11,13 @@ import { resetReadBlock } from '../../lib/read';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const term = vi.hoisted(() => ({ props: [] as { path?: string; label: string; onLeave: () => void }[] }));
+vi.mock('../../components/LazyTerminal', () => ({
+  LazyTerminal: (p: (typeof term.props)[number]) => {
+    term.props.push(p);
+    return <div data-testid="terminal">{p.label}</div>;
+  },
+}));
 let phone = false;
 class FakeES {
   static all: FakeES[] = [];
@@ -95,6 +102,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   FakeES.all = [];
+  term.props = [];
   calls = [];
   reply = {};
   phone = false;
@@ -476,6 +484,92 @@ describe('R3 work day', () => {
     await click(button('Leave'));
     await click(button('Leave, the clock keeps running'));
     await until(() => router.state.location.pathname === '/today');
+  });
+
+  it('opens the browser terminal on the exam route, and not on a phone, while paused or after time is up', async () => {
+    currentAttempt = running(3600);
+    await mount('/exam/support-l1/day');
+    expect(container.querySelector('[data-testid=terminal]')?.textContent).toBe('Exam machine, no internet');
+    expect(term.props.at(-1)?.path).toBe('/v1/exams/current/terminal');
+    expect(text()).toContain('connects to this same machine');
+    act(() => root.unmount());
+    root = createRoot(container);
+    for (const [attemptNow, onPhone] of [[running(3600), true], [pausedAttempt(), false], [running(0), false]] as const) {
+      term.props = [];
+      phone = onPhone;
+      currentAttempt = attemptNow;
+      await mount('/exam/support-l1/day', () => container.querySelector('h1') !== null || container.querySelector('[role=dialog]') !== null || text().includes('Time is up'));
+      expect(container.querySelector('[data-testid=terminal]')).toBeNull();
+      expect(term.props).toHaveLength(0);
+      act(() => root.unmount());
+      root = createRoot(container);
+    }
+  });
+
+  it('says the work day needs a computer on a phone', async () => {
+    phone = true;
+    currentAttempt = running(3600);
+    await mount('/exam/support-l1/day');
+    expect(text()).toContain('Your clock is running. Open this page on a computer');
+    expect(text()).toContain('Submit the exam');
+  });
+
+  it('lists the parts in the confirm, flushes drafts first and submits once', async () => {
+    currentAttempt = running(3600);
+    reply['PUT /v1/exams/current/answers/reply'] = { status: 200, body: { saved_at: '2026-12-05T10:50:00Z' } };
+    reply['POST /v1/exams/current/submit'] = { status: 200, body: { attempt: attempt({ state: 'submitted' }) } };
+    await mount('/exam/support-l1/day');
+    await act(async () => type(textareas()[0]!, 'Hi Javi'));
+    await click(button('Submit the exam'));
+    const dialog = container.querySelector('[role=dialog]')!;
+    expect(dialog.textContent).toContain('Submit the exam?');
+    expect(dialog.textContent).toContain('A ticket from Javi · answered');
+    expect(dialog.textContent).toContain('A vague brief from Lucía · answered');
+    const confirm = [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Submit the exam')!;
+    await act(async () => {
+      confirm.click();
+      confirm.click();
+    });
+    await until(() => router.state.location.pathname === '/exam/support-l1');
+    expect(posts('/v1/exams/current/submit')).toHaveLength(1);
+    expect(posts('/v1/exams/current/submit')[0]?.body).toBe('{"confirm":true}');
+    const order = calls.filter((c) => c.method !== 'GET').map((c) => c.url);
+    expect(order.indexOf('/v1/exams/current/answers/reply')).toBeLessThan(order.indexOf('/v1/exams/current/submit'));
+  });
+
+  it('keeps working when the confirm is canceled', async () => {
+    currentAttempt = running(3600);
+    await mount('/exam/support-l1/day');
+    await click(button('Submit the exam'));
+    expect(container.querySelector('[role=dialog]')?.textContent).toContain('A ticket from Javi · you have not started it');
+    await click(button('Cancel, keep working'));
+    expect(container.querySelector('[role=dialog]')).toBeNull();
+    expect(posts('/v1/exams/current/submit')).toHaveLength(0);
+  });
+
+  it('shows the lost copy on exam_machine_lost and sends the learner to start again', async () => {
+    currentAttempt = running(3600);
+    reply['POST /v1/exams/current/submit'] = { status: 409, body: { error: 'exam_machine_lost' } };
+    await mount('/exam/support-l1/day');
+    await click(button('Submit the exam'));
+    await click([...container.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Submit the exam') as HTMLButtonElement);
+    await until(() => text().includes('Your exam machine stopped working'));
+    expect(text()).toContain('This attempt does not count. You can start again now.');
+    expect(textareas().every((t) => t.readOnly)).toBe(true);
+    currentAttempt = attempt({ state: 'lost' });
+    await click(button('Start again'));
+    expect(router.state.location.pathname).toBe('/exam/support-l1');
+  });
+
+  it('says the exam is not running on exam_not_running and reads the attempt again', async () => {
+    currentAttempt = running(3600);
+    reply['POST /v1/exams/current/submit'] = { status: 409, body: { error: 'exam_not_running' } };
+    await mount('/exam/support-l1/day');
+    const before = calls.filter((c) => c.url === '/v1/exams/current').length;
+    await click(button('Submit the exam'));
+    await click([...container.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Submit the exam') as HTMLButtonElement);
+    await until(() => text().includes('The exam is not running.'));
+    await until(() => calls.filter((c) => c.url === '/v1/exams/current').length > before);
   });
 
   it.each([['preparing', '/exam/support-l1/machine'], ['submitted', '/exam/support-l1'], ['preflight', '/exam/support-l1']])('sends a %s attempt to %s', async (state, to) => {

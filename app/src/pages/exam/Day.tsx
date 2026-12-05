@@ -1,14 +1,17 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Navigate, useNavigate, useParams } from 'react-router';
 import { ExamDialog } from '../../components/ExamDialog';
-import { ExamFrame, type PartState } from '../../components/ExamFrame';
+import { ExamFrame, ExamMark, type PartState } from '../../components/ExamFrame';
+import { LazyTerminal } from '../../components/LazyTerminal';
 import { Mentor } from '../../components/Mentor';
-import { clockText, EXAM_CURRENT_KEY, EXAM_KEY, EXAM_MESSAGES, pauseAttempt, resumeAttempt, useExam, type ExamAttempt, type ExamPart, type ExamResult } from '../../lib/exam';
+import { clockText, EXAM_CURRENT_KEY, EXAM_KEY, EXAM_MESSAGES, LOST_MESSAGE, pauseAttempt, resumeAttempt, submitAttempt, useExam, type ExamAttempt, type ExamPart, type ExamResult } from '../../lib/exam';
 import { examLeft, hhmm, hoursMinutes, minutesSeconds, pauseLeft, warningFor } from '../../lib/examClock';
 import { ME_KEY } from '../../lib/me';
+import { useMobile } from '../../lib/phone';
 import { READ_MESSAGES, ReadError } from '../../lib/read';
 import { readStored, writeStored } from '../../lib/storage';
+import { EXAM_TERMINAL_PATH } from '../../lib/terminalLink';
 import { useAnswers, type Seed } from '../../lib/useAnswers';
 import { Headline } from '../Today';
 
@@ -85,6 +88,10 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
   const [seen, setSeen] = useState<Record<number, { at: string; read: boolean }>>({});
   const [hidden, setHidden] = useState(() => readStored(HIDE_KEY) === '1');
   const [leaving, setLeaving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [lost, setLost] = useState(false);
+  const phone = useMobile();
+  const submitBtn = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const sending = useRef(false);
@@ -116,7 +123,7 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
     onStopped: () => void client.invalidateQueries({ queryKey: EXAM_KEY }),
     onSignedOut: () => client.setQueryData(ME_KEY, null),
   });
-  const locked = paused || expired || answers.stopped;
+  const locked = paused || expired || answers.stopped || lost;
 
   const partDone = (p: ExamPart) => rubrics(p).length > 0 && rubrics(p).every((i) => answers.value(i.code).trim() !== '');
   const open = picked ?? parts.find((p) => !partDone(p))?.code ?? parts[0]?.code;
@@ -136,6 +143,7 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
       return;
     }
     if (result.reason === 'signed_out') client.setQueryData(ME_KEY, null);
+    else if (result.reason === 'exam_machine_lost') setLost(true);
     else {
       if (result.reason !== 'rate_limited' && result.reason !== 'failed') void client.invalidateQueries({ queryKey: EXAM_KEY });
       setProblem(EXAM_MESSAGES[result.reason]);
@@ -235,9 +243,25 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
                 ) : (
                   <div key={item.code} className={card}>
                     <b className="text-base">{item.title}</b>
-                    <p className="m-0 text-sm leading-[1.55] text-fg2">
-                      The fixes happen on the exam machine, not on your laptop. Connect with <code className="font-mono">dojo exam</code>.
-                    </p>
+                    {phone ? (
+                      <p className="m-0 text-sm leading-[1.55] text-fg2">The terminal needs a keyboard. Your clock is running. Open this page on a computer to work on the machine.</p>
+                    ) : (
+                      <>
+                        {!locked && (
+                          <Suspense fallback={<p role="status" className="m-0 text-muted">Loading the terminal...</p>}>
+                            <LazyTerminal
+                              path={EXAM_TERMINAL_PATH}
+                              label="Exam machine, no internet"
+                              onLeave={() => submitBtn.current?.focus()}
+                              onStatus={(s) => s.kind === 'ended' && void client.invalidateQueries({ queryKey: EXAM_KEY })}
+                            />
+                          </Suspense>
+                        )}
+                        <p className="m-0 text-[13px] leading-[1.55] text-muted">
+                          Fixes are checked when you submit, not while you work. Prefer your own terminal? <code className="font-mono text-xs">dojo exam</code> connects to this same machine.
+                        </p>
+                      </>
+                    )}
                   </div>
                 ),
               )}
@@ -265,6 +289,13 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
                 ))}
               </div>
               <div className={card}>
+                <div className="text-base font-extrabold">Done?</div>
+                <p className="m-0 text-sm leading-[1.55] text-fg2">Submit when you are happy with every part. You will see a summary first. Nothing can change after you confirm.</p>
+                <button ref={submitBtn} type="button" disabled={busy || locked} onClick={() => setConfirming(true)} className={primaryBtn}>
+                  Submit the exam
+                </button>
+              </div>
+              <div className={card}>
                 <div className="text-base font-extrabold">Exam rules</div>
                 <p className="m-0 text-sm leading-[1.45]">man pages and the Dojo docs are allowed.</p>
                 <p className="m-0 text-sm leading-[1.45]">No hints, no AI, no internet.</p>
@@ -287,6 +318,65 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
           <div>
             <button type="button" disabled={busy} onClick={() => void change(resumeAttempt)} className={primaryBtn}>
               Resume the exam
+            </button>
+          </div>
+        </ExamDialog>
+      )}
+      {confirming && !lost && (
+        <ExamDialog title="Submit the exam?" onClose={() => setConfirming(false)}>
+          <p className="m-0 text-sm leading-[1.55] text-fg2">
+            Check this before you send it. <b>You cannot change anything after you confirm.</b>
+          </p>
+          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            {parts.map((p, i) => (
+              <li key={p.code} className="flex items-start gap-2.5 text-sm leading-[1.45]">
+                <ExamMark state={rubrics(p).length === 0 ? 'waiting' : partDone(p) ? 'ok' : 'warn'} />
+                <span>
+                  {p.title} · {rubrics(p).length === 0 ? 'checked on the machine' : states[i] === 'done' ? 'answered' : 'you have not started it'}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {parts.some((p) => rubrics(p).some((r) => answers.state(r.code) === 'failed' || answers.state(r.code) === 'rejected')) && (
+            <p role="alert" className="m-0 text-sm font-semibold text-bad">
+              Some answers are not saved yet. Submitting sends what was last saved.
+            </p>
+          )}
+          <p className="m-0 text-[13px] leading-[1.55] text-muted">
+            <b>What happens next:</b> the fixes on the machine are checked after you submit, after a reboot (about 5 minutes). Then three why-questions, feedback only. A Not yet arrives by email right after the why-questions. A pass is checked by a person first, usually within one working day.
+          </p>
+          <div className="flex flex-col gap-2.5 md:flex-row">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setConfirming(false);
+                void change(() => answers.flushAll().then(submitAttempt));
+              }}
+              className={primaryBtn}
+            >
+              Submit the exam
+            </button>
+            <button type="button" data-autofocus onClick={() => setConfirming(false)} className={ghostBtn}>
+              Cancel, keep working
+            </button>
+          </div>
+        </ExamDialog>
+      )}
+      {lost && (
+        <ExamDialog title="Your exam machine stopped working" modal>
+          <p className="m-0 text-sm leading-[1.55] text-fg2">{LOST_MESSAGE}</p>
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                client.setQueryData(EXAM_CURRENT_KEY, null);
+                void client.invalidateQueries({ queryKey: EXAM_KEY });
+                void navigate(`/exam/${role}`);
+              }}
+              className={primaryBtn}
+            >
+              Start again
             </button>
           </div>
         </ExamDialog>
