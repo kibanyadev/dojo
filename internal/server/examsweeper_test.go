@@ -77,6 +77,7 @@ type accessRunner struct {
 	Runner
 	log     *[]string
 	keysErr error
+	discErr error
 	onKeys  func(keys []string)
 }
 
@@ -89,7 +90,18 @@ func (r accessRunner) SetKeys(_ context.Context, _ string, keys []string) error 
 }
 func (r accessRunner) Disconnect(context.Context, string) error {
 	*r.log = append(*r.log, "disconnect")
-	return nil
+	return r.discErr
+}
+
+func TestAFailedDisconnectStillRecordsTheKeyGone(t *testing.T) {
+	var log []string
+	acc := &ExamAccess{Store: &fakeAccessStore{log: &log, v: repo.ExamAccessView{State: "paused", Access: "open", RunnerID: "r"}}, Runner: accessRunner{log: &log, discErr: errors.New("down")}}
+	if _, err := acc.Sync(context.Background(), repo.ExamDue{}); err == nil {
+		t.Fatal("want the disconnect error")
+	}
+	if want := []string{"view", "keys:0", "disconnect", "record:paused:closed"}; !reflect.DeepEqual(log, want) {
+		t.Fatalf("log %v", log)
+	}
 }
 
 func due(n int) []repo.ExamDue { return make([]repo.ExamDue, n) }

@@ -36,13 +36,17 @@ type ExamStore interface {
 	StartExam(ctx context.Context, learner pgtype.UUID) (repo.ExamAttemptView, error)
 	ExamTerminal(ctx context.Context, learner pgtype.UUID) (repo.ExamTerminalTarget, error)
 	ExamTerminalStatus(ctx context.Context, learner, attempt pgtype.UUID) (repo.ExamTerminalStatus, error)
+	PauseExam(ctx context.Context, learner pgtype.UUID) (pgtype.UUID, error)
+	ResumeExam(ctx context.Context, learner pgtype.UUID) (pgtype.UUID, error)
 }
 
 // Exams serves the exam routes of design 3.13. Each answer comes from the session, never from the URL's learner.
 // Gateway, Terminals and Origin are the ones the lab routes use, built once in cmd/; nil Gateway leaves the ssh block
-// out and nil Terminals answers the terminal route 404.
+// out and nil Terminals answers the terminal route 404. Access is the one the sweeper uses, built once in cmd/; nil
+// leaves the machine to the sweeper's next pass.
 type Exams struct {
 	Store     ExamStore
+	Access    *ExamAccess
 	Gateway   *Gateway
 	Terminals TerminalDialer
 	Origin    string
@@ -449,5 +453,63 @@ func (e *Exams) cancel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "server_error")
 	default:
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// settle runs the runner step of a pause or resume (R56) and answers with the attempt. The state change has committed,
+// so a runner failure is logged and left to the sweeper's next pass; the learner is never failed by it.
+func (e *Exams) settle(w http.ResponseWriter, r *http.Request, learner, attempt pgtype.UUID) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), examAccessTimeout)
+	defer cancel()
+	if _, err := e.Access.Sync(ctx, repo.ExamDue{Learner: learner, Attempt: attempt}); err != nil {
+		slog.Error("exam access sync failed", "route", r.Pattern, "attempt", uuidText(attempt), "error", err)
+	}
+	cancel()
+	v, found, err := e.Store.CurrentExamAttempt(r.Context(), learner)
+	if err != nil || !found {
+		slog.Error("current exam attempt failed", "route", r.Pattern, "attempt", uuidText(attempt), "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"attempt": e.object(r.Context(), v)})
+}
+
+// pause serves POST /v1/exams/current/pause: the attempt's one pause (R56).
+func (e *Exams) pause(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	p, _ := principalOf(r.Context())
+	attempt, err := e.Store.PauseExam(context.WithoutCancel(r.Context()), p.learner)
+	switch {
+	case errors.Is(err, repo.ErrPauseUsed):
+		writeError(w, http.StatusConflict, "pause_used")
+	case errors.Is(err, repo.ErrNoPause):
+		writeError(w, http.StatusConflict, "no_pause")
+	case errors.Is(err, repo.ErrExamNotRunning):
+		writeError(w, http.StatusConflict, "exam_not_running")
+	case errors.Is(err, repo.ErrLearnerGone):
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+	case err != nil:
+		slog.Error("pause exam failed", "route", r.Pattern, "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+	default:
+		e.settle(w, r, p.learner, attempt)
+	}
+}
+
+// resume serves POST /v1/exams/current/resume: the deadline moves by the time paused and the key goes back (R56).
+func (e *Exams) resume(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	p, _ := principalOf(r.Context())
+	attempt, err := e.Store.ResumeExam(context.WithoutCancel(r.Context()), p.learner)
+	switch {
+	case errors.Is(err, repo.ErrExamNotPaused):
+		writeError(w, http.StatusConflict, "exam_not_paused")
+	case errors.Is(err, repo.ErrLearnerGone):
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+	case err != nil:
+		slog.Error("resume exam failed", "route", r.Pattern, "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+	default:
+		e.settle(w, r, p.learner, attempt)
 	}
 }
