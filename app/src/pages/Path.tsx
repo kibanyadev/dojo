@@ -136,6 +136,11 @@ function RoleRow({ role, status, hereTitle, hasExam, last }: { role: PathRole; s
           )
         )}
         {note && <div className="font-mono text-xs text-accentink">{note}</div>}
+        {status === 'here' && hasExam && role.tickets_total > 0 && role.tickets_passed >= role.tickets_total && (
+          <Link to={`/exam/${role.slug}`} className="flex min-h-11 w-fit items-center text-[13px] font-bold text-accentink">
+            Take the {role.title} exam
+          </Link>
+        )}
         {hasTickets && (
           <details className="group mt-1">
             <summary className="flex min-h-11 w-fit cursor-pointer items-center text-[13px] font-bold text-accentink">
