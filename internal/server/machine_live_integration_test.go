@@ -51,17 +51,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$`)
-	// The exam sweeper of the compose API (every transaction of it sets dojo.actor) must not move an attempt a test seeds
-	// by hand: clock start, resume, access, deadline submit, defend close, publication and the lost move all write it.
-	asOwner(t, `CREATE OR REPLACE FUNCTION it_quiet_exam() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  IF current_setting('application_name') = 'dojo-api' AND current_setting('dojo.actor', true) = 'exam_sweeper' THEN
-    RAISE EXCEPTION 'it_quiet_exam: the exam sweeper is quiet in this test';
-  END IF;
-  RETURN NEW;
-END $$`)
-	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_exam ON exam_attempts")
-	asOwner(t, "CREATE TRIGGER it_quiet_exam BEFORE UPDATE ON exam_attempts FOR EACH ROW EXECUTE FUNCTION it_quiet_exam()")
+	quietExam(t)
 	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_machines ON machines")
 	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_api ON machines")
 	asOwner(t, "CREATE TRIGGER it_quiet_machines BEFORE INSERT OR UPDATE ON machines FOR EACH ROW EXECUTE FUNCTION it_quiet_machines()")
@@ -250,4 +240,21 @@ func TestMachineWorkerStartToReadyToDestroyed(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &ev); err != nil || ev.Lab["state"] != "ended" || !bytes.Contains([]byte(out), []byte(`"end_reason":"canceled"`)) {
 		t.Fatalf("current after destroy: %s", out)
 	}
+}
+
+// quietExam keeps the exam sweeper and the scoring worker of the compose API (every transaction of either sets
+// dojo.actor) from moving an attempt a test seeds by hand: clock start, resume, access, deadline submit, defend close,
+// publication, the lost move and the scoring lease all write exam_attempts.
+func quietExam(t *testing.T) {
+	t.Helper()
+	asOwner(t, `CREATE OR REPLACE FUNCTION it_quiet_exam() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('application_name') = 'dojo-api' AND current_setting('dojo.actor', true) IN ('exam_sweeper', 'exam_scorer') THEN
+    RAISE EXCEPTION 'it_quiet_exam: the exam sweeper and the scoring worker are quiet in this test';
+  END IF;
+  RETURN NEW;
+END $$`)
+	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_exam ON exam_attempts")
+	asOwner(t, "CREATE TRIGGER it_quiet_exam BEFORE UPDATE ON exam_attempts FOR EACH ROW EXECUTE FUNCTION it_quiet_exam()")
+	t.Cleanup(func() { asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_exam ON exam_attempts") })
 }

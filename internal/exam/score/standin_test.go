@@ -1,0 +1,144 @@
+package score
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func fixture() Attempt {
+	return Attempt{
+		ID: "a1", PassItems: 2,
+		Items: []Item{
+			{Code: "fixes", Kind: "machine", Title: "Fixes"},
+			{Code: "reply", Kind: "rubric", Title: "Reply"},
+			{Code: "brief", Kind: "rubric", Title: "Brief"},
+		},
+		Rubrics: map[string][]Criterion{
+			"reply": {{ID: "cause", Text: "Names the cause", Required: true}, {ID: "tone", Text: "Polite", Required: false}},
+			"brief": {{ID: "scope", Text: "States the scope", Required: true}},
+		},
+		Answers: map[string]string{"reply": "The CAUSE was the queue.\nThanks.", "brief": ""},
+	}
+}
+
+func byCode(t *testing.T, rs []ItemResult) map[string]ItemResult {
+	t.Helper()
+	m := map[string]ItemResult{}
+	for _, r := range rs {
+		m[r.Code] = r
+	}
+	return m
+}
+
+func TestStandinScoresEachItem(t *testing.T) {
+	rs, err := Standin{}.Score(context.Background(), fixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 3 || rs[0].Code != "fixes" || rs[1].Code != "reply" || rs[2].Code != "brief" {
+		t.Fatalf("order: %+v", rs)
+	}
+	m := byCode(t, rs)
+	if !m["fixes"].Passed || !m["reply"].Passed || m["brief"].Passed {
+		t.Fatalf("passed: %+v", rs)
+	}
+	if Passed(rs) != 2 {
+		t.Fatalf("count %d", Passed(rs))
+	}
+	if m["reply"].LearnerSummary != "Met the bar." || m["brief"].LearnerSummary != "Did not meet the bar yet." {
+		t.Fatalf("summaries: %q %q", m["reply"].LearnerSummary, m["brief"].LearnerSummary)
+	}
+	var doc struct {
+		Criteria []struct {
+			ID       string `json:"id"`
+			Met      bool   `json:"met"`
+			Evidence string `json:"evidence"`
+		} `json:"criteria"`
+	}
+	if err := json.Unmarshal(m["reply"].RubricResult, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Criteria) != 2 || doc.Criteria[0].ID != "cause" || !doc.Criteria[0].Met || doc.Criteria[0].Evidence != "The CAUSE was the queue." ||
+		doc.Criteria[1].Met || doc.Criteria[1].Evidence != "" {
+		t.Fatalf("criteria: %s", m["reply"].RubricResult)
+	}
+	if m["reply"].InternalOutput != "standin: cause" {
+		t.Fatalf("internal: %q", m["reply"].InternalOutput)
+	}
+	if string(m["fixes"].RubricResult) != "{}" {
+		t.Fatalf("machine rubric result: %s", m["fixes"].RubricResult)
+	}
+}
+
+func TestStandinRequiredCriteriaDecide(t *testing.T) {
+	a := fixture()
+	a.Answers["reply"] = "tone only, polite words"
+	rs, err := Standin{}.Score(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byCode(t, rs)["reply"].Passed {
+		t.Fatal("an optional criterion alone must not pass")
+	}
+	a.Answers["reply"] = "cause"
+	if rs, _ = (Standin{}).Score(context.Background(), a); !byCode(t, rs)["reply"].Passed {
+		t.Fatal("every required criterion met must pass")
+	}
+	a.Answers["reply"] = "because"
+	if rs, _ = (Standin{}).Score(context.Background(), a); byCode(t, rs)["reply"].Passed {
+		t.Fatal("a criterion id must match as a whole word")
+	}
+}
+
+func TestStandinMachineMarker(t *testing.T) {
+	a := fixture()
+	a.Answers["brief"] = "scope [[standin:fixes-fail]]"
+	rs, err := Standin{}.Score(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byCode(t, rs)
+	if m["fixes"].Passed || m["fixes"].LearnerSummary != "Did not meet the bar yet." {
+		t.Fatalf("fixes: %+v", m["fixes"])
+	}
+}
+
+func TestStandinFailures(t *testing.T) {
+	a := fixture()
+	a.Answers["reply"] = "cause [[standin:error]]"
+	if _, err := (Standin{}).Score(context.Background(), a); err == nil {
+		t.Fatal("the error marker must fail the score")
+	}
+	a = fixture()
+	delete(a.Rubrics, "brief")
+	if _, err := (Standin{}).Score(context.Background(), a); err == nil {
+		t.Fatal("a rubric item with no rubric must fail the score")
+	}
+	a = fixture()
+	a.Items = append(a.Items, Item{Code: "x", Kind: "other"})
+	if _, err := (Standin{}).Score(context.Background(), a); err == nil {
+		t.Fatal("an unknown kind must fail the score")
+	}
+}
+
+func TestStandinAnswerOverTheTokenCapFailsTheItem(t *testing.T) {
+	a := fixture()
+	a.Answers["reply"] = strings.Repeat("cause ", 5000)
+	rs, err := (Standin{}).Score(context.Background(), a)
+	if err != nil {
+		t.Fatalf("a deterministic cap must not fail the score: %v", err)
+	}
+	if r := byCode(t, rs)["reply"]; r.Passed || r.LearnerSummary != "Did not meet the bar yet." {
+		t.Fatalf("reply: %+v", r)
+	}
+}
+
+func TestStandinHonorsCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (Standin{}).Score(ctx, fixture()); err == nil {
+		t.Fatal("a canceled context must fail")
+	}
+}
