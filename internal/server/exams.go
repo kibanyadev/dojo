@@ -149,6 +149,10 @@ func examAttemptObject(v repo.ExamAttemptView, now time.Time) examAttemptView {
 		out.Defend = examDefendObject(v.Defend)
 	}
 	switch r.State {
+	case "published", "appealed":
+		if v.Result != nil {
+			out.Result = examResultObject(v.Result)
+		}
 	case "preflight":
 		out.Preflight = examPreflightLines(v)
 	case "grade_pending":
@@ -159,6 +163,22 @@ func examAttemptObject(v repo.ExamAttemptView, now time.Time) examAttemptView {
 		out.Result = map[string]any{"result": "not_counted", "lost_at": timePtr(r.LostAt)}
 	}
 	return out
+}
+
+type examResultItem struct {
+	Code    string `json:"code"`
+	Title   string `json:"title"`
+	Passed  bool   `json:"passed"`
+	Summary string `json:"summary"`
+}
+
+func examResultObject(r *repo.ExamResult) map[string]any {
+	items := make([]examResultItem, 0, len(r.Items))
+	for _, it := range r.Items {
+		items = append(items, examResultItem{Code: it.Code, Title: it.Title, Passed: it.Passed, Summary: it.Summary})
+	}
+	return map[string]any{"result": r.Result, "items_passed": r.ItemsPassed, "pass_items": r.PassItems,
+		"published_at": timePtr(r.PublishedAt), "retry_after": timePtr(r.RetryAfter), "items": items}
 }
 
 // examMachine is the attempt's machine block: the lab object's steps and state, and the gateway while it is reachable.

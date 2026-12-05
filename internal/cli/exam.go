@@ -179,7 +179,7 @@ func (a *App) examCheck(ctx context.Context, role string, testOut bool) error {
 	if err := json.Unmarshal(r.body, &rules); err != nil {
 		return fmt.Errorf("the Dojo API sent an answer dojo cannot read: %w", err)
 	}
-	if c := rules.Current; c != nil && c.State != "preflight" {
+	if c := rules.Current; c != nil && examOpenState(c.State) {
 		fmt.Fprintln(a.Out, "You already have an exam open. Run dojo exam to connect, or dojo status to see where it is.")
 		return nil
 	}
@@ -202,6 +202,15 @@ func (a *App) examCheck(ctx context.Context, role string, testOut bool) error {
 	}
 	fmt.Fprintf(a.Out, "Ready. Start the exam on %s/app/exam/%s when you have %s.\n", a.telemetryAPI(), url.PathEscape(role), examHours(rules))
 	return nil
+}
+
+// examOpenState is a state that holds the exam slot; ended and appealed attempts leave the call to the eligibility rules.
+func examOpenState(state string) bool {
+	switch state {
+	case "preparing", "running", "paused", "submitted", "grade_pending":
+		return true
+	}
+	return false
 }
 
 // openPreflight creates or reuses the preflight attempt and reports this computer's lines to it.
