@@ -13,6 +13,7 @@ import { enablePush } from './lib/push';
 import { Notifications } from './pages/Notifications';
 import { YourAI } from './pages/YourAI';
 import { PathPage } from './pages/Path';
+import { RecordPage } from './pages/Record';
 import { PracticePage } from './pages/Practice';
 import { SignInPage } from './pages/SignIn';
 import { TicketPage } from './pages/Ticket';
@@ -143,6 +144,15 @@ export function PathRoute() {
   if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
   if (me.data === null) return <Navigate to="/signin" replace />;
   return <PathPage me={me.data} />;
+}
+
+// /app/record: same guard as /app.
+export function RecordRoute() {
+  const me = useMe();
+  if (me.isPending) return <Loading />;
+  if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
+  if (me.data === null) return <Navigate to="/signin" replace />;
+  return <RecordPage me={me.data} />;
 }
 
 // /app/practice: same guard as /app.
