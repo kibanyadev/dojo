@@ -1,5 +1,6 @@
 import { Navigate, type RouteObject } from 'react-router';
-import { App, CelebrateRoute, ExamRoute, InboxRoute, LabRoute, MachinesRoute, NotificationsRoute, PathRoute, PracticeRoute, QuizRoute, SettingsRoute, SignInRoute, StartRoute, StartStepRoute, StoryRoute, TicketRoute, TodayRoute, WritingRoute, YourAIRoute } from './App';
+import { App, CelebrateRoute, ExamRoute, InboxRoute, LabRoute, MachinesRoute, NotificationsRoute, PathRoute, PracticeRoute, QuizRoute, RecordRoute, SettingsRoute, SignInRoute, StartRoute, StartStepRoute, StoryRoute, TicketRoute, TodayRoute, WritingRoute, YourAIRoute } from './App';
+import { PublicRecordPage } from './pages/PublicRecord';
 import { AnalyticsLayout, type PageHandle } from './components/AnalyticsLayout';
 
 const page = (pattern: string): PageHandle => ({ page: pattern });
@@ -16,6 +17,7 @@ export const routes: RouteObject[] = [
       { path: '/settings/notifications', element: <NotificationsRoute />, handle: page('/settings/notifications') },
       { path: '/settings/ai', element: <YourAIRoute />, handle: page('/settings/ai') },
       { path: '/path', element: <PathRoute />, handle: page('/path') },
+      { path: '/record', element: <RecordRoute />, handle: page('/record') },
       { path: '/practice', element: <PracticeRoute />, handle: page('/practice') },
       { path: '/inbox', element: <InboxRoute />, handle: page('/inbox') },
       { path: '/celebrate/:id', element: <CelebrateRoute />, handle: page('/celebrate/:id') },
@@ -23,6 +25,7 @@ export const routes: RouteObject[] = [
       { path: '/exam/:role', element: <ExamRoute screen="rules" />, handle: page('/exam/:role') },
       { path: '/exam/:role/machine', element: <ExamRoute screen="machine" />, handle: page('/exam/:role/machine') },
       { path: '/exam/:role/day', element: <ExamRoute screen="day" />, handle: page('/exam/:role/day') },
+      { path: '/exam/:role/result', element: <ExamRoute screen="result" />, handle: page('/exam/:role/result') },
       { path: '/lab', element: <LabRoute />, handle: page('/lab') },
       { path: '/story/*', element: <StoryRoute />, handle: page('/story/*') },
       { path: '/quiz/*', element: <QuizRoute />, handle: page('/quiz/*') },
@@ -37,3 +40,6 @@ export const routes: RouteObject[] = [
     ],
   },
 ];
+
+// The shared record lives at /r/:token, outside /app: no analytics layout, no session read, no page view.
+export const publicRecordRoutes: RouteObject[] = [{ path: '/r/:token', element: <PublicRecordPage /> }];

@@ -90,6 +90,7 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
   const [leaving, setLeaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [lost, setLost] = useState(false);
+  const [unsaved, setUnsaved] = useState(false);
   const phone = useMobile();
   const submitBtn = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
@@ -103,6 +104,8 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
   const left = examLeft(attempt, receivedAt, now);
   const expired = !paused && left === 0;
   const warn = !paused && left !== null ? warningFor(left) : null;
+  // A pause or the deadline ends the choice to submit: close the confirm so it cannot send over them.
+  if ((paused || expired) && confirming) setConfirming(false);
   if (warn !== null && !seen[warn]) setSeen({ ...seen, [warn]: { at: hhmm(now), read: false } });
 
   useEffect(() => {
@@ -130,7 +133,7 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
   const part = parts.find((p) => p.code === open);
   const states: PartState[] = parts.map((p) => (partDone(p) ? 'done' : p.code === open ? 'current' : 'todo'));
 
-  async function change(call: () => Promise<ExamResult>) {
+  async function change(call: () => Promise<ExamResult>, then?: () => void) {
     if (sending.current) return;
     sending.current = true;
     setBusy(true);
@@ -140,6 +143,7 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
     setBusy(false);
     if (result.ok) {
       if (result.attempt) client.setQueryData(EXAM_CURRENT_KEY, result.attempt);
+      then?.();
       return;
     }
     if (result.reason === 'signed_out') client.setQueryData(ME_KEY, null);
@@ -148,6 +152,18 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
       if (result.reason !== 'rate_limited' && result.reason !== 'failed') void client.invalidateQueries({ queryKey: EXAM_KEY });
       setProblem(EXAM_MESSAGES[result.reason]);
     }
+  }
+  async function send() {
+    if (sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    await answers.flushAll();
+    sending.current = false;
+    setBusy(false);
+    if (answers.unsaved()) return setUnsaved(true);
+    setUnsaved(false);
+    setConfirming(false);
+    void change(submitAttempt, () => void navigate(`/exam/${role}/result`));
   }
   const toggleClock = (hide: boolean) => {
     setHidden(hide);
@@ -291,7 +307,7 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
               <div className={card}>
                 <div className="text-base font-extrabold">Done?</div>
                 <p className="m-0 text-sm leading-[1.55] text-fg2">Submit when you are happy with every part. You will see a summary first. Nothing can change after you confirm.</p>
-                <button ref={submitBtn} type="button" disabled={busy || locked} onClick={() => setConfirming(true)} className={primaryBtn}>
+                <button ref={submitBtn} type="button" disabled={busy || locked} onClick={() => { setUnsaved(false); setConfirming(true); }} className={primaryBtn}>
                   Submit the exam
                 </button>
               </div>
@@ -337,9 +353,9 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
               </li>
             ))}
           </ul>
-          {parts.some((p) => rubrics(p).some((r) => answers.state(r.code) === 'failed' || answers.state(r.code) === 'rejected')) && (
+          {(unsaved || parts.some((p) => rubrics(p).some((r) => answers.state(r.code) === 'failed' || answers.state(r.code) === 'rejected'))) && (
             <p role="alert" className="m-0 text-sm font-semibold text-bad">
-              Some answers are not saved yet. Submitting sends what was last saved.
+              Some answers are not saved yet. Wait until every box says Saved, or reload the page if a box asks you to, then submit again.
             </p>
           )}
           <p className="m-0 text-[13px] leading-[1.55] text-muted">
@@ -349,10 +365,7 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
             <button
               type="button"
               disabled={busy}
-              onClick={() => {
-                setConfirming(false);
-                void change(() => answers.flushAll().then(submitAttempt));
-              }}
+              onClick={() => void send()}
               className={primaryBtn}
             >
               Submit the exam
@@ -437,6 +450,7 @@ export function DayPage() {
     );
   }
   if (attempt?.state === 'preparing') return <Navigate to={`/exam/${role}/machine`} replace />;
+  if (attempt && ['submitted', 'grade_pending', 'published', 'appealed', 'voided', 'lost'].includes(attempt.state)) return <Navigate to={`/exam/${role}/result`} replace />;
   if (!attempt || (attempt.state !== 'running' && attempt.state !== 'paused')) return <Navigate to={`/exam/${role}`} replace />;
   const extra = attempt.time_factor > 1 && rules.data ? hoursMinutes(rules.data.duration_s * attempt.time_factor) : '';
   return <Day key={attempt.id} role={role} attempt={attempt} receivedAt={current.dataUpdatedAt} extra={extra} />;
