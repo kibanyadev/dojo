@@ -128,7 +128,7 @@ export async function stopLab(): Promise<LabResult> {
 }
 
 /** Share of the progress bar: a done step counts one, the active one half, a skipped one nothing at all. */
-export function labProgress(lab: HostedLab): number {
+export function labProgress(lab: Pick<HostedLab, 'state' | 'steps'>): number {
   if (lab.state === 'ready') return 100;
   const steps = lab.steps.filter((s) => s.state !== 'skipped');
   if (steps.length === 0) return 0;
