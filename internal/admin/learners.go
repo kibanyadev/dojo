@@ -87,6 +87,7 @@ type LearnerView struct {
 	History     []HistoryRow
 	Hosted      HostedHours
 	Machine     *MachineView
+	Attempts    []AttemptRow
 }
 
 // HistoryRow is one admin_audit row that targets the learner.
@@ -125,6 +126,11 @@ type LearnerStore interface {
 	// Delete deletes the learner through delete_learner and writes the audit row in one transaction.
 	// ErrNotFound (no such learner, also a repeat) and errBadReason write nothing.
 	Delete(ctx context.Context, op Operator, id, reason string) error
+	// Attempt reads one attempt of the learner for the void page, without an audit row. ErrNotFound for none.
+	Attempt(ctx context.Context, learnerID, attemptID string) (AttemptRow, error)
+	// VoidAttempt voids the attempt through void_attempt and writes the audit row in one transaction.
+	// ErrAttemptChanged (expectedState is stale, or the attempt is voided or lost) and errBadVoidReason write nothing.
+	VoidAttempt(ctx context.Context, op Operator, learnerID, attemptID, expectedState, reason string) error
 	// Search returns up to searchLimit learners matching query on field and audits learner.search with
 	// the field only. more is true when there were further matches.
 	Search(ctx context.Context, op Operator, field, query, reason string) (found []LearnerSummary, more bool, err error)
@@ -240,6 +246,9 @@ func (s PGLearners) View(ctx context.Context, op Operator, id, reason string) (L
 			return err
 		}
 		if err := hosted(ctx, tx, &v); err != nil {
+			return err
+		}
+		if err := attempts(ctx, tx, &v); err != nil {
 			return err
 		}
 		return history(ctx, tx, &v)
@@ -412,8 +421,14 @@ var learnerPage = template.Must(template.New("learner").Parse(layoutTemplates + 
 <tbody>{{range .V.History}}<tr><td>{{.When}}</td><td>{{.Operator}}</td><td>{{.Label}}</td><td>{{if .Reason}}{{.Reason}}{{else}}-{{end}}</td></tr>
 {{end}}</tbody></table></div>{{else}}<p>No operator has acted on this learner yet.</p>{{end}}
 </section>
+<section class="card" aria-labelledby="attempts"><h2 id="attempts">Exam attempts</h2>
+{{if .V.Attempts}}<div class="table-wrap" role="region" aria-label="Exam attempts" tabindex="0"><table><caption>Newest first. Times are UTC.</caption>
+<thead><tr><th scope="col">Role</th><th scope="col">Work day</th><th scope="col">State</th><th scope="col">Started</th><th scope="col">Submitted</th><th scope="col">Result</th><th scope="col">Retry after</th><th scope="col">Action</th></tr></thead>
+<tbody>{{range .V.Attempts}}<tr><td>{{.Role}}</td><td>{{if .Variant}}{{.Variant}}{{else}}-{{end}}</td><td>{{.StateLabel}}</td><td>{{.StartedAt}}</td><td>{{.SubmittedAt}}</td><td>{{.ResultLabel}}</td><td>{{.RetryDate}}</td><td>{{if .CanVoid}}<a href="/learners/{{$.V.ID}}/attempts/{{.ID}}/void">Void</a>{{else}}-{{end}}</td></tr>
+{{end}}</tbody></table></div>{{else}}<p>No exam attempts yet.</p>{{end}}
+</section>
 <section class="card" aria-labelledby="later"><h2 id="later">Not available yet</h2>
-<p class="hint">Plan, comps, exam attempts, devices and the last doctor report.</p></section>
+<p class="hint">Plan, comps, devices and the last doctor report.</p></section>
 {{template "foot" .}}`))
 
 type fieldOption struct{ Value, Label string }
