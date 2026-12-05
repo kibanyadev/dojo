@@ -1,5 +1,5 @@
 import { Navigate, type RouteObject } from 'react-router';
-import { App, CelebrateRoute, InboxRoute, LabRoute, MachinesRoute, NotificationsRoute, PathRoute, PracticeRoute, QuizRoute, SettingsRoute, SignInRoute, StartRoute, StartStepRoute, StoryRoute, TicketRoute, TodayRoute, WritingRoute, YourAIRoute } from './App';
+import { App, CelebrateRoute, ExamRoute, InboxRoute, LabRoute, MachinesRoute, NotificationsRoute, PathRoute, PracticeRoute, QuizRoute, SettingsRoute, SignInRoute, StartRoute, StartStepRoute, StoryRoute, TicketRoute, TodayRoute, WritingRoute, YourAIRoute } from './App';
 import { AnalyticsLayout, type PageHandle } from './components/AnalyticsLayout';
 
 const page = (pattern: string): PageHandle => ({ page: pattern });
@@ -20,6 +20,8 @@ export const routes: RouteObject[] = [
       { path: '/inbox', element: <InboxRoute />, handle: page('/inbox') },
       { path: '/celebrate/:id', element: <CelebrateRoute />, handle: page('/celebrate/:id') },
       { path: '/t/*', element: <TicketRoute />, handle: page('/t/*') },
+      { path: '/exam/:role', element: <ExamRoute screen="rules" />, handle: page('/exam/:role') },
+      { path: '/exam/:role/machine', element: <ExamRoute screen="machine" />, handle: page('/exam/:role/machine') },
       { path: '/lab', element: <LabRoute />, handle: page('/lab') },
       { path: '/story/*', element: <StoryRoute />, handle: page('/story/*') },
       { path: '/quiz/*', element: <QuizRoute />, handle: page('/quiz/*') },
