@@ -121,6 +121,11 @@ func run(args []string) error {
 	go server.RunReviewWorker(ctx, &server.ReviewWorker{Store: store, Adapter: adapter,
 		Enabled: server.NewReviewsEnabled(store.Queries(), flagTTL), Batch: reviewBatch}, reviewEvery)
 
+	examScorer, err := server.ParseExamScorer(os.Getenv)
+	if err != nil {
+		return err
+	}
+
 	runner, err := server.ParseRunner(os.Getenv)
 	if err != nil {
 		return err
@@ -157,6 +162,7 @@ func run(args []string) error {
 	}
 
 	go server.RunExamSweeper(ctx, &server.ExamSweeper{Store: store, Access: examAccess})
+	go server.RunExamScoreWorker(ctx, &server.ExamScoreWorker{Store: store, Scorer: examScorer})
 
 	pushCfg, err := server.ParsePush(os.Getenv)
 	if err != nil {

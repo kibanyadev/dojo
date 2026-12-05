@@ -17,6 +17,7 @@
 !internal/catalog
 !internal/exam/limits
 !internal/exam/eligibility
+!internal/exam/score
 !internal/catalogload
 !cmd/fake-github
 !internal/fakegithub
