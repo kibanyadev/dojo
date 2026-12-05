@@ -9,6 +9,7 @@ import { READ_MESSAGES, ReadError } from '../../lib/read';
 import { Mentor } from '../../components/Mentor';
 import { Headline } from '../Today';
 import { Defend } from './Defend';
+import { Published } from './Published';
 
 const card = 'flex flex-col gap-3 rounded-2xl border border-line bg-surface p-5';
 const primaryBtn = 'inline-flex h-11 items-center justify-center rounded-[10px] border-0 bg-accent px-[18px] text-[15px] font-bold text-accentfg no-underline';
@@ -88,7 +89,7 @@ function Ended({ title, children, role }: { title: string; children: ReactNode; 
   );
 }
 
-/** `/exam/:role/result` (technical-design 3.13): defend, the waits, voided and lost. A published result is built in PR 22b. */
+/** `/exam/:role/result` (technical-design 3.13): defend, the waits, the published result, voided and lost. */
 export function ResultPage() {
   const { role = '' } = useParams();
   const client = useQueryClient();
@@ -100,7 +101,7 @@ export function ResultPage() {
 
   const names = (rules.data?.parts ?? []).map((p) => p.title);
   const frame = (body: ReactNode, note = '') => (
-    <ExamFrame role={role} parts={names} states={names.map(() => 'done' as const)} clock="submitted" note={note} leave={false}>
+    <ExamFrame role={role} parts={names} states={names.map(() => 'done' as const)} clock={attempt?.state === 'published' || attempt?.state === 'appealed' ? 'result' : 'submitted'} note={note} leave={false}>
       {body}
     </ExamFrame>
   );
@@ -119,7 +120,7 @@ export function ResultPage() {
   if (!attempt || attempt.state === 'preflight') return <Navigate to={`/exam/${role}`} replace />;
   if (attempt.state === 'preparing') return <Navigate to={`/exam/${role}/machine`} replace />;
   if (attempt.state === 'running' || attempt.state === 'paused') return <Navigate to={`/exam/${role}/day`} replace />;
-  if (attempt.state === 'published' || attempt.state === 'appealed') return <Navigate to="/today" replace />;
+  if (attempt.state === 'published' || attempt.state === 'appealed') return frame(<Published attempt={attempt} />);
   if (attempt.state === 'lost') {
     return frame(
       <Ended title="Your exam machine stopped working." role={role}>

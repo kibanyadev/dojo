@@ -76,10 +76,22 @@ export interface ExamDefend {
   closed: boolean;
 }
 
-/** `result` of a grade_pending, voided or lost attempt (3.13); a published one is built in PR 22b. */
+export interface ExamResultItem {
+  code: string;
+  title: string;
+  passed: boolean;
+  summary: string;
+}
+
+/** `result` of an attempt (3.13): pending, voided and lost carry only `result`; a published or appealed one carries the rest. */
 export interface ExamResultBlock {
   result: string;
   lost_at?: string | null;
+  items_passed?: number;
+  pass_items?: number;
+  published_at?: string | null;
+  retry_after?: string | null;
+  items?: ExamResultItem[];
 }
 
 /** The attempt object up to the machine block (3.13); later states add fields. */
@@ -103,10 +115,21 @@ export interface ExamAttempt {
 export const fetchRules = (role: string) => getJSON<ExamRules>(`/v1/exams/${encodeURIComponent(role)}`);
 export const fetchExamAttempt = async () => (await getJSON<{ attempt: ExamAttempt | null }>('/v1/exams/current')).attempt;
 
+export const EXAM_POLL_MS = 10_000;
+
+/** Poll while the result is still coming: submitted with defend over, or waiting on a person. */
+export function examPollInterval(a: ExamAttempt | null | undefined, now = Date.now()): number | false {
+  if (!a) return false;
+  if (a.state === 'grade_pending') return EXAM_POLL_MS;
+  if (a.state !== 'submitted') return false;
+  const d = a.defend;
+  return !d || d.closed || Date.parse(d.closes_at) <= now ? EXAM_POLL_MS : false;
+}
+
 /** The rules and the learner's attempt for one role; an attempt of another role reads as none. */
 export function useExam(role: string) {
   const rules = useQuery({ queryKey: examRulesKey(role), queryFn: () => fetchRules(role), retry: false });
-  const current = useQuery({ queryKey: EXAM_CURRENT_KEY, queryFn: fetchExamAttempt, retry: false });
+  const current = useQuery({ queryKey: EXAM_CURRENT_KEY, queryFn: fetchExamAttempt, retry: false, refetchInterval: (q) => examPollInterval(q.state.data) });
   const attempt = current.data?.role === role ? current.data : null;
   return { rules, current, attempt };
 }
