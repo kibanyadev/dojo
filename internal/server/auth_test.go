@@ -43,6 +43,7 @@ type fakeSessions struct {
 	updates   []repo.UpdateLearnerProfileParams
 	updateErr error
 
+	examOpen  bool
 	emails    []string // addresses SetLearnerEmail stored
 	firstSeen int      // MarkFirstRunSeen calls that changed the learner
 

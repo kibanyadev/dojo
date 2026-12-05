@@ -27,6 +27,7 @@ type CatalogStore interface {
 	ListLearnerBeltMarks(ctx context.Context, learnerID pgtype.UUID) ([]repo.ListLearnerBeltMarksRow, error)
 	ListLearnerTicketStates(ctx context.Context, learnerID pgtype.UUID) ([]repo.ListLearnerTicketStatesRow, error)
 	ListLearnerCompletedItems(ctx context.Context, learnerID pgtype.UUID) ([]string, error)
+	ListLearnerRolePasses(ctx context.Context, learnerID pgtype.UUID) ([]string, error)
 	ListLearnerActivityDays(ctx context.Context, arg repo.ListLearnerActivityDaysParams) ([]repo.ListLearnerActivityDaysRow, error)
 	GetLearnerFirstRun(ctx context.Context, learnerID pgtype.UUID) (repo.GetLearnerFirstRunRow, error)
 	CountLearnerPasses(ctx context.Context, learnerID pgtype.UUID) (int32, error)
@@ -169,32 +170,37 @@ func (a Auth) path(w http.ResponseWriter, r *http.Request) {
 // loadPath reads the catalog and the caller's progress and returns the path, plus when each
 // ticket was last seen.
 func (a Auth) loadPath(r *http.Request) (pathResponse, map[string]time.Time, error) {
-	p, _ := principalOf(r.Context())
-	c, s := a.Catalog, r.Context()
+	return a.loadPathFor(r.Context(), principalLearner(r))
+}
+
+// loadPathFor is loadPath for any learner, which the public record needs.
+func (a Auth) loadPathFor(s context.Context, learner pgtype.UUID) (pathResponse, map[string]time.Time, error) {
+	c := a.Catalog
 	paths, err1 := c.ListCatalogPaths(s)
 	roles, err2 := c.ListCatalogRoles(s)
 	prs, err3 := c.ListCatalogPathRoles(s)
 	items, err4 := c.ListCatalogItems(s)
-	prog, err5 := c.ListLearnerTicketStates(s, p.learner)
-	done, err7 := c.ListLearnerCompletedItems(s, p.learner)
-	chosen, err6 := c.GetLearnerChosenPathSlug(s, p.learner)
+	prog, err5 := c.ListLearnerTicketStates(s, learner)
+	done, err7 := c.ListLearnerCompletedItems(s, learner)
+	passes, err8 := c.ListLearnerRolePasses(s, learner)
+	chosen, err6 := c.GetLearnerChosenPathSlug(s, learner)
 	if errors.Is(err6, pgx.ErrNoRows) {
 		chosen, err6 = "", nil
 	}
-	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7); err != nil {
+	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8); err != nil {
 		return pathResponse{}, nil, err
 	}
 	seen := make(map[string]time.Time, len(prog))
 	for _, x := range prog {
 		seen[x.ItemID] = x.LastSeenAt.Time
 	}
-	return buildPath(paths, roles, prs, items, prog, done, chosen), seen, nil
+	return buildPath(paths, roles, prs, items, prog, done, passes, chosen), seen, nil
 }
 
 // buildPath is the learner's path with their ticket state, shared by GET /v1/path and /v1/today.
 // chosenSlug is the learner's available chosen path, empty when there is none.
 func buildPath(paths []repo.ListCatalogPathsRow, roles []repo.ListCatalogRolesRow, prs []repo.ListCatalogPathRolesRow,
-	items []repo.ListCatalogItemsRow, prog []repo.ListLearnerTicketStatesRow, done []string, chosenSlug string) pathResponse {
+	items []repo.ListCatalogItemsRow, prog []repo.ListLearnerTicketStatesRow, done, passes []string, chosenSlug string) pathResponse {
 	out := pathResponse{Roles: []pathRole{}}
 	var chosen *repo.ListCatalogPathsRow
 	for i := range paths {
@@ -228,6 +234,10 @@ func buildPath(paths []repo.ListCatalogPathsRow, roles []repo.ListCatalogRolesRo
 		if i.Kind == "ticket" {
 			tickets[i.Role] = append(tickets[i.Role], i)
 		}
+	}
+	rolePassed := make(map[string]bool, len(passes))
+	for _, slug := range passes {
+		rolePassed[slug] = true
 	}
 	isDone := make(map[string]bool, len(done))
 	for _, id := range done {
@@ -264,8 +274,8 @@ func buildPath(paths []repo.ListCatalogPathsRow, roles []repo.ListCatalogRolesRo
 		}
 		pr.TicketsTotal = len(pr.Items)
 		pr.Locked = chosen.Status == "planned" || pr.TicketsTotal == 0
-		// Tickets alone pass only a role with no exam; an exam role waits for role_passes (M5).
-		pr.Passed = !role.HasExam && pr.TicketsTotal > 0 && pr.TicketsPassed == pr.TicketsTotal
+		// Tickets alone pass only a role with no exam; an exam role is passed by its role_passes row (design 3.13).
+		pr.Passed = role.HasExam && rolePassed[role.Slug] || !role.HasExam && pr.TicketsTotal > 0 && pr.TicketsPassed == pr.TicketsTotal
 		out.Roles = append(out.Roles, pr)
 	}
 	return out

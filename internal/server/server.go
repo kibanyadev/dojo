@@ -97,6 +97,13 @@ func New(ready Readiness, auth Auth, limits *RateLimits, signin *SignIn, cli *CL
 		mux.HandleFunc("POST "+examsPath+"/current/start", requireSession(auth.Exams.begin))
 		mux.HandleFunc("DELETE "+examsPath+"/current", requireSession(auth.Exams.cancel))
 	}
+	if auth.Record != nil && auth.Catalog != nil {
+		mux.HandleFunc("GET "+recordPath, requireSession(auth.record))
+		mux.HandleFunc("PUT "+recordPath+"/share", requireSession(auth.putShare))
+		mux.HandleFunc("PUT "+recordPath+"/items/{ref...}", requireSession(auth.putItem))
+		mux.HandleFunc("PUT "+recordPath+"/name", requireSession(auth.putName))
+		mux.HandleFunc("GET "+recordsPath, auth.publicRecord)
+	}
 	if auth.Stream != nil {
 		mux.HandleFunc("GET "+streamPath, auth.stream)
 	}

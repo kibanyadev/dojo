@@ -49,6 +49,10 @@ const (
 	labsIPBurst = 30
 	labsIPPer   = time.Hour
 
+	// The public record (design 3.13, R64): 60 a minute per client IP, hits and misses alike.
+	recordsBurst = 60
+	recordsPer   = time.Minute
+
 	maxKeys    = 50_000
 	sweepEvery = 30 * time.Second
 	// capSweepEvery bounds how often a full table is swept before evicting.
@@ -162,7 +166,9 @@ type RateLimits struct {
 	Callback Limiter
 	// Terminal is keyed by learner id and is taken inside GET /v1/labs/current/terminal, after the Origin check.
 	Terminal Limiter
-	Hops     int
+	// Records is keyed by client IP and covers GET /v1/records/{token}.
+	Records Limiter
+	Hops    int
 }
 
 // NewRateLimits returns the in-memory limits with the production constants.
@@ -181,6 +187,7 @@ func NewRateLimits(hops int) *RateLimits {
 		Stream:        newMemLimiter(streamBurst, readPer, maxKeys, time.Now),
 		Callback:      newMemLimiter(authBurst, authPer, maxKeys, time.Now),
 		Terminal:      newMemLimiter(terminalBurst, terminalPer, maxKeys, time.Now),
+		Records:       newMemLimiter(recordsBurst, recordsPer, maxKeys, time.Now),
 		Hops:          hops,
 	}
 }
@@ -230,6 +237,8 @@ func (rl *RateLimits) wrap(mux *http.ServeMux, next http.Handler) http.Handler {
 			} else {
 				lim = rl.Telemetry
 			}
+		case rl.Records != nil && pattern == "GET "+recordsPath:
+			lim = rl.Records
 		case rl.Stream != nil && pattern == "GET "+streamPath:
 			if p, authed := principalOf(r.Context()); authed && !p.bearer {
 				lim, key = rl.Stream, "learner:"+p.learner.String()
@@ -321,7 +330,7 @@ func isInboxWrite(pattern string) bool {
 func isLearnerRead(pattern string) bool {
 	return pattern == "GET /v1/catalog" || pattern == "GET /v1/path" || pattern == "GET /v1/today" ||
 		pattern == "GET /v1/activity" || pattern == "GET /v1/practice" || pattern == "GET /v1/checks" || pattern == "GET /v1/belt" || pattern == "GET "+onboardingPath ||
-		pattern == "GET "+labsPath+"/current" || pattern == "GET "+examsPath+"/{role}" || pattern == "GET "+examsPath+"/current" || pattern == "GET "+pushKeyPath || pattern == "GET "+pushSubsPath || pattern == "GET "+notificationsPath
+		pattern == "GET "+labsPath+"/current" || pattern == "GET "+examsPath+"/{role}" || pattern == "GET "+examsPath+"/current" || pattern == "GET "+pushKeyPath || pattern == "GET "+pushSubsPath || pattern == "GET "+notificationsPath || pattern == "GET "+recordPath
 }
 
 // isLearnerWrite reports the routed patterns that take the per-learner write budget.
@@ -329,7 +338,7 @@ func isLearnerWrite(pattern string) bool {
 	switch pattern {
 	case "PATCH /v1/me", "DELETE /v1/me", "DELETE /v1/me/devices/{id}", "POST " + pushSubsPath, "DELETE " + pushSubsPath + "/{id}", "PUT " + notificationsPath, "DELETE " + labsPath + "/current",
 		"POST " + examsPath + "/{role}/attempts", "PUT " + examsPath + "/current/preflight", "DELETE " + examsPath + "/current",
-		"POST " + examsPath + "/current/start":
+		"POST " + examsPath + "/current/start", "PUT " + recordPath + "/share", "PUT " + recordPath + "/items/{ref...}", "PUT " + recordPath + "/name":
 		return true
 	}
 	return isOnboardingWrite(pattern) || pattern == "PUT "+confirmRoute || pattern == "DELETE "+confirmRoute
