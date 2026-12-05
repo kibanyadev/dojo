@@ -143,12 +143,14 @@ func TestExamPoolRowIsSetUpAfterAbsorption(t *testing.T) {
 	endLiveMachines(t)
 	asOwner(t, "DELETE FROM machines")
 	flag(t, "warm_pool_size", "0")
-	examPoolFlags(t, "1", "1")
+	// Registered before examPoolFlags, so it runs after the flags are back at 0: the live pool must not refill a
+	// row between this cleanup and the flag reset.
 	t.Cleanup(func() {
 		flag(t, "warm_pool_size", "1")
 		endLiveMachines(t)
 		asOwner(t, "DELETE FROM machines")
 	})
+	examPoolFlags(t, "1", "1")
 	balance(t, poolStore(t))
 	wait := func(want, what string) {
 		t.Helper()

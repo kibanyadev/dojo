@@ -21,7 +21,7 @@ import (
 func quietMachines(t *testing.T) {
 	t.Helper()
 	// The pool step (PR 19) of the compose API (application_name dojo-api) must not rotate a warm row, admit a queued row or
-	// refill the pool, open a session or stop a row as idle (the activity poll) under a test that moves rows by hand; it
+	// refill the pool, open a session, stop a row as idle (the activity poll) or end an overdue row (the timers) under a test that moves rows by hand; it
 	// fails in the database and its tick logs it.
 	// Tests that exercise the step run it in the test process under another application name.
 	asOwner(t, `CREATE OR REPLACE FUNCTION it_quiet_machines() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -34,7 +34,7 @@ BEGIN
        (TG_OP = 'UPDATE' AND OLD.state = 'warm' AND NEW.state = 'stopping' AND NEW.end_reason = 'rotated') OR
        (TG_OP = 'INSERT' AND NEW.state = 'creating' AND NEW.learner_id IS NULL) OR
        (TG_OP = 'UPDATE' AND OLD.state = 'ready' AND NEW.state = 'running') OR
-       (TG_OP = 'UPDATE' AND NEW.state = 'stopping' AND NEW.end_reason = 'idle')) THEN
+       (TG_OP = 'UPDATE' AND NEW.state = 'stopping' AND NEW.end_reason IN ('idle', 'expired', 'start_failed'))) THEN
     RAISE EXCEPTION 'it_quiet_machines: the pool step is quiet in this test';
   END IF;
   RETURN NEW;

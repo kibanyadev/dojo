@@ -31,6 +31,20 @@ func flagState(t *testing.T, want map[string]string) {
 			psqlAsOwner(t, "UPDATE system_flags SET value = '"+v+"'::jsonb WHERE key = '"+k+"'")
 		}
 	}
+	if _, ok := want["exam_warm_pool_size"]; ok {
+		// The compose API's pool step refills warm exam rows (real containers) while the pool flag is above 0, and the
+		// restore does not remove them: its inserts fail in the database for the length of the test.
+		psqlAsOwner(t, `CREATE OR REPLACE FUNCTION it_admin_quiet_pool() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('application_name') = 'dojo-api' AND NEW.learner_id IS NULL THEN
+    RAISE EXCEPTION 'it_admin_quiet_pool: the pool step is quiet in this test';
+  END IF;
+  RETURN NEW;
+END $$`)
+		psqlAsOwner(t, "DROP TRIGGER IF EXISTS it_admin_quiet_pool ON machines")
+		psqlAsOwner(t, "CREATE TRIGGER it_admin_quiet_pool BEFORE INSERT ON machines FOR EACH ROW EXECUTE FUNCTION it_admin_quiet_pool()")
+		t.Cleanup(func() { psqlAsOwner(t, "DROP TRIGGER IF EXISTS it_admin_quiet_pool ON machines") })
+	}
 	set(want)
 	t.Cleanup(func() { set(orig) })
 }
