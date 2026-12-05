@@ -45,6 +45,7 @@ type OutboxReader interface {
 	ListCatalogRoles(ctx context.Context) ([]repo.ListCatalogRolesRow, error)
 	GetLearnerChosenPathSlug(ctx context.Context, id pgtype.UUID) (string, error)
 	GetSystemFlag(ctx context.Context, key string) ([]byte, error)
+	GetExamMail(ctx context.Context, attempt, learner pgtype.UUID) (repo.ExamMail, error)
 }
 
 // Outbox delivers queued email over a mail.Sender. Only kinds with a template are sent; the rest wait
@@ -69,7 +70,7 @@ func (o *Outbox) now() time.Time {
 }
 
 // templated lists the kinds that have a template.
-var templated = []string{"E1", "E4"}
+var templated = []string{"E1", "E2", "E3", "E4"}
 
 // Sweep sends the unsent rows once and returns how many it sent. A row that fails is logged and left
 // queued; the sweep goes on with the next one.
@@ -151,6 +152,8 @@ func logSendFailure(id, kind string, err error) time.Duration {
 func (o *Outbox) send(ctx context.Context, e repo.Email) error {
 	switch e.Kind {
 	case "E1":
+	case "E2", "E3":
+		return o.sendExamResult(ctx, e)
 	case "E4":
 		return o.sendHoursLow(ctx, e)
 	default:

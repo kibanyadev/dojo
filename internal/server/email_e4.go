@@ -1,12 +1,10 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"strconv"
 	"strings"
 	"time"
@@ -29,7 +27,7 @@ type hoursData struct {
 }
 
 // errBadRef marks an E4 row whose ref cannot name a mail; no retry can fix it, so it backs off for the long wait.
-var errBadRef = errors.New("bad E4 ref")
+var errBadRef = errors.New("unusable outbox ref")
 
 // parseHoursRef reads the E4 ref <learner id>:<YYYY-MM>:<80|100>. Anything else is an error, so a malformed
 // row never sends a mail.
@@ -103,26 +101,12 @@ func hoursParagraphs(d hoursData) []string {
 
 func hoursText(d hoursData) string { return strings.Join(hoursParagraphs(d), "\n\n") + "\n" }
 
-var hoursHTML = template.Must(template.New("e4").Parse(`<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Subject}}</title></head>
-<body style="margin:0;padding:0;background:#ffffff;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" style="padding:24px 16px;">
-<table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;"><tr><td style="font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:24px;color:#1a1a1a;">
-{{range .Paragraphs}}<p style="margin:0 0 16px;">{{.}}</p>
-{{end}}</td></tr></table>
-</td></tr></table>
-</body>
-</html>
-`))
-
 func renderHoursHTML(d hoursData) (string, error) {
-	var b bytes.Buffer
-	err := hoursHTML.Execute(&b, struct {
-		Subject    string
-		Paragraphs []string
-	}{hoursSubject(d), hoursParagraphs(d)})
-	return b.String(), err
+	var blocks [][]string
+	for _, p := range hoursParagraphs(d) {
+		blocks = append(blocks, []string{p})
+	}
+	return renderBlocksHTML(hoursSubject(d), blocks)
 }
 
 // loadFreeHostedH reads free_hosted_h; a missing, malformed or non-positive value is an error.

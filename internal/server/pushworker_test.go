@@ -356,3 +356,26 @@ func TestLocalDay(t *testing.T) {
 		t.Errorf("clock change day: %v", to.Sub(from))
 	}
 }
+
+func TestExamRowsAreClaimedAndFollowTheirPref(t *testing.T) {
+	if pushTTL["exam"] != 24*time.Hour {
+		t.Errorf("exam ttl: %v", pushTTL["exam"])
+	}
+	claimed := false
+	for _, k := range pushKinds {
+		claimed = claimed || k == "exam"
+	}
+	if !claimed {
+		t.Error("the worker does not claim exam rows")
+	}
+	for _, tc := range []struct{ kind, url, want string }{
+		{"exam", "/record", "role_passed"},
+		{"exam", "/exam/support-l1", "exam"},
+		{"exam", "", "exam"},
+		{"check", "/record", "check"},
+	} {
+		if got := pushPrefKind(repo.PushLease{Kind: tc.kind, URL: tc.url}); got != tc.want {
+			t.Errorf("%s %s: %s, want %s", tc.kind, tc.url, got, tc.want)
+		}
+	}
+}
