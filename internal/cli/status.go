@@ -32,6 +32,7 @@ func (a *App) status(ctx context.Context) error {
 	if st != nil && st.HostedLab != nil {
 		a.hostedStatus(ctx, st)
 	}
+	a.examStatus(ctx)
 	fmt.Fprintln(a.Out, "Login: "+loginState())
 	fmt.Fprintln(a.Out, "Events: "+a.eventsState())
 	if st != nil {
