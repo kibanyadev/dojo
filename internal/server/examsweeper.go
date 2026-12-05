@@ -69,6 +69,8 @@ func (a *ExamAccess) Close(ctx context.Context, v repo.ExamAccessView) (bool, er
 		return false, err
 	}
 	if err := a.Runner.Disconnect(ctx, v.RunnerID); err != nil {
+		// The key is gone: record that, so a resume that raced this call is opened again by the next pass.
+		_, _ = a.Store.RecordExamAccess(ctx, v, "closed")
 		return false, err
 	}
 	return a.Store.RecordExamAccess(ctx, v, "closed")

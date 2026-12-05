@@ -127,7 +127,8 @@ func run(args []string) error {
 	}
 	var hostedOpen func(context.Context) bool
 	var labs *server.Labs
-	exams := &server.Exams{Store: store}
+	examAccess := &server.ExamAccess{Store: store, Runner: runner}
+	exams := &server.Exams{Store: store, Access: examAccess}
 	if runner != nil {
 		hostedOpen = server.NewHostedOpen(store.Queries(), flagTTL)
 		gateway, err := server.ParseGateway(os.Getenv, runner)
@@ -155,7 +156,6 @@ func run(args []string) error {
 		go server.RunActivityPoller(ctx, &server.ActivityPoller{Store: store, Runner: runner}, activityEvery)
 	}
 
-	examAccess := &server.ExamAccess{Store: store, Runner: runner}
 	go server.RunExamSweeper(ctx, &server.ExamSweeper{Store: store, Access: examAccess})
 
 	pushCfg, err := server.ParsePush(os.Getenv)

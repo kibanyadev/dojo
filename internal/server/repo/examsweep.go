@@ -204,14 +204,15 @@ func commitExam(ctx context.Context, tx pgx.Tx) error {
 // resumeExam moves a paused attempt back to running inside tx, which holds its row lock: the deadline moves by the time
 // actually paused, which is added to paused_s (R56). due restricts it to a pause that reached pause_s (the sweeper); the
 // learner's resume passes false. It reports false when the attempt was not paused (or not due). The machine's expiry
-// follows the deadline.
+// follows the deadline. Access goes back to closed whatever it said: a close that failed halfway (keys cleared, the
+// disconnect failed) left it open, and only a closed access gets the key written back.
 func resumeExam(ctx context.Context, tx pgx.Tx, attempt pgtype.UUID, due bool) (bool, error) {
 	var learner pgtype.UUID
 	err := tx.QueryRow(ctx, `WITH d AS (SELECT id, round(extract(epoch FROM clock_timestamp() - paused_at))::int AS s FROM exam_attempts
   WHERE id = $1 AND state = 'paused'
     AND (NOT $2::boolean OR paused_at + make_interval(secs => (def_snapshot->>'pause_s')::int) <= clock_timestamp()))
 UPDATE exam_attempts a SET state = 'running', deadline = a.deadline + make_interval(secs => d.s), paused_s = a.paused_s + d.s,
-    paused_at = NULL, updated_at = now()
+    paused_at = NULL, access = 'closed', updated_at = now()
 FROM d WHERE a.id = d.id RETURNING a.learner_id`, attempt, due).Scan(&learner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -336,6 +337,26 @@ func (s *Store) SubmitExamDue(ctx context.Context, d ExamDue) (bool, error) {
 	return true, commitExam(ctx, tx)
 }
 
+// lockOpenExam takes the learner (KEY SHARE) and then the learner's open attempt (FOR UPDATE), the lock order of every
+// exam transaction. found is false when the learner has no open attempt.
+func lockOpenExam(ctx context.Context, tx pgx.Tx, learner pgtype.UUID) (attempt pgtype.UUID, state string, found bool, err error) {
+	var one int
+	switch err := tx.QueryRow(ctx, `SELECT 1 FROM learners WHERE id = $1 FOR KEY SHARE`, learner).Scan(&one); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return attempt, "", false, ErrLearnerGone
+	case err != nil:
+		return attempt, "", false, fmt.Errorf("lock learner: %w", err)
+	}
+	switch err := tx.QueryRow(ctx, `SELECT id, state FROM exam_attempts
+WHERE learner_id = $1 AND state IN ('preflight', 'preparing', 'running', 'paused', 'submitted', 'grade_pending') FOR UPDATE`, learner).Scan(&attempt, &state); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return attempt, "", false, nil
+	case err != nil:
+		return attempt, "", false, fmt.Errorf("lock attempt: %w", err)
+	}
+	return attempt, state, true, nil
+}
+
 // SubmitExam is the learner's submit (the route of PR 14 calls it): the open attempt of the learner, which must be
 // running. When its machine is lost the attempt moves to lost instead, that move is committed, and the answer is
 // ErrExamMachineLost (R68).
@@ -345,21 +366,12 @@ func (s *Store) SubmitExam(ctx context.Context, learner pgtype.UUID) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	var one int
-	switch err := tx.QueryRow(ctx, `SELECT 1 FROM learners WHERE id = $1 FOR KEY SHARE`, learner).Scan(&one); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return ErrLearnerGone
-	case err != nil:
-		return fmt.Errorf("lock learner: %w", err)
+	attempt, state, found, err := lockOpenExam(ctx, tx, learner)
+	if err != nil {
+		return err
 	}
-	var attempt pgtype.UUID
-	var state string
-	switch err := tx.QueryRow(ctx, `SELECT id, state FROM exam_attempts
-WHERE learner_id = $1 AND state IN ('preflight', 'preparing', 'running', 'paused', 'submitted', 'grade_pending') FOR UPDATE`, learner).Scan(&attempt, &state); {
-	case errors.Is(err, pgx.ErrNoRows):
+	if !found {
 		return ErrExamNotRunning
-	case err != nil:
-		return fmt.Errorf("lock attempt: %w", err)
 	}
 	lost, err := submitExam(ctx, tx, attempt, state, "learner")
 	if err != nil {
