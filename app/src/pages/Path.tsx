@@ -4,6 +4,7 @@ import type { Me } from '../lib/me';
 import { BETWEEN_LABEL, itemHref } from '../lib/today';
 import { READ_MESSAGES, ReadError, useCatalog, usePath, type BetweenItem, type Catalog, type LearnerPath, type PathItem, type PathRole, type TicketState } from '../lib/read';
 import { useLiveData } from '../lib/stream';
+import { canTestOut, useTestOut } from '../lib/record';
 
 type RoleStatus = 'passed' | 'here' | 'next' | 'soon';
 
@@ -102,6 +103,17 @@ function Items({ items, between }: { items: PathItem[]; between: BetweenItem[] }
   );
 }
 
+/** R1: Test out sits on the exam role the learner is on, only where the exam allows it (Support L1). */
+function TestOutLink({ role }: { role: PathRole }) {
+  const rules = useTestOut(role.slug);
+  if (!canTestOut(rules.data)) return null;
+  return (
+    <Link to={`/exam/${role.slug}`} className="inline-flex min-h-11 w-fit items-center text-[13px] font-bold text-accentink no-underline md:min-h-6">
+      Test out of {role.title}: skip the tickets
+    </Link>
+  );
+}
+
 function RoleRow({ role, status, hereTitle, hasExam, last }: { role: PathRole; status: RoleStatus; hereTitle: string | null; hasExam: boolean; last: boolean }) {
   const pill =
     status === 'passed' ? (
@@ -136,6 +148,7 @@ function RoleRow({ role, status, hereTitle, hasExam, last }: { role: PathRole; s
           )
         )}
         {note && <div className="font-mono text-xs text-accentink">{note}</div>}
+        {hasExam && status === 'here' && <TestOutLink role={role} />}
         {hasTickets && (
           <details className="group mt-1">
             <summary className="flex min-h-11 w-fit cursor-pointer items-center text-[13px] font-bold text-accentink">
