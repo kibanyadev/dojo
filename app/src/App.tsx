@@ -22,6 +22,7 @@ import { WritingPage } from './pages/Writing';
 import { InboxPage } from './pages/Inbox';
 import { CelebratePage } from './pages/Celebrate';
 import { LabPage } from './pages/Lab';
+import { DayPage } from './pages/exam/Day';
 import { MachinePage } from './pages/exam/Machine';
 import { RulesPage } from './pages/exam/Rules';
 
@@ -189,12 +190,12 @@ export function LabRoute() {
 }
 
 // /app/exam/<role> (L6) and /app/exam/<role>/machine (H1): same guard as /app.
-export function ExamRoute({ screen }: { screen: 'rules' | 'machine' }) {
+export function ExamRoute({ screen }: { screen: 'rules' | 'machine' | 'day' }) {
   const me = useMe();
   if (me.isPending) return <Loading />;
   if (me.isError) return <MeFailed error={me.error} retry={() => void me.refetch()} />;
   if (me.data === null) return <Navigate to="/signin" replace />;
-  return screen === 'rules' ? <RulesPage /> : <MachinePage />;
+  return screen === 'rules' ? <RulesPage /> : screen === 'machine' ? <MachinePage /> : <DayPage />;
 }
 
 // /app/story/<role>/<item>: same guard as /app.

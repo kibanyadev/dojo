@@ -212,6 +212,19 @@ describe('L6 preflight', () => {
     expect(posts('/v1/exams/current/start')[0]?.body).toBe('{"confirm_time":true}');
   });
 
+  it('sends one Start for a double click', async () => {
+    reply['POST /v1/exams/current/start'] = { status: 202, body: { attempt: attempt({ state: 'preparing' }) } };
+    await mount('/exam/support-l1');
+    await click(container.querySelector('input[type=checkbox]')!);
+    const start = button('Start the exam')!;
+    await act(async () => {
+      start.click();
+      start.click();
+    });
+    await until(() => router.state.location.pathname === '/exam/support-l1/machine');
+    expect(posts('/v1/exams/current/start')).toHaveLength(1);
+  });
+
   it.each([
     [503, { error: 'exam_full' }, 'All exam machines are in use. Try again in a few minutes. Your clock has not started.'],
     [409, { error: 'lab_open' }, 'You have a hosted lab running.'],
@@ -295,5 +308,179 @@ describe('H1 for the exam', () => {
   it('goes back to L6 when there is no attempt to prepare', async () => {
     await mount('/exam/support-l1/machine', () => router.state.location.pathname === '/exam/support-l1');
     expect(text()).toContain('Ready for a work day?');
+  });
+});
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const dayParts = [
+  {
+    code: 'ticket', title: 'A ticket from Javi', from: { name: 'Javi', role: 'Reception' }, body: 'The printer stopped taking jobs.',
+    items: [{ code: 'fixes', kind: 'machine', title: 'The fixes, checked on the machine' }, { code: 'reply', kind: 'rubric', title: 'Your reply to Javi', body: '' }],
+  },
+  { code: 'brief', title: 'A vague brief from Lucía', from: { name: 'Lucía', role: 'Marketing' }, body: 'Make the drive better.', items: [{ code: 'brief', kind: 'rubric', title: 'Your questions on the brief', body: 'Better for whom?', saved_at: '2026-12-05T10:42:00Z' }] },
+];
+const running = (leftS: number, over: Partial<ExamAttempt> = {}) => {
+  const t = Date.now();
+  return attempt({
+    state: 'running', preflight: undefined, machine: undefined, parts: dayParts as ExamAttempt['parts'], server_now: iso(t),
+    clock: { started_at: iso(t - 3_600_000), deadline: iso(t + leftS * 1000), paused_at: null, pause_used: false, pause_s: 900, pause_ends_at: null },
+    ...over,
+  });
+};
+const pausedAttempt = () => {
+  const t = Date.now();
+  const at = t - 220_000;
+  return attempt({
+    state: 'paused', preflight: undefined, machine: undefined, server_now: iso(t),
+    clock: { started_at: iso(t - 7_200_000), deadline: iso(at + 4360_000), paused_at: iso(at), pause_used: true, pause_s: 900, pause_ends_at: iso(at + 900_000) },
+  });
+};
+const timer = () => container.querySelector('[role=timer]')?.textContent ?? '';
+const textareas = () => [...container.querySelectorAll('textarea')];
+function type(el: HTMLTextAreaElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+describe('R3 work day', () => {
+  it('shows the part, the message and the answer boxes, with the clock from the server deadline', async () => {
+    currentAttempt = running(2 * 3600 + 40 * 60 + 12);
+    await mount('/exam/support-l1/day');
+    expect(container.querySelector('h1')?.textContent).toBe('A ticket from Javi');
+    expect(text()).toContain('Javi · Reception');
+    expect(text()).toContain('The printer stopped taking jobs.');
+    expect(text()).toContain('Your reply to Javi');
+    expect(text()).toContain('dojo exam');
+    expect(timer()).toMatch(/^2:40:(0\d|1[0-2])$/);
+    expect(container.querySelector('header')?.textContent).toContain('A vague brief from Lucía');
+    expect(text()).toContain('1 of 2 done');
+    expect(text()).toContain('Saved ');
+    expect(text()).toContain('Pause · 1 left');
+  });
+
+  it('names extra time', async () => {
+    currentAttempt = running(3600, { time_factor: 1.5 });
+    await mount('/exam/support-l1/day');
+    expect(text()).toContain('Extra time on · 4:30');
+  });
+
+  it('shows the pause dialog with the clock frozen and the pause left, and resumes', async () => {
+    currentAttempt = pausedAttempt();
+    reply['POST /v1/exams/current/resume'] = { status: 200, body: { attempt: running(4360) } };
+    await mount('/exam/support-l1/day', () => container.querySelector('[role=dialog]') !== null);
+    const dialog = container.querySelector('[role=dialog]')!;
+    expect(dialog.textContent).toContain('Exam paused');
+    expect(dialog.textContent).toContain('1:12:40');
+    expect(dialog.textContent).toMatch(/11:(20|19) of its 15:00 left/);
+    expect(container.querySelector('header')?.textContent).toContain('paused');
+    await click(button('Resume the exam'));
+    await until(() => container.querySelector('[role=dialog]') === null);
+    expect(posts('/v1/exams/current/resume')).toHaveLength(1);
+    expect(timer()).toMatch(/^1:12:/);
+  });
+
+  it('pauses once, keeps the boxes and turns them read-only', async () => {
+    currentAttempt = running(3600);
+    reply['POST /v1/exams/current/pause'] = { status: 200, body: { attempt: pausedAttempt() } };
+    await mount('/exam/support-l1/day');
+    const pause = button('Pause')!;
+    await act(async () => {
+      pause.click();
+      pause.click();
+    });
+    await until(() => container.querySelector('[role=dialog]') !== null);
+    expect(posts('/v1/exams/current/pause')).toHaveLength(1);
+    expect(textareas().length).toBeGreaterThan(0);
+    expect(textareas().every((t) => t.readOnly)).toBe(true);
+  });
+
+  it.each([[540, '10 minutes left'], [290, '5 minutes left']])('warns in words at %i seconds left and lets the learner dismiss it', async (left, words) => {
+    currentAttempt = running(left);
+    await mount('/exam/support-l1/day');
+    expect([...container.querySelectorAll('[role=status]')].some((e) => e.textContent?.includes(words))).toBe(true);
+    expect(text()).toContain(words);
+    await click(button('Dismiss'));
+    expect(text()).not.toContain(words);
+  });
+
+  it('hides the clock on request and keeps the warnings', async () => {
+    currentAttempt = running(540);
+    await mount('/exam/support-l1/day');
+    await click(button('Hide clock'));
+    expect(container.querySelector('[role=timer]')).toBeNull();
+    expect(container.querySelector('header')?.textContent).toContain('Clock hidden');
+    expect(text()).toContain('10 minutes left');
+    await click(button('Show clock'));
+    expect(timer()).toMatch(/^0:09:/);
+  });
+
+  it('says time is up and looks again for the submit', async () => {
+    currentAttempt = running(0);
+    await mount('/exam/support-l1/day');
+    expect(text()).toContain('Time is up.');
+    expect(textareas().every((t) => t.readOnly)).toBe(true);
+  });
+
+  it('saves a box when focus leaves it and shows when', async () => {
+    currentAttempt = running(3600);
+    reply['PUT /v1/exams/current/answers/reply'] = { status: 200, body: { saved_at: '2026-12-05T10:50:00Z' } };
+    await mount('/exam/support-l1/day');
+    await act(async () => type(textareas()[0]!, 'Hi Javi, the queue was stuck.'));
+    expect(posts('/v1/exams/current/answers/reply')).toHaveLength(0);
+    await act(async () => textareas()[0]!.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    await until(() => posts('/v1/exams/current/answers/reply').length === 1);
+    expect(posts('/v1/exams/current/answers/reply')[0]?.body).toBe('{"body":"Hi Javi, the queue was stuck."}');
+    await until(() => /Saved \d\d:\d\d/.test(container.querySelector('textarea + [role=status]')?.textContent ?? ''));
+  });
+
+  it('saves once, two seconds after typing stops', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      currentAttempt = running(3600);
+      reply['PUT /v1/exams/current/answers/reply'] = { status: 200, body: { saved_at: '2026-12-05T10:50:00Z' } };
+      await mount('/exam/support-l1/day');
+      await act(async () => type(textareas()[0]!, 'Hi'));
+      await act(async () => vi.advanceTimersByTime(1500));
+      await act(async () => type(textareas()[0]!, 'Hi Javi'));
+      await act(async () => vi.advanceTimersByTime(1500));
+      expect(posts('/v1/exams/current/answers/reply')).toHaveLength(0);
+      await act(async () => vi.advanceTimersByTime(600));
+      await until(() => posts('/v1/exams/current/answers/reply').length === 1);
+      expect(posts('/v1/exams/current/answers/reply')[0]?.body).toBe('{"body":"Hi Javi"}');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops editing and reads the attempt again on exam_not_running', async () => {
+    currentAttempt = running(3600);
+    reply['PUT /v1/exams/current/answers/reply'] = { status: 409, body: { error: 'exam_not_running' } };
+    await mount('/exam/support-l1/day');
+    const before = calls.filter((c) => c.url === '/v1/exams/current').length;
+    await act(async () => type(textareas()[0]!, 'late'));
+    await act(async () => textareas()[0]!.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    await until(() => text().includes('no longer running'));
+    expect(textareas().every((t) => t.readOnly)).toBe(true);
+    await until(() => calls.filter((c) => c.url === '/v1/exams/current').length > before);
+  });
+
+  it('asks before leaving and says what happens to the clock', async () => {
+    currentAttempt = running(3600);
+    await mount('/exam/support-l1/day');
+    await click(button('Leave'));
+    const dialog = container.querySelector('[role=dialog]')!;
+    expect(dialog.textContent).toContain('Your attempt counts.');
+    expect(dialog.textContent).toContain('The clock keeps running while you are away');
+    await click(button('Stay in the exam'));
+    expect(container.querySelector('[role=dialog]')).toBeNull();
+    await click(button('Leave'));
+    await click(button('Leave, the clock keeps running'));
+    await until(() => router.state.location.pathname === '/today');
+  });
+
+  it.each([['preparing', '/exam/support-l1/machine'], ['submitted', '/exam/support-l1'], ['preflight', '/exam/support-l1']])('sends a %s attempt to %s', async (state, to) => {
+    currentAttempt = attempt({ state });
+    await mount('/exam/support-l1/day', () => router.state.location.pathname === to);
+    expect(router.state.location.pathname).toBe(to);
   });
 });
