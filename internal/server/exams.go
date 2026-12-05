@@ -34,10 +34,20 @@ type ExamStore interface {
 	PutExamPreflight(ctx context.Context, p repo.PutExamPreflightParams) (repo.ExamAttemptView, error)
 	CancelExam(ctx context.Context, learner pgtype.UUID) (bool, error)
 	StartExam(ctx context.Context, learner pgtype.UUID) (repo.ExamAttemptView, error)
+	ExamTerminal(ctx context.Context, learner pgtype.UUID) (repo.ExamTerminalTarget, error)
+	ExamTerminalStatus(ctx context.Context, learner, attempt pgtype.UUID) (repo.ExamTerminalStatus, error)
 }
 
 // Exams serves the exam routes of design 3.13. Each answer comes from the session, never from the URL's learner.
-type Exams struct{ Store ExamStore }
+// Gateway, Terminals and Origin are the ones the lab routes use, built once in cmd/; nil Gateway leaves the ssh block
+// out and nil Terminals answers the terminal route 404.
+type Exams struct {
+	Store     ExamStore
+	Gateway   *Gateway
+	Terminals TerminalDialer
+	Origin    string
+	termLimit Limiter // set by New from RateLimits.Terminal
+}
 
 var (
 	roleSlugPattern   = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
@@ -94,8 +104,8 @@ type examCheck struct {
 	Version string `json:"version,omitempty"`
 }
 
-// examAttemptView is the attempt object (design 3.13). This build draws it up to preflight: machine and parts
-// are left out until the later states exist, defend is null and result is set for the states that carry no detail.
+// examAttemptView is the attempt object (design 3.13). This build draws it up to the machine block: parts are left
+// out until the later states exist, defend is null and result is set for the states that carry no detail.
 type examAttemptView struct {
 	ID           string         `json:"id"`
 	Role         string         `json:"role"`
@@ -106,6 +116,7 @@ type examAttemptView struct {
 	TimeFactor   float64        `json:"time_factor"`
 	Clock        examClock      `json:"clock"`
 	Preflight    []examCheck    `json:"preflight,omitempty"`
+	Machine      *examMachine   `json:"machine,omitempty"`
 	SubmittedAt  *string        `json:"submitted_at"`
 	SubmitReason *string        `json:"submit_reason"`
 	Defend       any            `json:"defend"`
@@ -121,6 +132,7 @@ func examAttemptObject(v repo.ExamAttemptView, now time.Time) examAttemptView {
 	if r.PausedAt.Valid {
 		out.Clock.PauseEndsAt = timePtr(pgtype.Timestamptz{Time: r.PausedAt.Time.Add(time.Duration(r.PauseS) * time.Second), Valid: true})
 	}
+	out.Machine = examMachineObject(v.Machine)
 	switch r.State {
 	case "preflight":
 		out.Preflight = examPreflightLines(v)
@@ -130,6 +142,36 @@ func examAttemptObject(v repo.ExamAttemptView, now time.Time) examAttemptView {
 		out.Result = map[string]any{"result": "voided"}
 	case "lost":
 		out.Result = map[string]any{"result": "not_counted", "lost_at": timePtr(r.LostAt)}
+	}
+	return out
+}
+
+// examMachine is the attempt's machine block: the lab object's steps and state, and the gateway while it is reachable.
+type examMachine struct {
+	State     string    `json:"state"`
+	Steps     []labStep `json:"steps"`
+	ReadyAt   *string   `json:"ready_at"`
+	EndReason *string   `json:"end_reason"`
+	SSH       *labSSH   `json:"ssh,omitempty"`
+	runnerID  string
+	reachable bool
+}
+
+func examMachineObject(m *repo.ExamMachine) *examMachine {
+	if m == nil {
+		return nil
+	}
+	return &examMachine{State: m.State, Steps: labSteps(m.State, m.Step, m.KeyAuthorized), ReadyAt: timePtr(m.ReadyAt), EndReason: textPtr(m.EndReason),
+		runnerID: uuidText(m.RunnerID), reachable: (m.State == "ready" || m.State == "running") && m.Access == "open" && m.RunnerID.Valid}
+}
+
+// object draws the attempt with the ssh block while the machine is reachable (access open, R56).
+func (e *Exams) object(ctx context.Context, v repo.ExamAttemptView) examAttemptView {
+	out := examAttemptObject(v, time.Now())
+	if m := out.Machine; m != nil && m.reachable && e.Gateway != nil {
+		if key := e.Gateway.HostKey(ctx); key != "" {
+			m.SSH = &labSSH{Host: e.Gateway.Host, Port: e.Gateway.Port, User: m.runnerID, HostKey: key}
+		}
 	}
 	return out
 }
@@ -294,9 +336,9 @@ func (e *Exams) startAttempt(w http.ResponseWriter, r *http.Request) {
 		slog.Error("start exam attempt failed", "route", r.Pattern, "error", err)
 		writeError(w, http.StatusInternalServerError, "server_error")
 	case res.Created:
-		writeJSON(w, http.StatusCreated, map[string]any{"attempt": examAttemptObject(res.Attempt, time.Now())})
+		writeJSON(w, http.StatusCreated, map[string]any{"attempt": e.object(r.Context(), res.Attempt)})
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"attempt": examAttemptObject(res.Attempt, time.Now())})
+		writeJSON(w, http.StatusOK, map[string]any{"attempt": e.object(r.Context(), res.Attempt)})
 	}
 }
 
@@ -312,7 +354,7 @@ func (e *Exams) current(w http.ResponseWriter, r *http.Request) {
 	case !found:
 		writeJSON(w, http.StatusOK, map[string]any{"attempt": nil})
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"attempt": examAttemptObject(v, time.Now())})
+		writeJSON(w, http.StatusOK, map[string]any{"attempt": e.object(r.Context(), v)})
 	}
 }
 
@@ -354,7 +396,7 @@ func (e *Exams) putPreflight(w http.ResponseWriter, r *http.Request) {
 		slog.Error("exam preflight failed", "route", r.Pattern, "error", err)
 		writeError(w, http.StatusInternalServerError, "server_error")
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"attempt": examAttemptObject(v, time.Now())})
+		writeJSON(w, http.StatusOK, map[string]any{"attempt": e.object(r.Context(), v)})
 	}
 }
 
@@ -388,7 +430,7 @@ func (e *Exams) begin(w http.ResponseWriter, r *http.Request) {
 		slog.Error("start exam failed", "route", r.Pattern, "error", err)
 		writeError(w, http.StatusInternalServerError, "server_error")
 	default:
-		writeJSON(w, http.StatusAccepted, map[string]any{"attempt": examAttemptObject(v, time.Now())})
+		writeJSON(w, http.StatusAccepted, map[string]any{"attempt": e.object(r.Context(), v)})
 	}
 }
 

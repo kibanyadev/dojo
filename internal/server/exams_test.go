@@ -31,6 +31,9 @@ type fakeExams struct {
 	begin    repo.ExamAttemptView
 	beginErr error
 
+	term    repo.ExamTerminalTarget
+	termErr error
+
 	beginGot []pgtype.UUID
 	startGot []repo.StartExamPreflightParams
 	putGot   []repo.PutExamPreflightParams
@@ -65,6 +68,15 @@ func (f *fakeExams) PutExamPreflight(_ context.Context, p repo.PutExamPreflightP
 func (f *fakeExams) CancelExam(_ context.Context, l pgtype.UUID) (bool, error) {
 	f.asked = append(f.asked, l)
 	return f.cancelOK, f.cancel
+}
+
+func (f *fakeExams) ExamTerminal(_ context.Context, l pgtype.UUID) (repo.ExamTerminalTarget, error) {
+	f.asked = append(f.asked, l)
+	return f.term, f.termErr
+}
+
+func (f *fakeExams) ExamTerminalStatus(context.Context, pgtype.UUID, pgtype.UUID) (repo.ExamTerminalStatus, error) {
+	return repo.ExamTerminalStatus{Found: true, AttemptState: "running"}, nil
 }
 
 func examsHandler(st *fakeExams, rl *RateLimits) http.Handler {

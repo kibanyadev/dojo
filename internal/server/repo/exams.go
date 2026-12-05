@@ -282,9 +282,10 @@ func (s *Store) readExamAttempt(ctx context.Context, learner pgtype.UUID) (ExamA
 
 // ExamAttemptView is the current attempt with what its object needs beyond the row. Checks is set in preflight.
 type ExamAttemptView struct {
-	Row    GetCurrentExamAttemptRow
-	Checks *ExamServerChecks
-	MinCLI string // min_cli_version, "0.0.0" when unset or malformed
+	Row     GetCurrentExamAttemptRow
+	Checks  *ExamServerChecks
+	Machine *ExamMachine // set from preparing until the machine ends
+	MinCLI  string       // min_cli_version, "0.0.0" when unset or malformed
 }
 
 // ExamServerChecks are the preflight lines the server computes on read (R60): each blocks Start while false.
@@ -302,6 +303,12 @@ func (s *Store) CurrentExamAttempt(ctx context.Context, learner pgtype.UUID) (Ex
 	v := ExamAttemptView{Row: row, MinCLI: s.minCLIVersion(ctx)}
 	if row.State == "preflight" {
 		if v.Checks, err = s.examServerChecks(ctx, learner, row); err != nil {
+			return ExamAttemptView{}, false, err
+		}
+	}
+	switch row.State {
+	case "preparing", "running", "paused":
+		if v.Machine, err = s.examMachine(ctx, row.ID); err != nil {
 			return ExamAttemptView{}, false, err
 		}
 	}
