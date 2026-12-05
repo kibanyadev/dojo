@@ -110,6 +110,10 @@ func (f *fakeMachineRunner) Destroy(context.Context, string) error {
 	f.log.add("destroy")
 	return f.destroy
 }
+func (f *fakeMachineRunner) Disconnect(context.Context, string) error {
+	f.log.add("disconnect")
+	return nil
+}
 
 type fakeMachineBundles struct {
 	max  *int64

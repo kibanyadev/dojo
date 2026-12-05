@@ -28,6 +28,7 @@ type Runner interface {
 	Setup(ctx context.Context, id string, script []byte) (runnerapi.ExecResult, error)
 	SetKeys(ctx context.Context, id string, keys []string) error
 	Destroy(ctx context.Context, id string) error
+	Disconnect(ctx context.Context, id string) error
 	Sessions(ctx context.Context) ([]runnerapi.Session, error)
 	Terminal(ctx context.Context, id string, cols, rows int) (*websocket.Conn, error)
 }

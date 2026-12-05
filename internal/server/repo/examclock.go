@@ -35,14 +35,22 @@ WHERE id = $1 AND state = 'preparing' RETURNING learner_id`, attempt, at).Scan(&
 	if err != nil {
 		return false, fmt.Errorf("start clock: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE machines SET expires_at = (SELECT deadline FROM exam_attempts WHERE id = $1) + interval '1 hour', updated_at = now()
-WHERE attempt_id = $1 AND state IN ('ready', 'running')`, attempt); err != nil {
-		return false, fmt.Errorf("move expiry: %w", err)
+	if err := moveExamExpiry(ctx, tx, attempt); err != nil {
+		return false, err
 	}
 	if err := notifyExam(ctx, tx, learner, attempt, "running"); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// moveExamExpiry sets the attempt's live machine to expire an hour after the attempt's deadline (R55).
+func moveExamExpiry(ctx context.Context, tx pgx.Tx, attempt pgtype.UUID) error {
+	if _, err := tx.Exec(ctx, `UPDATE machines SET expires_at = (SELECT deadline FROM exam_attempts WHERE id = $1) + interval '1 hour', updated_at = now()
+WHERE attempt_id = $1 AND state IN ('ready', 'running')`, attempt); err != nil {
+		return fmt.Errorf("move expiry: %w", err)
+	}
+	return nil
 }
 
 // openExamSession is OpenHostedSession for a ready exam machine (R54, R55): the session counts as exam with no quota,

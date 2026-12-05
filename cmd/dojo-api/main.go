@@ -155,6 +155,9 @@ func run(args []string) error {
 		go server.RunActivityPoller(ctx, &server.ActivityPoller{Store: store, Runner: runner}, activityEvery)
 	}
 
+	examAccess := &server.ExamAccess{Store: store, Runner: runner}
+	go server.RunExamSweeper(ctx, &server.ExamSweeper{Store: store, Access: examAccess})
+
 	pushCfg, err := server.ParsePush(os.Getenv)
 	if err != nil {
 		return err
