@@ -181,6 +181,36 @@ describe('leaving the page', () => {
     expect(save).toHaveBeenCalledWith('b', 'two', true);
   });
 
+  it.each([['server error', { ok: false, reason: 'failed' } as SaveResult, 5000], ['rate limit', { ok: false, reason: 'rate_limited' } as SaveResult, 15000]])('does not resend on unload inside the backoff after a %s', async (_n, failure, backoff) => {
+    save.mockResolvedValueOnce(failure);
+    await render();
+    await type('a', 'draft');
+    await tick(2000);
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => void window.dispatchEvent(new Event('pagehide')));
+    await act(async () => void window.dispatchEvent(new Event('pagehide')));
+    expect(save).toHaveBeenCalledTimes(1);
+    await tick(backoff);
+    await act(async () => void window.dispatchEvent(new Event('pagehide')));
+    expect(save.mock.calls.some((c) => c[2] === true)).toBe(true);
+  });
+
+  it('lets an unload save overtake a timed save in flight, and only the newest result counts', async () => {
+    const slow: { done: (r: SaveResult) => void } = { done: () => {} };
+    save.mockImplementationOnce(() => new Promise<SaveResult>((r) => (slow.done = r)));
+    await render();
+    await type('a', 'one');
+    await tick(2000);
+    await type('a', 'two');
+    await act(async () => void window.dispatchEvent(new Event('pagehide')));
+    expect(save.mock.calls.map((c) => [c[1], c[2]])).toEqual([['one', false], ['two', true]]);
+    await act(async () => slow.done({ ok: true, saved_at: '2026-12-05T10:00:01Z' }));
+    expect(api.state('a')).toBe('saved');
+    expect(api.savedAt('a')).toBe(ok.saved_at);
+    await tick(20000);
+    expect(bodies('a')).toEqual(['one', 'two']);
+  });
+
   it('flushes when the tab goes hidden and skips keepalive for a body over the limit', async () => {
     await render();
     await type('a', 'x'.repeat(70000));

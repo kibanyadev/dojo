@@ -1,6 +1,7 @@
 /** The terminal WebSocket client (technical-design 3.12, "Terminal frames"). No xterm in here. */
 
 export const TERMINAL_PATH = '/v1/labs/current/terminal';
+export const EXAM_TERMINAL_PATH = '/v1/exams/current/terminal';
 export const MAX_INPUT_FRAME = 16 * 1024;
 export const RETRY_MS = 2000;
 export const STABLE_MS = 10_000;
@@ -43,9 +44,9 @@ export function clampSize({ cols, rows }: Size): Size {
 }
 
 /** The page's own origin, `ws` or `wss` (R23, R40: the Origin check is the CSRF check). */
-export function terminalURL(loc: Pick<Location, 'protocol' | 'host'>, size: Size): string {
+export function terminalURL(loc: Pick<Location, 'protocol' | 'host'>, size: Size, path = TERMINAL_PATH): string {
   const { cols, rows } = clampSize(size);
-  return `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.host}${TERMINAL_PATH}?cols=${cols}&rows=${rows}`;
+  return `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.host}${path}?cols=${cols}&rows=${rows}`;
 }
 
 /** Input bytes in frames of at most 16 KiB; a frame boundary may fall inside a character, which the pty does not mind. */
@@ -75,7 +76,7 @@ export function closedReason(text: string): string | null {
   return null;
 }
 
-export function openLink(getSize: () => Size, handlers: LinkHandlers): TerminalLink {
+export function openLink(getSize: () => Size, handlers: LinkHandlers, path = TERMINAL_PATH): TerminalLink {
   let ws: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let stableTimer: ReturnType<typeof setTimeout> | undefined;
@@ -91,7 +92,7 @@ export function openLink(getSize: () => Size, handlers: LinkHandlers): TerminalL
   function connect() {
     let reason: string | null = null;
     let opened = false;
-    const socket = new WebSocket(terminalURL(location, getSize()));
+    const socket = new WebSocket(terminalURL(location, getSize(), path));
     ws = socket;
     socket.binaryType = 'arraybuffer';
     status({ kind: 'connecting' });

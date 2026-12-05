@@ -14,12 +14,16 @@ export interface TerminalProps {
   /** Ctrl+Shift+X: the page moves focus to Stop (Tab belongs to the shell). */
   onLeave: () => void;
   onStatus?: (status: LinkStatus) => void;
+  /** The WebSocket route; the lab's by default. */
+  path?: string;
 }
 
 const ENDED_TEXT: Record<string, string> = {
   exited: 'The shell ended.',
   idle: 'The machine stopped after 15 minutes without typing.',
   quota: 'The machine stopped: your hosted hours ran out.',
+  paused: 'The exam is paused.',
+  submitted: 'The exam was submitted.',
 };
 
 // The L3 terminal tokens (styles.css); undefined falls back to xterm's own colors.
@@ -43,7 +47,7 @@ export function statusText(s: LinkStatus): string {
 }
 
 /** The lazy chunk (R41): load it with `import('./Terminal')` on /lab only. */
-export default function Terminal({ label, onLeave, onStatus }: TerminalProps) {
+export default function Terminal({ label, onLeave, onStatus, path }: TerminalProps) {
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<XTerm | null>(null);
   const link = useRef<TerminalLink | null>(null);
@@ -86,7 +90,7 @@ export default function Terminal({ label, onLeave, onStatus }: TerminalProps) {
         setStatus(s);
         report.current?.(s);
       },
-    });
+    }, path);
     t.onData((d) => l.sendInput(d));
     t.onBinary((d) => l.sendInput(binaryStringBytes(d)));
     t.onResize(({ cols, rows }) => l.resize({ cols, rows }));
@@ -101,7 +105,7 @@ export default function Terminal({ label, onLeave, onStatus }: TerminalProps) {
       term.current = null;
       link.current = null;
     };
-  }, []);
+  }, [path]);
 
   function toggleScreenReader(on: boolean) {
     setScreenReader(on);

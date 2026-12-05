@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { binaryStringBytes, clampSize, closedReason, inputFrames, MAX_INPUT_FRAME, openLink, RETRY_MS, STABLE_MS, terminalURL, type LinkStatus } from './terminalLink';
+import { binaryStringBytes, clampSize, closedReason, EXAM_TERMINAL_PATH, inputFrames, MAX_INPUT_FRAME, openLink, RETRY_MS, STABLE_MS, terminalURL, type LinkStatus } from './terminalLink';
 
 class FakeWS {
   static all: FakeWS[] = [];
@@ -67,6 +67,7 @@ describe('helpers', () => {
   });
   it('builds the same-origin URL with ws or wss', () => {
     expect(terminalURL({ protocol: 'https:', host: 'dojo.example' }, { cols: 80, rows: 24 })).toBe('wss://dojo.example/v1/labs/current/terminal?cols=80&rows=24');
+    expect(terminalURL({ protocol: 'https:', host: 'dojo.example' }, { cols: 80, rows: 24 }, EXAM_TERMINAL_PATH)).toBe('wss://dojo.example/v1/exams/current/terminal?cols=80&rows=24');
     expect(terminalURL({ protocol: 'http:', host: 'localhost:4321' }, { cols: 80, rows: 24 })).toMatch(/^ws:\/\/localhost:4321\//);
   });
   it('splits input in frames of at most 16 KiB', () => {
@@ -86,6 +87,11 @@ describe('helpers', () => {
 });
 
 describe('openLink', () => {
+  it('connects to the path it is given', () => {
+    const l = openLink(() => ({ cols: 80, rows: 24 }), { onOutput: () => {}, onStatus: () => {} }, EXAM_TERMINAL_PATH);
+    expect(FakeWS.all.at(-1)!.url).toContain('/v1/exams/current/terminal?cols=80&rows=24');
+    l.dispose();
+  });
   it('connects with the size, sends binary input and a JSON resize', () => {
     const { link, ws, statuses } = setup();
     expect(ws().url).toContain('/v1/labs/current/terminal?cols=100&rows=30');
