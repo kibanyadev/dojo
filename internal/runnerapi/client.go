@@ -25,7 +25,14 @@ var (
 	ErrTimeout          = errors.New("runner: timeout")                  // 504, or our own deadline
 	ErrUnavailable      = errors.New("runner: unavailable")              // transport failure or an answer outside the contract
 	ErrFull             = errors.New("runner: too many connections")     // 409 full (R42)
+	ErrKindMismatch     = errors.New("runner: machine has another kind") // 409 kind_mismatch
 	ErrResponseTooLarge = errors.New("runner: answer exceeds the limit") // more than MaxResponseBytes
+)
+
+// The machine kinds of PUT /v1/machines/{id}.
+const (
+	KindLab  = "lab"
+	KindExam = "exam"
 )
 
 const (
@@ -163,14 +170,18 @@ func (c *Client) Terminal(ctx context.Context, id string, cols, rows int) (*webs
 	return conn, nil
 }
 
-// Create is PUT /v1/machines/{id}: idempotent by id, answers once the control SSH is up.
-func (c *Client) Create(ctx context.Context, id string) (Instance, error) {
+// Create is PUT /v1/machines/{id}: idempotent by id, answers once the control SSH is up. The kind is fixed
+// at create; a repeat with another kind is ErrKindMismatch.
+func (c *Client) Create(ctx context.Context, id, kind string) (Instance, error) {
 	var out Instance
 	p, err := machinePath(id, "")
 	if err != nil {
 		return out, err
 	}
-	return out, c.do(ctx, c.limit(c.to.Create), http.MethodPut, p, map[string]string{"kind": "lab"}, http.StatusOK, &out)
+	if kind != KindLab && kind != KindExam {
+		return out, fmt.Errorf("%w: machine kind must be lab or exam", ErrBadRequest)
+	}
+	return out, c.do(ctx, c.limit(c.to.Create), http.MethodPut, p, map[string]string{"kind": kind}, http.StatusOK, &out)
 }
 
 // Assign is POST /v1/machines/{id}/assign.
@@ -268,7 +279,11 @@ func (c *Client) do(ctx context.Context, d time.Duration, method, path string, i
 		return fmt.Errorf("runner %s %s: %w", method, path, ErrResponseTooLarge)
 	}
 	if resp.StatusCode != want {
-		return fmt.Errorf("runner %s %s: %w (status %d)", method, path, statusError(resp.StatusCode), resp.StatusCode)
+		err := statusError(resp.StatusCode)
+		if resp.StatusCode == http.StatusConflict && conflictCode(raw) == "kind_mismatch" {
+			err = ErrKindMismatch
+		}
+		return fmt.Errorf("runner %s %s: %w (status %d)", method, path, err, resp.StatusCode)
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -276,6 +291,17 @@ func (c *Client) do(ctx context.Context, d time.Duration, method, path string, i
 		}
 	}
 	return nil
+}
+
+// conflictCode reads the machine-readable code of a 409; the runner's detail never travels, only this code.
+func conflictCode(raw []byte) string {
+	var b struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(raw, &b) != nil {
+		return ""
+	}
+	return b.Error
 }
 
 func statusError(code int) error {

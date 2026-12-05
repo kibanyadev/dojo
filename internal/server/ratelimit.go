@@ -328,7 +328,8 @@ func isLearnerRead(pattern string) bool {
 func isLearnerWrite(pattern string) bool {
 	switch pattern {
 	case "PATCH /v1/me", "DELETE /v1/me", "DELETE /v1/me/devices/{id}", "POST " + pushSubsPath, "DELETE " + pushSubsPath + "/{id}", "PUT " + notificationsPath, "DELETE " + labsPath + "/current",
-		"POST " + examsPath + "/{role}/attempts", "PUT " + examsPath + "/current/preflight", "DELETE " + examsPath + "/current":
+		"POST " + examsPath + "/{role}/attempts", "PUT " + examsPath + "/current/preflight", "DELETE " + examsPath + "/current",
+		"POST " + examsPath + "/current/start":
 		return true
 	}
 	return isOnboardingWrite(pattern) || pattern == "PUT "+confirmRoute || pattern == "DELETE "+confirmRoute

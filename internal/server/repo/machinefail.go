@@ -16,13 +16,25 @@ import (
 const MaxMachineTries = 2
 
 // guardedMachine runs one guarded update on the row a worker read (state, step and runner_id unchanged) and
-// sends `event: machine` to its owner in the same transaction. It reports whether the guard held.
-func (s *Store) guardedMachine(ctx context.Context, l MachineLease, sql string, newState string, args ...any) (bool, error) {
+// sends the owner's event in the same transaction: `event: machine` for a lab, `event: exam` for an exam machine.
+// It reports whether the guard held. An update that ends an exam machine (ends) locks the attempt first, the order
+// of every exam transaction (attempt, then machine), and puts an attempt that was preparing back to preflight in the
+// same transaction (R50): the clock never started, so nothing counts.
+func (s *Store) guardedMachine(ctx context.Context, l MachineLease, sql string, newState string, ends bool, args ...any) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	attemptState := "preparing"
+	if ends && l.AttemptID.Valid {
+		err := tx.QueryRow(ctx, `SELECT state FROM exam_attempts WHERE id = $1 FOR UPDATE`, l.AttemptID).Scan(&attemptState)
+		if errors.Is(err, pgx.ErrNoRows) {
+			attemptState = "" // a canceled attempt: its row is gone and the machine row is all that is left
+		} else if err != nil {
+			return false, fmt.Errorf("lock attempt: %w", err)
+		}
+	}
 	var owner pgtype.UUID
 	err = tx.QueryRow(ctx, sql, append([]any{l.ID, l.State, l.Step, l.RunnerID}, args...)...).Scan(&owner)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -31,8 +43,14 @@ func (s *Store) guardedMachine(ctx context.Context, l MachineLease, sql string, 
 	if err != nil {
 		return false, fmt.Errorf("machine write: %w", err)
 	}
+	if ends && attemptState == "preparing" && l.AttemptID.Valid {
+		if _, err := tx.Exec(ctx, `UPDATE exam_attempts SET state = 'preflight', updated_at = now() WHERE id = $1 AND state = 'preparing'`, l.AttemptID); err != nil {
+			return false, fmt.Errorf("back to preflight: %w", err)
+		}
+		attemptState = "preflight"
+	}
 	if owner.Valid && newState != "" {
-		if err := notifyMachine(ctx, tx, owner, l.ID, newState); err != nil {
+		if err := notifyMachineOwner(ctx, tx, owner, l.ID, l.Kind, newState, l.AttemptID, attemptState); err != nil {
 			return false, err
 		}
 	}
@@ -54,7 +72,7 @@ RETURNING learner_id`
 // start_failed) and the sanitized detail; the destroy then writes the final state (R20). Guarded like every
 // worker write, so a stop that landed meanwhile keeps its own reason.
 func (s *Store) FailMachine(ctx context.Context, l MachineLease, reason, detail string) (bool, error) {
-	return s.guardedMachine(ctx, l, failMachineSQL, "stopping", reason, detail)
+	return s.guardedMachine(ctx, l, failMachineSQL, "stopping", true, reason, detail)
 }
 
 // restartMachineSQL is step 2 of the restart sequence (R3): a fresh runner_id, tries plus one, the old
@@ -74,7 +92,7 @@ func (s *Store) RestartMachine(ctx context.Context, l MachineLease, backoff time
 	if err != nil {
 		return false, fmt.Errorf("runner id: %w", err)
 	}
-	return s.guardedMachine(ctx, l, restartMachineSQL, "preparing", pgtype.UUID{Bytes: fresh, Valid: true}, backoff.Seconds(), MaxMachineTries-1)
+	return s.guardedMachine(ctx, l, restartMachineSQL, "preparing", false, pgtype.UUID{Bytes: fresh, Valid: true}, backoff.Seconds(), MaxMachineTries-1)
 }
 
 const markMachineSQL = `UPDATE machines SET failure_detail = nullif($5::text, ''), updated_at = now() ` + machineGuard + `
@@ -84,7 +102,7 @@ RETURNING learner_id`
 // MarkMachineFailure records the runner's error code on a preparing row whose destroy failed, and leaves the
 // lease alone: the next lease sees the mark and goes on from the destroy instead of resuming the step.
 func (s *Store) MarkMachineFailure(ctx context.Context, l MachineLease, detail string) (bool, error) {
-	return s.guardedMachine(ctx, l, markMachineSQL, "", detail)
+	return s.guardedMachine(ctx, l, markMachineSQL, "", false, detail)
 }
 
 // RecordLabFailed writes the server-made lab.failed event (R4) in its own class 1 transaction, like

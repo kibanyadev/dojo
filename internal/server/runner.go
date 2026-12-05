@@ -23,7 +23,7 @@ import (
 type Runner interface {
 	Health(ctx context.Context) (runnerapi.Health, error)
 	List(ctx context.Context) ([]runnerapi.Machine, error)
-	Create(ctx context.Context, id string) (runnerapi.Instance, error)
+	Create(ctx context.Context, id, kind string) (runnerapi.Instance, error)
 	Assign(ctx context.Context, id string, o runnerapi.Owner) error
 	Setup(ctx context.Context, id string, script []byte) (runnerapi.ExecResult, error)
 	SetKeys(ctx context.Context, id string, keys []string) error

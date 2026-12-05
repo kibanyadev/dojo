@@ -103,6 +103,8 @@ func (l *Labs) start(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "fair_use_reached")
 	case errors.As(err, &open):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "lab_open", "item_id": open.ItemID})
+	case errors.Is(err, repo.ErrExamOpen):
+		writeError(w, http.StatusConflict, "exam_open")
 	case errors.Is(err, repo.ErrUnknownItem):
 		writeError(w, http.StatusNotFound, "not_found")
 	case errors.Is(err, repo.ErrLearnerGone):

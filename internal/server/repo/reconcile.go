@@ -61,28 +61,38 @@ func (s *Store) OwnedRunnerIDs(ctx context.Context) (map[string]struct{}, error)
 	return out, rows.Err()
 }
 
-// LostMachine is a row the reconciler moved to failed (lost).
+// LostMachine is a row the reconciler moved to failed (lost). AttemptID is set for an exam machine.
 type LostMachine struct {
 	ID        pgtype.UUID
 	LearnerID pgtype.UUID
 	ItemID    string
+	AttemptID pgtype.UUID
+	Kind      string
 }
 
-// loseMachinesSQL is the whole rule of design 3.11 in one statement, so the checks and the write cannot drift
-// apart: a held row (stopping is the worker's, it already ends with its own reason) with an instance, last
-// updated over $2 seconds ago, whose runner id is not in the list, and whose lease is not live. The instance
-// is already gone, so the row goes straight to failed with the ids cleared (R20). Only the runner ids in $3 are
-// taken: the reconciler destroyed what the runner left for each of them (network, volume) before this write.
-const loseMachinesSQL = `
-UPDATE machines SET state = 'failed', end_reason = 'lost', ended_at = clock_timestamp(), failure_detail = 'instance_missing',
-    runner_id = NULL, instance_id = NULL, private_ip = NULL, lease_until = NULL, updated_at = now()
+// loseWhere is the rule of design 3.11: a held row (stopping is the worker's, it already ends with its own reason)
+// with an instance, last updated over $2 seconds ago, whose runner id is not in the list $1, and whose lease is not
+// live. Only the runner ids in $3 are taken: the reconciler destroyed what the runner left for each of them
+// (network, volume) before the write.
+const loseWhere = `
 WHERE state IN ('creating', 'warm', 'preparing', 'ready', 'running', 'paused', 'checking')
   AND instance_id IS NOT NULL AND runner_id IS NOT NULL
   AND NOT (runner_id::text = ANY($1::text[]))
   AND runner_id::text = ANY($3::text[])
   AND updated_at < clock_timestamp() - make_interval(secs => $2::float8)
-  AND (lease_until IS NULL OR lease_until <= clock_timestamp())
-RETURNING id, learner_id, coalesce(item_id, '')`
+  AND (lease_until IS NULL OR lease_until <= clock_timestamp())`
+
+// loseMachinesSQL is the whole rule in one statement, so the checks and the write cannot drift apart. The instance
+// is already gone, so the row goes straight to failed with the ids cleared (R20). An exam row is taken only when its
+// attempt is in $4, the attempts LoseMachines locked first (lock order: attempt, then machine).
+const loseMachinesSQL = `
+UPDATE machines SET state = 'failed', end_reason = 'lost', ended_at = clock_timestamp(), failure_detail = 'instance_missing',
+    runner_id = NULL, instance_id = NULL, private_ip = NULL, lease_until = NULL, updated_at = now()` + loseWhere + `
+  AND (attempt_id IS NULL OR attempt_id = ANY($4::uuid[]))
+RETURNING id, learner_id, coalesce(item_id, ''), attempt_id, kind`
+
+// lockLostAttemptsSQL locks, in id order, the attempts of the exam rows loseMachinesSQL would take.
+const lockLostAttemptsSQL = `SELECT id, state FROM exam_attempts WHERE id IN (SELECT attempt_id FROM machines` + loseWhere + ` AND attempt_id IS NOT NULL) ORDER BY id FOR UPDATE`
 
 // countLostSQL counts, with the same rule as loseMachinesSQL, the rows that would be lost ($1 present ids, $2
 // seconds) and the held rows that have an instance at all, the base of the mass-loss guard.
@@ -147,26 +157,72 @@ func (s *Store) LoseMachines(ctx context.Context, present []string, minAge time.
 		return nil, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, loseMachinesSQL, present, minAge.Seconds(), only)
+	attempts, err := lockLostAttempts(ctx, tx, present, minAge, only)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]pgtype.UUID, 0, len(attempts))
+	for id := range attempts {
+		ids = append(ids, id)
+	}
+	rows, err := tx.Query(ctx, loseMachinesSQL, present, minAge.Seconds(), only, ids)
 	if err != nil {
 		return nil, fmt.Errorf("lose machines: %w", err)
 	}
 	lost, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (LostMachine, error) {
 		var m LostMachine
-		return m, r.Scan(&m.ID, &m.LearnerID, &m.ItemID)
+		return m, r.Scan(&m.ID, &m.LearnerID, &m.ItemID, &m.AttemptID, &m.Kind)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("lose machines: %w", err)
 	}
 	for _, m := range lost {
-		if m.LearnerID.Valid {
+		if !m.LearnerID.Valid {
+			continue
+		}
+		if m.Kind == "exam" && !m.AttemptID.Valid {
+			continue
+		}
+		if !m.AttemptID.Valid {
 			if err := notifyMachine(ctx, tx, m.LearnerID, m.ID, "failed"); err != nil {
 				return nil, err
 			}
+			continue
+		}
+		// R50: the clock never started, so the lost machine costs the attempt nothing; a running or paused one is
+		// the sweeper's (R68).
+		state := attempts[m.AttemptID]
+		if state == "preparing" {
+			if _, err := tx.Exec(ctx, `UPDATE exam_attempts SET state = 'preflight', updated_at = now() WHERE id = $1 AND state = 'preparing'`, m.AttemptID); err != nil {
+				return nil, fmt.Errorf("back to preflight: %w", err)
+			}
+			state = "preflight"
+		}
+		if err := notifyExam(ctx, tx, m.LearnerID, m.AttemptID, state); err != nil {
+			return nil, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
 	return lost, nil
+}
+
+// lockLostAttempts locks the attempts of the exam rows LoseMachines is about to take and returns their states.
+func lockLostAttempts(ctx context.Context, tx pgx.Tx, present []string, minAge time.Duration, only []string) (map[pgtype.UUID]string, error) {
+	rows, err := tx.Query(ctx, lockLostAttemptsSQL, present, minAge.Seconds(), only)
+	if err != nil {
+		return nil, fmt.Errorf("lock attempts: %w", err)
+	}
+	defer rows.Close()
+	out := map[pgtype.UUID]string{}
+	for rows.Next() {
+		var id pgtype.UUID
+		var state string
+		if err := rows.Scan(&id, &state); err != nil {
+			return nil, fmt.Errorf("lock attempts: %w", err)
+		}
+		out[id] = state
+	}
+	return out, rows.Err()
 }

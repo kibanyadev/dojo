@@ -33,6 +33,7 @@ type ExamStore interface {
 	CurrentExamAttempt(ctx context.Context, learner pgtype.UUID) (repo.ExamAttemptView, bool, error)
 	PutExamPreflight(ctx context.Context, p repo.PutExamPreflightParams) (repo.ExamAttemptView, error)
 	CancelExam(ctx context.Context, learner pgtype.UUID) (bool, error)
+	StartExam(ctx context.Context, learner pgtype.UUID) (repo.ExamAttemptView, error)
 }
 
 // Exams serves the exam routes of design 3.13. Each answer comes from the session, never from the URL's learner.
@@ -354,6 +355,40 @@ func (e *Exams) putPreflight(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "server_error")
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{"attempt": examAttemptObject(v, time.Now())})
+	}
+}
+
+// begin serves POST /v1/exams/current/start: the learner confirms the time, the attempt goes to preparing (R50, R51).
+func (e *Exams) begin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	p, _ := principalOf(r.Context())
+	var req struct {
+		ConfirmTime bool `json:"confirm_time"`
+	}
+	if !jsonBody(w, r, &req, false) || !req.ConfirmTime {
+		writeError(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	v, err := e.Store.StartExam(context.WithoutCancel(r.Context()), p.learner)
+	var no *repo.ExamNotEligibleError
+	switch {
+	case errors.As(err, &no):
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "exam_not_eligible", "reasons": no.Reasons})
+	case errors.Is(err, repo.ErrNotPreflight):
+		writeError(w, http.StatusConflict, "not_preflight")
+	case errors.Is(err, repo.ErrLabActive):
+		writeError(w, http.StatusConflict, "lab_open")
+	case errors.Is(err, repo.ErrExamFull):
+		writeError(w, http.StatusServiceUnavailable, "exam_full")
+	case errors.Is(err, repo.ErrExamNotFound), errors.Is(err, repo.ErrExamAttemptGone):
+		writeError(w, http.StatusNotFound, "not_found")
+	case errors.Is(err, repo.ErrLearnerGone):
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+	case err != nil:
+		slog.Error("start exam failed", "route", r.Pattern, "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+	default:
+		writeJSON(w, http.StatusAccepted, map[string]any{"attempt": examAttemptObject(v, time.Now())})
 	}
 }
 

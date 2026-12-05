@@ -31,7 +31,9 @@ type fakeMachineStore struct {
 	leaseNs  []int
 	logLease bool
 	sha      string // overrides the bundle hash ItemBundle reports
-	failRec         // failure writes, see machinefail_test.go
+	examRef  repo.ExamBundleRef
+	examErr  error
+	failRec  // failure writes, see machinefail_test.go
 }
 
 func (f *fakeMachineStore) LeaseMachines(_ context.Context, n int) ([]repo.MachineLease, error) {
@@ -59,6 +61,9 @@ func (f *fakeMachineStore) ItemBundle(context.Context, pgtype.UUID, string) (rep
 	}
 	return repo.MachineBundle{Key: "k", SHA256: machineTestBundle.SHA256}, nil
 }
+func (f *fakeMachineStore) ExamBundle(context.Context, pgtype.UUID) (repo.ExamBundleRef, error) {
+	return f.examRef, f.examErr
+}
 func (f *fakeMachineStore) LearnerKey(context.Context, pgtype.UUID) (string, error) {
 	return f.key, nil
 }
@@ -72,18 +77,20 @@ type fakeMachineRunner struct {
 	exit     int
 	destroy  error
 	keysSent [][]string
+	kinds    []string
 }
 
 func (f *fakeMachineRunner) Health(context.Context) (runnerapi.Health, error) {
 	return runnerapi.Health{}, nil
 }
 func (f *fakeMachineRunner) List(context.Context) ([]runnerapi.Machine, error) { return nil, nil }
-func (f *fakeMachineRunner) Create(_ context.Context, id string) (runnerapi.Instance, error) {
+func (f *fakeMachineRunner) Create(_ context.Context, id, kind string) (runnerapi.Instance, error) {
 	f.log.add("create")
+	f.kinds = append(f.kinds, kind)
 	return runnerapi.Instance{ID: id, InstanceID: "inst-1", PrivateIP: "10.213.0.2"}, nil
 }
 func (f *fakeMachineRunner) Assign(_ context.Context, _ string, o runnerapi.Owner) error {
-	f.log.add("assign:" + o.ItemID)
+	f.log.add("assign:" + o.ItemID + o.AttemptID)
 	return nil
 }
 func (f *fakeMachineRunner) Setup(_ context.Context, _ string, script []byte) (runnerapi.ExecResult, error) {

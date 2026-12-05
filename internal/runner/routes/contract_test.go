@@ -66,11 +66,11 @@ func TestTheAPIClientTalksToEveryRoute(t *testing.T) {
 	if l, err := c.List(ctx); err != nil || len(l) != 0 {
 		t.Fatalf("empty List = %v, %v", l, err)
 	}
-	inst, err := c.Create(ctx, id)
+	inst, err := c.Create(ctx, id, runnerapi.KindLab)
 	if err != nil || inst.ID != id || inst.InstanceID != "cid-"+id || inst.PrivateIP != "10.213.0.3" || inst.CreatedAt.IsZero() {
 		t.Fatalf("Create = %+v, %v", inst, err)
 	}
-	if again, err := c.Create(ctx, id); err != nil || again != inst {
+	if again, err := c.Create(ctx, id, runnerapi.KindLab); err != nil || again != inst {
 		t.Fatalf("second Create = %+v, %v", again, err)
 	}
 	if l, err := c.List(ctx); err != nil || len(l) != 1 || l[0].ID != id || l[0].Kind != "lab" || l[0].InstanceID != inst.InstanceID {
@@ -125,5 +125,15 @@ func TestTheAPIClientSeesTheDocumentedErrors(t *testing.T) {
 	f.add(uuid.MustParse(id))
 	if _, err := c.Setup(ctx, id, []byte("sleep")); !errors.Is(err, runnerapi.ErrTimeout) {
 		t.Errorf("Setup timeout = %v", err)
+	}
+}
+
+func TestTheAPIClientSeesAKindMismatchApartFromFull(t *testing.T) {
+	f := newFake()
+	c := contractClient(t, f)
+	f.err = backend.ErrKindMismatch
+	_, err := c.Create(context.Background(), uuid.NewString(), runnerapi.KindExam)
+	if !errors.Is(err, runnerapi.ErrKindMismatch) || errors.Is(err, runnerapi.ErrFull) {
+		t.Fatalf("Create = %v, want ErrKindMismatch only", err)
 	}
 }
