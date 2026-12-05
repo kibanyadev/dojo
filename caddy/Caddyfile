@@ -10,6 +10,21 @@
 		respond 404
 	}
 
+	# A shared record's token is in its URL (design 3.13, R64): no access log may keep it. There is no access log
+	# today; if one is added, these two paths stay out of it.
+	@record path /r/* /v1/records/*
+	log_skip @record
+
+	# The public record page is the SPA's index, never indexed, and never a referrer (R64).
+	handle /r/* {
+		header X-Robots-Tag "noindex"
+		header Referrer-Policy "no-referrer"
+		header Cache-Control "no-store"
+		root * /srv
+		rewrite * /app/index.html
+		file_server
+	}
+
 	# Server-sent events: no response buffering (design 3.8).
 	handle /v1/stream {
 		reverse_proxy api:8080 {

@@ -17,9 +17,10 @@ const maxAdmissionsPerStep = 50
 
 // PoolResult counts what one BalancePool call did.
 type PoolResult struct {
-	Rotated  int // warm rows past their lifetime moved to stopping
-	Admitted int // queued labs admitted from the head of the line
-	Refilled int // pool rows inserted as creating
+	Rotated      int // warm rows past their lifetime moved to stopping
+	Admitted     int // queued labs admitted from the head of the line
+	Refilled     int // pool rows inserted as creating
+	ExamRefilled int // exam pool rows inserted as creating (R52)
 }
 
 // poolShortfall is how many pool rows the refill inserts: warm plus creating up to size, and never past the
@@ -31,7 +32,7 @@ func poolShortfall(warm, creating, held, size, ceiling int64) int64 {
 const (
 	rotateWarmSQL = `
 UPDATE machines SET state = 'stopping', end_reason = 'rotated', lease_until = NULL, updated_at = now()
-WHERE kind = 'lab' AND state = 'warm' AND learner_id IS NULL AND expires_at <= clock_timestamp()`
+WHERE state = 'warm' AND learner_id IS NULL AND expires_at <= clock_timestamp()`
 
 	// The head is the queued row with the smallest (queued_at, id). The lock waits for a cancel that holds the
 	// row: skipping it would admit a row behind the head (R19).
@@ -52,9 +53,9 @@ WHERE id = $1 AND state = 'queued'`
 
 	poolCountsSQL = `
 SELECT count(*) FILTER (WHERE state = 'warm'), count(*) FILTER (WHERE state = 'creating')
-FROM machines WHERE kind = 'lab' AND learner_id IS NULL`
+FROM machines WHERE kind = $1 AND learner_id IS NULL`
 
-	insertPoolRowSQL = `INSERT INTO machines (kind, state, runner_id) VALUES ('lab', 'creating', $1)`
+	insertPoolRowSQL = `INSERT INTO machines (kind, state, runner_id) VALUES ($2, 'creating', $1)`
 
 	stillQueuedSQL = `SELECT id, learner_id FROM machines WHERE kind = 'lab' AND state = 'queued' ORDER BY queued_at, id`
 )
@@ -95,6 +96,9 @@ func (s *Store) BalancePool(ctx context.Context) (PoolResult, error) {
 		if res.Refilled, err = refillPool(ctx, tx, q); err != nil {
 			return res, err
 		}
+	}
+	if res.ExamRefilled, err = refillExamPool(ctx, tx, q); err != nil {
+		return res, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return res, fmt.Errorf("commit: %w", err)
@@ -183,9 +187,19 @@ func admitQueueHeads(ctx context.Context, tx pgx.Tx, q *Queries) (int, error) {
 	return admitted, nil
 }
 
-// refillPool inserts creating rows until warm plus creating reach warm_pool_size, within the machine ceiling.
+// refillPool inserts creating lab rows until warm plus creating reach warm_pool_size, within the machine ceiling.
 func refillPool(ctx context.Context, tx pgx.Tx, q *Queries) (int, error) {
-	size := flagInt(ctx, q, "warm_pool_size")
+	return fillPool(ctx, tx, q, "lab", flagInt(ctx, q, "warm_pool_size"))
+}
+
+// refillExamPool does the same for exam rows (R52): up to min(exam_warm_pool_size, max_exam_machines), and the
+// free exam slots bound it, so the pool never passes max_exam_machines minus the exams in use.
+func refillExamPool(ctx context.Context, tx pgx.Tx, q *Queries) (int, error) {
+	slots := flagInt(ctx, q, "max_exam_machines")
+	return fillPool(ctx, tx, q, "exam", min(flagInt(ctx, q, "exam_warm_pool_size"), slots))
+}
+
+func fillPool(ctx context.Context, tx pgx.Tx, q *Queries, kind string, size int64) (int, error) {
 	if size == 0 {
 		return 0, nil
 	}
@@ -194,12 +208,18 @@ func refillPool(ctx context.Context, tx pgx.Tx, q *Queries) (int, error) {
 		return 0, fmt.Errorf("count machines: %w", err)
 	}
 	var warm, creating int64
-	if err := tx.QueryRow(ctx, poolCountsSQL).Scan(&warm, &creating); err != nil {
+	if err := tx.QueryRow(ctx, poolCountsSQL, kind).Scan(&warm, &creating); err != nil {
 		return 0, fmt.Errorf("count pool: %w", err)
 	}
-	n := poolShortfall(warm, creating, heldWithExamSlots(ctx, q, load), size, flagInt(ctx, q, "max_concurrent_machines"))
+	held, ceiling := heldWithExamSlots(ctx, q, load), flagInt(ctx, q, "max_concurrent_machines")
+	free := ceiling
+	if kind == "exam" {
+		slots := flagInt(ctx, q, "max_exam_machines")
+		held, free = load.Held, freeExamSlots(slots, load.ExamsInUse, load.ExamPool)
+	}
+	n := min(poolShortfall(warm, creating, held, size, ceiling), free)
 	for i := int64(0); i < n; i++ {
-		if _, err := tx.Exec(ctx, insertPoolRowSQL, pgtype.UUID{Bytes: uuid.Must(uuid.NewV7()), Valid: true}); err != nil {
+		if _, err := tx.Exec(ctx, insertPoolRowSQL, pgtype.UUID{Bytes: uuid.Must(uuid.NewV7()), Valid: true}, kind); err != nil {
 			return int(i), fmt.Errorf("insert pool row: %w", err)
 		}
 	}

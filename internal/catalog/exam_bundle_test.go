@@ -2,10 +2,14 @@ package catalog_test
 
 import (
 	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -173,5 +177,70 @@ func linkOrSkip(t *testing.T, target, link string) {
 	t.Helper()
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("cannot create a symlink here: %v", err)
+	}
+}
+
+func TestReadExamBundle(t *testing.T) {
+	b, err := catalog.BuildExamBundle(os.DirFS("testdata/catalog"), fixtureVariantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := catalog.ReadExamBundle(b.Data, b.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if script, ok := o.File("setup.sh"); !ok || !strings.HasPrefix(string(script), "#!") {
+		t.Errorf("setup.sh = %q, %v", script, ok)
+	}
+	if o.Ticket != nil {
+		t.Error("an exam bundle has no ticket")
+	}
+	if _, err := catalog.ReadExamBundle(b.Data, strings.Repeat("0", 64)); err == nil {
+		t.Error("a wrong hash was accepted")
+	}
+	if _, err := catalog.ReadExamBundle(make([]byte, catalog.MaxBundleBytes+1), b.SHA256); err == nil {
+		t.Error("an oversized bundle was accepted")
+	}
+}
+
+func TestReadExamBundleKeepsChecksAndRefusesTicketShapes(t *testing.T) {
+	pack := func(files map[string]string) ([]byte, string) {
+		var raw bytes.Buffer
+		gz := gzip.NewWriter(&raw)
+		tw := tar.NewWriter(gz)
+		for _, n := range slices.Sorted(maps.Keys(files)) {
+			if err := tw.WriteHeader(&tar.Header{Name: n, Mode: 0o755, Size: int64(len(files[n])), Typeflag: tar.TypeReg}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write([]byte(files[n])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw.Bytes())
+		return raw.Bytes(), hex.EncodeToString(sum[:])
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		ok    bool
+	}{
+		{"setup and checks, a solution-like name under checks", map[string]string{"setup.sh": "#!/bin/sh\n", "checks/solution.sh": "x"}, true},
+		{"setup only", map[string]string{"setup.sh": "#!/bin/sh\n"}, true},
+		{"no setup", map[string]string{"checks/a.sh": "x"}, false},
+		{"a ticket file", map[string]string{"setup.sh": "x", "check.sh": "x"}, false},
+		{"files/ is a ticket's", map[string]string{"setup.sh": "x", "files/a": "x"}, false},
+		{"a file under setup.sh", map[string]string{"setup.sh": "x", "setup.sh/a": "x"}, false},
+	} {
+		data, sum := pack(tc.files)
+		_, err := catalog.ReadExamBundle(data, sum)
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: err = %v, want ok = %v", tc.name, err, tc.ok)
+		}
 	}
 }

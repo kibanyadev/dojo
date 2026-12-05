@@ -43,6 +43,8 @@ type SessionStore interface {
 	RevokeLearnerCLIToken(ctx context.Context, arg repo.RevokeLearnerCLITokenParams) (int64, error)
 	GetLearnerByID(ctx context.Context, id pgtype.UUID) (repo.Learner, error)
 	UpdateLearnerProfile(ctx context.Context, arg repo.UpdateLearnerProfileParams) (repo.Learner, error)
+	SetLearnerExtraTime(ctx context.Context, id pgtype.UUID, on bool) (repo.Learner, error)
+	HasOpenExamMachineAttempt(ctx context.Context, learnerID pgtype.UUID) (bool, error)
 	UpdateLearnerTimeZone(ctx context.Context, id pgtype.UUID, zone string) (repo.Learner, error)
 	CheckTimeZone(ctx context.Context, zone string) error
 	SetLearnerEmail(ctx context.Context, id pgtype.UUID, email string) (repo.Learner, bool, error)
@@ -80,6 +82,8 @@ type Auth struct {
 	Labs *Labs
 	// Exams backs /v1/exams (design 3.13); nil leaves the routes out.
 	Exams *Exams
+	// Record backs /v1/record and /v1/records/{token} (it also needs Catalog); nil leaves the routes out.
+	Record *Record
 	// HostedOpen reports hosted_labs_open for GET /v1/me; nil (no runner configured) is always false.
 	HostedOpen func(context.Context) bool
 	// Quota reads the learner's hosted hours for GET /v1/me (design 3.12); nil leaves the object out.
@@ -270,6 +274,8 @@ type meResponse struct {
 	UsageStats       bool        `json:"usage_stats"`
 	AnalyticsConsent *bool       `json:"analytics_consent"`
 	HostedDefault    bool        `json:"hosted_default"`
+	ExtraTime        bool        `json:"extra_time"`
+	ExamOpen         *bool       `json:"exam_open,omitempty"`   // GET only (design 3.13)
 	HostedOpen       *bool       `json:"hosted_open,omitempty"` // GET only (design 3.11)
 	Quota            *repo.Quota `json:"quota,omitempty"`       // GET only (design 3.12)
 }
@@ -289,6 +295,13 @@ func (a Auth) me(w http.ResponseWriter, r *http.Request) {
 	out := newMeResponse(l)
 	open := a.HostedOpen != nil && a.HostedOpen(r.Context())
 	out.HostedOpen = &open
+	examOpen, err := a.Store.HasOpenExamMachineAttempt(r.Context(), p.learner)
+	if err != nil {
+		slog.Error("exam open read failed", "route", r.Pattern, "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+		return
+	}
+	out.ExamOpen = &examOpen
 	if a.Quota != nil {
 		q, err := a.Quota(r.Context(), p.learner)
 		if err != nil {
@@ -304,7 +317,7 @@ func (a Auth) me(w http.ResponseWriter, r *http.Request) {
 func newMeResponse(l repo.Learner) meResponse {
 	out := meResponse{
 		ID: l.ID.String(), Username: l.Username, GithubLogin: l.GithubLogin, GithubID: l.GithubID,
-		Language: l.Language, UsageStats: l.UsageStats, HostedDefault: l.HostedDefault,
+		Language: l.Language, UsageStats: l.UsageStats, HostedDefault: l.HostedDefault, ExtraTime: l.ExtraTime,
 	}
 	if l.Email.Valid {
 		out.Email = &l.Email.String

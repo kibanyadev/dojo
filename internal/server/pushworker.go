@@ -33,10 +33,19 @@ const (
 var pushDelays = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute}
 
 // pushTTL is how long a push of each kind is still worth sending, and the TTL header of the message.
-var pushTTL = map[string]time.Duration{"check": time.Hour, "story": 12 * time.Hour}
+var pushTTL = map[string]time.Duration{"check": time.Hour, "story": 12 * time.Hour, "exam": 24 * time.Hour}
 
 // pushKinds are the kinds this worker claims; story rows are handled under the learner's class-6 lock.
-var pushKinds = []string{"check", "story"}
+var pushKinds = []string{"check", "story", "exam"}
+
+// pushPrefKind is the pref that governs a row: an exam item that links to the record is a pass and follows
+// role_passed (publish_attempt chose its push_state the same way); every other row follows its own kind.
+func pushPrefKind(l repo.PushLease) string {
+	if l.Kind == "exam" && l.URL == "/record" {
+		return "role_passed"
+	}
+	return l.Kind
+}
 
 // storyBusyDelay is the wait of a story row whose learner's lock another task holds.
 const storyBusyDelay = 5 * time.Second
@@ -233,7 +242,7 @@ func (w *PushWorker) prepare(ctx context.Context, l repo.PushLease) (res repo.Pu
 	if time.Duration(l.AgeSeconds*float64(time.Second)) > ttl {
 		return skip, nil, true
 	}
-	plan, err := w.Store.PushPlanFor(ctx, l.LearnerID, l.Kind)
+	plan, err := w.Store.PushPlanFor(ctx, l.LearnerID, pushPrefKind(l))
 	if err != nil {
 		if !errors.Is(err, repo.ErrLearnerGone) {
 			logStoreErr("push plan failed", err)

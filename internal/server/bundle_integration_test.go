@@ -17,11 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kibanyadev/dojo/internal/catalog"
 	"github.com/kibanyadev/dojo/internal/storage"
 )
 
-// putBundle stores body in the compose object store and points the seeded ticket support-l1/c at it.
-func putBundle(t *testing.T, body []byte) string {
+// bundleStore is the compose object store, reached from the host.
+func bundleStore(t *testing.T) storage.Store {
 	t.Helper()
 	port := os.Getenv("DOJO_S3_PORT")
 	if port == "" {
@@ -45,6 +46,22 @@ func putBundle(t *testing.T, body []byte) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return s
+}
+
+// putExamBundle stores a built exam bundle under its own key (exams/<variant>/<sha256>.tar.gz).
+func putExamBundle(t *testing.T, b *catalog.Bundle) {
+	t.Helper()
+	err := bundleStore(t).Put(context.Background(), b.Key(), bytes.NewReader(b.Data), int64(len(b.Data)), b.SHA256)
+	if err != nil && !strings.Contains(err.Error(), "already exists") {
+		t.Fatal(err)
+	}
+}
+
+// putBundle stores body in the compose object store and points the seeded ticket support-l1/c at it.
+func putBundle(t *testing.T, body []byte) string {
+	t.Helper()
+	s := bundleStore(t)
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:])
 	key := "bundles/support-l1/c/" + digest + ".tar.gz"

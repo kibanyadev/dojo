@@ -66,10 +66,13 @@ type machineTimer struct {
 	sql    string
 	args   func(limit int) []any
 	reason string
+	// stopWhere and detail are set on a timer that stops held rows: the exam machines it covers run the same
+	// predicate through stopExamRows, which locks the attempt first (R50).
+	stopWhere, detail string
 }
 
 func stopTimer(where, reason, detail string) machineTimer {
-	return machineTimer{sql: timerStopSQL(where), reason: reason,
+	return machineTimer{sql: timerStopSQL(where), reason: reason, stopWhere: where, detail: detail,
 		args: func(n int) []any { return []any{reason, detail, n} }}
 }
 
@@ -101,8 +104,97 @@ func (s *Store) RunMachineTimers(ctx context.Context, limit int) ([]TimerEnding,
 		if err != nil {
 			errs = append(errs, fmt.Errorf("timer %s: %w", t.reason, err))
 		}
+		if t.stopWhere == "" {
+			continue
+		}
+		got, err = s.stopExamRows(ctx, t, limit)
+		out = append(out, got...)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("exam timer %s: %w", t.reason, err))
+		}
 	}
 	return out, errors.Join(errs...)
+}
+
+// stopExamRows is a stopping timer for exam machines. The rows' attempts are locked first, in id order, and only
+// rows whose attempt was locked are moved: the lock order of every exam transaction is attempt, then machine. An
+// attempt that was preparing goes back to preflight in the same transaction (R50); another state (a running
+// attempt whose machine expired) is left for the sweeper (R68).
+func (s *Store) stopExamRows(ctx context.Context, t machineTimer, limit int) ([]TimerEnding, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	due := `SELECT attempt_id FROM machines WHERE kind = 'exam' AND learner_id IS NOT NULL AND attempt_id IS NOT NULL AND ` + t.stopWhere + `
+    ORDER BY created_at, id LIMIT $1`
+	rows, err := tx.Query(ctx, `SELECT id, state FROM exam_attempts WHERE id IN (`+due+`) ORDER BY id FOR UPDATE`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("lock attempts: %w", err)
+	}
+	type locked struct {
+		id    pgtype.UUID
+		state string
+	}
+	var attempts []locked
+	var ids []pgtype.UUID
+	for rows.Next() {
+		var a locked
+		if err := rows.Scan(&a.id, &a.state); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("lock attempts: %w", err)
+		}
+		attempts, ids = append(attempts, a), append(ids, a.id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("lock attempts: %w", err)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	moved, err := tx.Query(ctx, `UPDATE machines SET state = 'stopping', end_reason = $1::text, failure_detail = nullif($2::text, ''),
+    lease_until = NULL, updated_at = now()
+WHERE kind = 'exam' AND learner_id IS NOT NULL AND attempt_id = ANY($3::uuid[]) AND `+t.stopWhere+`
+RETURNING id, learner_id, attempt_id`, t.reason, t.detail, ids)
+	if err != nil {
+		return nil, fmt.Errorf("stop machines: %w", err)
+	}
+	var out []TimerEnding
+	owners := map[pgtype.UUID]pgtype.UUID{} // attempt to learner
+	for moved.Next() {
+		e := TimerEnding{EndReason: t.reason, State: "stopping"}
+		var attempt pgtype.UUID
+		if err := moved.Scan(&e.ID, &e.LearnerID, &attempt); err != nil {
+			moved.Close()
+			return nil, fmt.Errorf("stop machines: %w", err)
+		}
+		out, owners[attempt] = append(out, e), e.LearnerID
+	}
+	moved.Close()
+	if err := moved.Err(); err != nil {
+		return nil, fmt.Errorf("stop machines: %w", err)
+	}
+	for _, a := range attempts {
+		learner, ok := owners[a.id]
+		if !ok {
+			continue
+		}
+		state := a.state
+		if state == "preparing" {
+			if _, err := tx.Exec(ctx, `UPDATE exam_attempts SET state = 'preflight', updated_at = now() WHERE id = $1 AND state = 'preparing'`, a.id); err != nil {
+				return nil, fmt.Errorf("back to preflight: %w", err)
+			}
+			state = "preflight"
+		}
+		if err := notifyExam(ctx, tx, learner, a.id, state); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+	return out, nil
 }
 
 func (s *Store) runTimer(ctx context.Context, t machineTimer, limit int) ([]TimerEnding, error) {

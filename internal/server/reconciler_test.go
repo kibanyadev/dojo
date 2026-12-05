@@ -175,7 +175,8 @@ func TestReconcileSkipsWhenTheLockIsTaken(t *testing.T) {
 func TestReconcileLosesAfterTwoMinutesAndWritesTheEventAfterTheLock(t *testing.T) {
 	r, st, _ := newReconciler([]string{idOwned}, idOwned)
 	learner := pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
-	st.lost = []repo.LostMachine{{LearnerID: learner, ItemID: "support-l1/c"}, {ItemID: "pool"}}
+	exam := pgtype.UUID{Bytes: [16]byte{2}, Valid: true}
+	st.lost = []repo.LostMachine{{LearnerID: learner, ItemID: "support-l1/c"}, {ItemID: "pool"}, {LearnerID: learner, AttemptID: exam}}
 	res, err := r.Reconcile(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -183,10 +184,10 @@ func TestReconcileLosesAfterTwoMinutesAndWritesTheEventAfterTheLock(t *testing.T
 	if st.gotAge != 2*time.Minute {
 		t.Fatalf("a row is lost only after %v", st.gotAge)
 	}
-	if res.Lost != 2 {
+	if res.Lost != 3 {
 		t.Fatalf("lost %d", res.Lost)
 	}
-	// Only the learner's row has a lab.failed, reason vm, written outside the class 4 lock (R16).
+	// Only the learner's lab row has a lab.failed (an exam machine has none, a pool row no learner), reason vm, written outside the class 4 lock (R16).
 	if want := []string{"support-l1/c|vm|instance_missing|lockHeld=false"}; !reflect.DeepEqual(st.events, want) {
 		t.Fatalf("events %v", st.events)
 	}

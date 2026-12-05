@@ -36,6 +36,8 @@ type patchMeRequest struct {
 	FirstRunSeen *bool `json:"first_run_seen"`
 	// TimeZone is an IANA zone name (design 3.10); a JSON null is absent.
 	TimeZone *string `json:"time_zone"`
+	// ExtraTime is the extra-time setting for exams (design 3.13); a JSON null is absent.
+	ExtraTime *bool `json:"extra_time"`
 }
 
 func validLanguage(l string) bool { return l == "en" || l == "es" }
@@ -94,7 +96,7 @@ func (a Auth) patchMe(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPatchBody))
 	dec.DisallowUnknownFields()
 	var req patchMeRequest
-	if err := dec.Decode(&req); err != nil || dec.Decode(&struct{}{}) != io.EOF || (req.Username == nil && req.Language == nil && req.UsageStats == nil && req.AnalyticsConsent == nil && req.HostedDefault == nil && req.Email == nil && req.FirstRunSeen == nil && req.TimeZone == nil) {
+	if err := dec.Decode(&req); err != nil || dec.Decode(&struct{}{}) != io.EOF || (req.Username == nil && req.Language == nil && req.UsageStats == nil && req.AnalyticsConsent == nil && req.HostedDefault == nil && req.Email == nil && req.FirstRunSeen == nil && req.TimeZone == nil && req.ExtraTime == nil) {
 		writeError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
@@ -208,6 +210,14 @@ func (a Auth) patchMe(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			slog.Error("set time zone failed", "route", r.Pattern)
 			writeError(w, http.StatusInternalServerError, "server_error")
+			return
+		}
+		l = set
+	}
+	if req.ExtraTime != nil {
+		set, err := a.Store.SetLearnerExtraTime(ctx, arg.ID, *req.ExtraTime)
+		if err != nil {
+			fail("set extra time", err)
 			return
 		}
 		l = set

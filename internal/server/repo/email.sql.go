@@ -56,6 +56,81 @@ func (q *Queries) GetEmailForSend(ctx context.Context, id pgtype.UUID) (GetEmail
 	return i, err
 }
 
+const getExamMailAttempt = `-- name: GetExamMailAttempt :one
+SELECT a.state, coalesce(a.result, '')::text AS result, coalesce(a.items_passed, 0)::int AS items_passed,
+       a.retry_after, coalesce(l.time_zone, '')::text AS time_zone, r.title AS role_title,
+       coalesce((a.def_snapshot->>'pass_items')::int, 0)::int AS pass_items,
+       coalesce(a.def_snapshot->'items', '[]'::jsonb)::text AS items
+FROM exam_attempts a
+JOIN learners l ON l.id = a.learner_id
+JOIN roles r ON r.id = a.role_id
+WHERE a.id = $1 AND a.learner_id = $2
+`
+
+type GetExamMailAttemptParams struct {
+	AttemptID pgtype.UUID
+	LearnerID pgtype.UUID
+}
+
+type GetExamMailAttemptRow struct {
+	State       string
+	Result      string
+	ItemsPassed int32
+	RetryAfter  pgtype.Timestamptz
+	TimeZone    string
+	RoleTitle   string
+	PassItems   int32
+	Items       string
+}
+
+// What E2 and E3 say: the published attempt of this learner, its role, the snapshot's pass count and items.
+func (q *Queries) GetExamMailAttempt(ctx context.Context, arg GetExamMailAttemptParams) (GetExamMailAttemptRow, error) {
+	row := q.db.QueryRow(ctx, getExamMailAttempt, arg.AttemptID, arg.LearnerID)
+	var i GetExamMailAttemptRow
+	err := row.Scan(
+		&i.State,
+		&i.Result,
+		&i.ItemsPassed,
+		&i.RetryAfter,
+		&i.TimeZone,
+		&i.RoleTitle,
+		&i.PassItems,
+		&i.Items,
+	)
+	return i, err
+}
+
+const listExamMailResults = `-- name: ListExamMailResults :many
+SELECT item_code, coalesce(override_passed, passed)::boolean AS passed, learner_summary
+FROM exam_item_results WHERE attempt_id = $1
+`
+
+type ListExamMailResultsRow struct {
+	ItemCode       string
+	Passed         bool
+	LearnerSummary string
+}
+
+func (q *Queries) ListExamMailResults(ctx context.Context, attemptID pgtype.UUID) ([]ListExamMailResultsRow, error) {
+	rows, err := q.db.Query(ctx, listExamMailResults, attemptID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExamMailResultsRow
+	for rows.Next() {
+		var i ListExamMailResultsRow
+		if err := rows.Scan(&i.ItemCode, &i.Passed, &i.LearnerSummary); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnsentEmails = `-- name: ListUnsentEmails :many
 SELECT id, learner_id, kind FROM email_outbox
 WHERE sent_at IS NULL AND to_address IS NOT NULL AND (learner_id IS NOT NULL OR kind = 'E8') AND kind = ANY($1::text[])

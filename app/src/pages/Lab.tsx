@@ -84,7 +84,7 @@ function StepMark({ state }: { state: LabStep['state'] }) {
   );
 }
 
-function Steps({ lab }: { lab: HostedLab }) {
+export function Steps({ lab, note }: { lab: Pick<HostedLab, 'state' | 'steps'> & { from_pool?: boolean }; note?: ReactNode }) {
   const pct = labProgress(lab);
   const counted = lab.steps.filter((s) => s.state !== 'skipped');
   const done = counted.filter((s) => s.state === 'done').length;
@@ -119,15 +119,19 @@ function Steps({ lab }: { lab: HostedLab }) {
         ))}
       </ol>
       <div className="flex flex-col gap-1 text-[13px] leading-[1.55] text-muted">
-        <span>Started from your terminal? This page and dojo start show the same progress.</span>
-        {!lab.from_pool && <span>A new machine takes up to a minute and a half.</span>}
+        {note ?? (
+          <>
+            <span>Started from your terminal? This page and dojo start show the same progress.</span>
+            {!lab.from_pool && <span>A new machine takes up to a minute and a half.</span>}
+          </>
+        )}
       </div>
     </section>
   );
 }
 
 // What `dojo start` prints for the same lab (3.11, CLI), so the page and the terminal read alike.
-function CliMirror({ lab, username }: { lab: HostedLab; username: string }) {
+export function CliMirror({ lab, username, command }: { lab: Pick<HostedLab, 'state' | 'steps'>; username: string; command: string }) {
   const counted = lab.steps.filter((s) => s.state !== 'skipped');
   const lines = lab.steps.flatMap((s) => {
     if (s.state === 'done') return [{ mark: '✓', text: STEP_CLI_DONE[s.id], tone: 'text-ok' }];
@@ -143,7 +147,7 @@ function CliMirror({ lab, username }: { lab: HostedLab; username: string }) {
           <span className="text-[#6fcf97]">{username}@laptop</span>
           <span className="text-termmute">:</span>
           <span className="text-[#8fa7f2]">~/dojo</span>
-          <span className="text-termmute">$ </span>dojo start {lab.item_id} --hosted
+          <span className="text-termmute">$ </span>{command}
         </div>
         {lab.state === 'queued' && <div>All hosted machines are busy.</div>}
         {lines.map((l) => (
@@ -156,7 +160,7 @@ function CliMirror({ lab, username }: { lab: HostedLab; username: string }) {
   );
 }
 
-function Why() {
+export function Why() {
   return (
     <section aria-labelledby="lab-why" className={`${card} gap-3`}>
       <h2 id="lab-why" className="m-0 text-xs font-bold tracking-[0.8px] text-muted uppercase">
@@ -336,7 +340,7 @@ function LabBody({ me }: { me: Me }) {
               {alert}
             </div>
           </section>
-          <CliMirror lab={data} username={me.username} />
+          <CliMirror lab={data} username={me.username} command={`dojo start ${data.item_id} --hosted`} />
         </div>
         {aside}
       </>
@@ -346,7 +350,7 @@ function LabBody({ me }: { me: Me }) {
       <>
         <div className="flex flex-col gap-4">
           <Steps lab={data} />
-          <CliMirror lab={data} username={me.username} />
+          <CliMirror lab={data} username={me.username} command={`dojo start ${data.item_id} --hosted`} />
         </div>
         {aside}
       </>

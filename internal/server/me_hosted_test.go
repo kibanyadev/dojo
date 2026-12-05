@@ -72,3 +72,31 @@ func TestMeQuota(t *testing.T) {
 		t.Fatalf("quota failure: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestMeExtraTimeAndExamOpen(t *testing.T) {
+	body := getMe(t, Auth{})
+	if !strings.Contains(body, `"extra_time":false`) || !strings.Contains(body, `"exam_open":false`) {
+		t.Fatalf("defaults: %s", body)
+	}
+	f := newPatchFake()
+	f.examOpen, f.learner.ExtraTime = true, true
+	f.row = activeRow(time.Now(), false)
+	req := httptest.NewRequest(http.MethodGet, "/v1/me", nil)
+	req.AddCookie(&http.Cookie{Name: SessionCookie, Value: goodToken})
+	rec := httptest.NewRecorder()
+	New(fakeReady{}, Auth{Store: f}, NewRateLimits(1), nil, nil).ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"extra_time":true`) || !strings.Contains(rec.Body.String(), `"exam_open":true`) {
+		t.Fatalf("set: %s", rec.Body)
+	}
+}
+
+func TestPatchMeExtraTime(t *testing.T) {
+	f := newPatchFake()
+	rec := doPatch(t, f, patchCall{cookie: true, csrf: true, body: `{"extra_time":true}`})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"extra_time":true`) || strings.Contains(rec.Body.String(), "exam_open") || !f.learner.ExtraTime {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if rec := doPatch(t, f, patchCall{cookie: true, csrf: true, body: `{"extra_time":"yes"}`}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("string: %d", rec.Code)
+	}
+}

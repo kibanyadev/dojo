@@ -90,9 +90,12 @@ func TestRoutesAndBodies(t *testing.T) {
 	if err != nil || len(ms) != 1 || ms[0].ID != mid || ms[0].InstanceID != "i-1" || ms[0].Kind != "lab" || ms[0].CreatedAt.IsZero() {
 		t.Fatalf("list: %+v %v", ms, err)
 	}
-	in, err := c.Create(ctx, mid)
+	in, err := c.Create(ctx, mid, runnerapi.KindLab)
 	if err != nil || in.PrivateIP != "10.213.0.3" || in.InstanceID != "i-1" || got != (call{"PUT", "/v1/machines/" + mid, `{"kind":"lab"}`}) {
 		t.Fatalf("create: %+v %v %+v", in, err, got)
+	}
+	if _, err := c.Create(ctx, mid, runnerapi.KindExam); err != nil || got != (call{"PUT", "/v1/machines/" + mid, `{"kind":"exam"}`}) {
+		t.Fatalf("create exam: %v %+v", err, got)
 	}
 	if err := c.Assign(ctx, mid, runnerapi.Owner{LearnerID: "l-1", ItemID: "foundations/terminal-01"}); err != nil ||
 		got != (call{"POST", "/v1/machines/" + mid + "/assign", `{"learner_id":"l-1","item_id":"foundations/terminal-01"}`}) {
@@ -112,6 +115,9 @@ func TestRoutesAndBodies(t *testing.T) {
 	if err := c.Destroy(ctx, mid); err != nil || got != (call{"DELETE", "/v1/machines/" + mid, ""}) {
 		t.Fatalf("destroy: %v %+v", err, got)
 	}
+	if err := c.Disconnect(ctx, mid); err != nil || got != (call{"POST", "/v1/machines/" + mid + "/disconnect", ""}) {
+		t.Fatalf("disconnect: %v %+v", err, got)
+	}
 }
 
 func TestErrorsMapToTypedErrors(t *testing.T) {
@@ -129,10 +135,35 @@ func TestErrorsMapToTypedErrors(t *testing.T) {
 		{200, `not json`, runnerapi.ErrUnavailable},
 	} {
 		c := stub(t, func(w http.ResponseWriter, r *http.Request) { reply(w, tc.code, tc.body) })
-		_, err := c.Create(context.Background(), mid)
+		_, err := c.Create(context.Background(), mid, runnerapi.KindLab)
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%d %q: %v, want %v", tc.code, tc.body, err, tc.want)
 		}
+	}
+}
+
+func TestCreateKindMismatchIsNotFull(t *testing.T) {
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) { reply(w, 409, `{"error":"kind_mismatch"}`) })
+	_, err := c.Create(context.Background(), mid, runnerapi.KindExam)
+	if !errors.Is(err, runnerapi.ErrKindMismatch) || errors.Is(err, runnerapi.ErrFull) {
+		t.Fatalf("kind_mismatch: %v", err)
+	}
+	c = stub(t, func(w http.ResponseWriter, r *http.Request) { reply(w, 409, `{"error":"full"}`) })
+	if _, err := c.Create(context.Background(), mid, runnerapi.KindLab); !errors.Is(err, runnerapi.ErrFull) {
+		t.Fatalf("full: %v", err)
+	}
+}
+
+func TestCreateRefusesAnUnknownKindWithoutSending(t *testing.T) {
+	var calls atomic.Int32
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1) })
+	for _, kind := range []string{"", "Lab", "vm"} {
+		if _, err := c.Create(context.Background(), mid, kind); !errors.Is(err, runnerapi.ErrBadRequest) {
+			t.Errorf("kind %q: %v", kind, err)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("%d calls for a bad kind", calls.Load())
 	}
 }
 
@@ -159,6 +190,9 @@ func TestIDsAndBodiesAreValidatedBeforeSending(t *testing.T) {
 	c := stub(t, func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(204) })
 	ctx := context.Background()
 	for _, id := range []string{"", "../x", strings.ToUpper(mid), mid + "/setup", "not-a-uuid", mid + "?x=1"} {
+		if err := c.Disconnect(ctx, id); !errors.Is(err, runnerapi.ErrBadRequest) {
+			t.Errorf("disconnect %q: %v", id, err)
+		}
 		if err := c.Destroy(ctx, id); !errors.Is(err, runnerapi.ErrBadRequest) {
 			t.Errorf("id %q: %v", id, err)
 		}
@@ -258,7 +292,7 @@ func TestRedirectsAreNeverFollowed(t *testing.T) {
 	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
 	})
-	if _, err := c.Create(context.Background(), mid); !errors.Is(err, runnerapi.ErrUnavailable) {
+	if _, err := c.Create(context.Background(), mid, runnerapi.KindLab); !errors.Is(err, runnerapi.ErrUnavailable) {
 		t.Fatalf("%v", err)
 	}
 	if n := hits.Load(); n != 0 {

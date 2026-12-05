@@ -162,7 +162,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) (ReconcileResult, error) {
 	defer wcancel()
 	for _, m := range lost {
 		slog.Warn("reconcile: machine lost", "machine", uuidText(m.ID))
-		if !m.LearnerID.Valid {
+		if !m.LearnerID.Valid || m.AttemptID.Valid { // a pool row has no learner; an exam has no lab events
 			continue
 		}
 		reason, detail := labFailure("lost", "instance_missing")

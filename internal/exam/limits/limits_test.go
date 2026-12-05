@@ -33,3 +33,14 @@ func TestBoundsAreOrdered(t *testing.T) {
 		t.Errorf("MaxTimeFactor = %v", limits.MaxTimeFactor)
 	}
 }
+
+// An answer box holds at most MaxAnswerChars characters (the column's CHECK, migration 00038), and its body at most
+// MaxAnswerBytes: four bytes a character fits the byte bound.
+func TestAnswerBoundsFit(t *testing.T) {
+	if limits.MaxAnswerChars != 20000 {
+		t.Errorf("MaxAnswerChars = %d, the exam_artifacts CHECK is 20000", limits.MaxAnswerChars)
+	}
+	if limits.MaxAnswerBytes != 80<<10 || limits.MaxAnswerBytes < limits.MaxAnswerChars*4 {
+		t.Errorf("MaxAnswerBytes = %d", limits.MaxAnswerBytes)
+	}
+}

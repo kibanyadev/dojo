@@ -109,9 +109,9 @@ func examFacts(ctx context.Context, db DBTX, q *Queries, l Learner, role GetExam
 	return f, nil
 }
 
-// examRole reads an exam role: a slug that is no role or has no exam is ErrExamNotFound.
-func examRole(ctx context.Context, q *Queries, slug string) (GetExamRoleRow, *GetExamDefRow, error) {
-	role, err := q.GetExamRole(ctx, slug)
+// examRole reads an exam role of the learner's org: a slug that is no role there or has no exam is ErrExamNotFound.
+func examRole(ctx context.Context, q *Queries, org pgtype.UUID, slug string) (GetExamRoleRow, *GetExamDefRow, error) {
+	role, err := q.GetExamRole(ctx, GetExamRoleParams{Slug: slug, OrgID: org})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !role.HasExam) {
 		return role, nil, ErrExamNotFound
 	}
@@ -130,16 +130,16 @@ func examRole(ctx context.Context, q *Queries, slug string) (GetExamRoleRow, *Ge
 
 // ExamRules reads the rules object of a role for the learner.
 func (s *Store) ExamRules(ctx context.Context, learner pgtype.UUID, slug string) (ExamRules, error) {
-	role, def, err := examRole(ctx, s.q, slug)
-	if err != nil {
-		return ExamRules{}, err
-	}
 	l, err := s.q.GetLearnerByID(ctx, learner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ExamRules{}, ErrLearnerGone
 	}
 	if err != nil {
 		return ExamRules{}, fmt.Errorf("load learner: %w", err)
+	}
+	role, def, err := examRole(ctx, s.q, l.OrgID, slug)
+	if err != nil {
+		return ExamRules{}, err
 	}
 	f, err := examFacts(ctx, s.pool, s.q, l, role, def, false)
 	if err != nil {
@@ -229,7 +229,7 @@ func (s *Store) startExamPreflight(ctx context.Context, p StartExamPreflightPara
 	if err != nil {
 		return StartExamPreflightResult{}, fmt.Errorf("load learner: %w", err)
 	}
-	role, def, err := examRole(ctx, q, p.Role)
+	role, def, err := examRole(ctx, q, l.OrgID, p.Role)
 	if err != nil {
 		return StartExamPreflightResult{}, err
 	}
@@ -282,9 +282,13 @@ func (s *Store) readExamAttempt(ctx context.Context, learner pgtype.UUID) (ExamA
 
 // ExamAttemptView is the current attempt with what its object needs beyond the row. Checks is set in preflight.
 type ExamAttemptView struct {
-	Row    GetCurrentExamAttemptRow
-	Checks *ExamServerChecks
-	MinCLI string // min_cli_version, "0.0.0" when unset or malformed
+	Row     GetCurrentExamAttemptRow
+	Checks  *ExamServerChecks
+	Machine *ExamMachine // set from preparing until the machine ends
+	Work    *ExamWork    // set while the attempt is running
+	Defend  *ExamDefend  // set while the attempt is submitted or in grade_pending
+	Result  *ExamResult  // set once the attempt is published or appealed
+	MinCLI  string       // min_cli_version, "0.0.0" when unset or malformed
 }
 
 // ExamServerChecks are the preflight lines the server computes on read (R60): each blocks Start while false.
@@ -302,6 +306,27 @@ func (s *Store) CurrentExamAttempt(ctx context.Context, learner pgtype.UUID) (Ex
 	v := ExamAttemptView{Row: row, MinCLI: s.minCLIVersion(ctx)}
 	if row.State == "preflight" {
 		if v.Checks, err = s.examServerChecks(ctx, learner, row); err != nil {
+			return ExamAttemptView{}, false, err
+		}
+	}
+	switch row.State {
+	case "preparing", "running", "paused":
+		if v.Machine, err = s.examMachine(ctx, row.ID); err != nil {
+			return ExamAttemptView{}, false, err
+		}
+	}
+	if row.State == "running" {
+		if v.Work, err = s.examWork(ctx, row.ID); err != nil {
+			return ExamAttemptView{}, false, err
+		}
+	}
+	if row.State == "submitted" || row.State == "grade_pending" {
+		if v.Defend, err = s.examDefend(ctx, row.ID); err != nil {
+			return ExamAttemptView{}, false, err
+		}
+	}
+	if row.State == "published" || row.State == "appealed" {
+		if v.Result, err = s.examResult(ctx, row.ID); err != nil {
 			return ExamAttemptView{}, false, err
 		}
 	}
@@ -323,7 +348,7 @@ func (s *Store) examServerChecks(ctx context.Context, learner pgtype.UUID, row G
 	if err != nil {
 		return nil, fmt.Errorf("load learner: %w", err)
 	}
-	role, def, err := examRole(ctx, s.q, row.RoleSlug)
+	role, def, err := examRole(ctx, s.q, l.OrgID, row.RoleSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -340,6 +365,14 @@ func (s *Store) examServerChecks(ctx context.Context, learner pgtype.UUID, row G
 	}
 	if c.ExamSlot, err = examSlotFree(ctx, s.q); err != nil {
 		return nil, err
+	}
+	// After R50 the attempt's previous machine holds its slot until the destroy ends, and Start answers exam_full.
+	if c.ExamSlot {
+		var stopping bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM machines WHERE attempt_id = $1 AND state = 'stopping')`, row.ID).Scan(&stopping); err != nil {
+			return nil, fmt.Errorf("attempt machine: %w", err)
+		}
+		c.ExamSlot = !stopping
 	}
 	return c, nil
 }

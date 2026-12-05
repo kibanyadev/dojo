@@ -97,3 +97,15 @@ func TestHostedBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestExamBlockIsTheHostedBlockUnderTheExamAlias(t *testing.T) {
+	exam, err := ExamBlock(gw(), "/home/a/.ssh/id_ed25519", "/home/a/.ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lab, _ := HostedBlock(gw(), "/home/a/.ssh/id_ed25519", "/home/a/.ssh")
+	want := strings.Replace(strings.Replace(lab, "Host dojo\n", "Host exam\n", 1), "dojo start and dojo ssh", "dojo exam", 1)
+	if exam != want {
+		t.Errorf("exam block\n got %q\nwant %q", exam, want)
+	}
+}

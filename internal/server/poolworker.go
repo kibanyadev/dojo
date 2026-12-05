@@ -33,6 +33,6 @@ func (w *MachineWorker) balancePool(ctx context.Context) {
 		return
 	}
 	if res != (repo.PoolResult{}) {
-		slog.Info("pool step", "rotated", res.Rotated, "admitted", res.Admitted, "refilled", res.Refilled)
+		slog.Info("pool step", "rotated", res.Rotated, "admitted", res.Admitted, "refilled", res.Refilled, "exam_refilled", res.ExamRefilled)
 	}
 }

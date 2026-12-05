@@ -14,6 +14,7 @@ const attemptRubrics = `{"reply":["r1","r2"]}`
 // the end. It returns the learner id.
 func attemptFixture(t *testing.T) string {
 	t.Helper()
+	quietExam(t)
 	clean := func() {
 		asOwner(t, "DELETE FROM exam_attempts WHERE role_id IN (SELECT id FROM roles WHERE slug LIKE 'et-%')")
 	}

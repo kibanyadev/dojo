@@ -121,12 +121,19 @@ func run(args []string) error {
 	go server.RunReviewWorker(ctx, &server.ReviewWorker{Store: store, Adapter: adapter,
 		Enabled: server.NewReviewsEnabled(store.Queries(), flagTTL), Batch: reviewBatch}, reviewEvery)
 
+	examScorer, err := server.ParseExamScorer(os.Getenv)
+	if err != nil {
+		return err
+	}
+
 	runner, err := server.ParseRunner(os.Getenv)
 	if err != nil {
 		return err
 	}
 	var hostedOpen func(context.Context) bool
 	var labs *server.Labs
+	examAccess := &server.ExamAccess{Store: store, Runner: runner}
+	exams := &server.Exams{Store: store, Access: examAccess}
 	if runner != nil {
 		hostedOpen = server.NewHostedOpen(store.Queries(), flagTTL)
 		gateway, err := server.ParseGateway(os.Getenv, runner)
@@ -135,6 +142,7 @@ func run(args []string) error {
 		}
 		labs = &server.Labs{Starter: store, Reader: store, Canceler: store, Open: hostedOpen, Gateway: gateway,
 			Terminals: runner, Origin: strings.TrimRight(os.Getenv("PUBLIC_ORIGIN"), "/")}
+		exams.Gateway, exams.Terminals, exams.Origin = gateway, runner, labs.Origin
 		go logRunnerHealth(ctx, runner)
 		machineEvery, machineBatch, err := server.ParseMachine(os.Getenv)
 		if err != nil {
@@ -152,6 +160,9 @@ func run(args []string) error {
 		}
 		go server.RunActivityPoller(ctx, &server.ActivityPoller{Store: store, Runner: runner}, activityEvery)
 	}
+
+	go server.RunExamSweeper(ctx, &server.ExamSweeper{Store: store, Access: examAccess})
+	go server.RunExamScoreWorker(ctx, &server.ExamScoreWorker{Store: store, Scorer: examScorer})
 
 	pushCfg, err := server.ParsePush(os.Getenv)
 	if err != nil {
@@ -175,8 +186,9 @@ func run(args []string) error {
 	auth := server.Auth{Store: store.Queries(), Catalog: store.Queries(),
 		Bundles: &server.Bundles{Store: store.Queries(), Signer: objects}, Secure: secure, Events: store,
 		Stream: hub, StreamHeartbeat: heartbeat,
-		Tickets: &server.Tickets{Reader: store.Queries(), Opener: store}, Items: &server.Items{Reader: store.Queries(), Answerer: store, Chooser: store, Drafter: store, Submitter: store, FlagTTL: flagTTL}, Inbox: &server.Inbox{Store: store}, Notifications: &server.Notifications{Store: store}, Reports: store, HostedOpen: hostedOpen, Quota: store.ReadQuota, Labs: labs, Exams: &server.Exams{Store: store},
-		Push: &server.Push{Store: store, Policy: pushCfg.Policy, VAPID: pushCfg.VAPID},
+		Tickets: &server.Tickets{Reader: store.Queries(), Opener: store}, Items: &server.Items{Reader: store.Queries(), Answerer: store, Chooser: store, Drafter: store, Submitter: store, FlagTTL: flagTTL}, Inbox: &server.Inbox{Store: store}, Notifications: &server.Notifications{Store: store}, Reports: store, HostedOpen: hostedOpen, Quota: store.ReadQuota, Labs: labs, Exams: exams,
+		Record: &server.Record{Store: store, Origin: strings.TrimRight(os.Getenv("PUBLIC_ORIGIN"), "/")},
+		Push:   &server.Push{Store: store, Policy: pushCfg.Policy, VAPID: pushCfg.VAPID},
 		Onboarding: &server.Onboarding{Facts: store.Queries(), Doctor: store, Confirmer: store,
 			Env: os.Getenv("DOJO_ENV"), PublicOrigin: strings.TrimRight(os.Getenv("PUBLIC_ORIGIN"), "/")}}
 	cli := &server.CLILogin{GitHub: gh, Store: store.Queries(), Tokens: store}

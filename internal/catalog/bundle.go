@@ -383,6 +383,42 @@ func ReadBundle(data []byte, wantSHA string) (*Opened, error) {
 	return &Opened{Ticket: t, entries: entries}, nil
 }
 
+// ReadExamBundle is ReadBundle for an exam bundle (section 3.13): setup.sh and an optional checks/ tree,
+// the same size, hash, entry and name checks, held in memory. Ticket is nil. Nothing under checks/ is
+// held to the solution-name rule of a ticket's files/: the rule is a build rule and checks/ never ships.
+func ReadExamBundle(data []byte, wantSHA string) (*Opened, error) {
+	entries, err := readEntries(data, wantSHA, inExamBundle)
+	if err != nil {
+		return nil, err
+	}
+	byName := map[string]entry{}
+	for _, e := range entries {
+		byName[e.name] = e
+	}
+	for _, e := range entries {
+		for p := path.Dir(e.name); p != "."; p = path.Dir(p) {
+			if parent, ok := byName[p]; ok && !parent.dir {
+				return nil, fmt.Errorf("bundle entry %q sits under the file %q", e.name, p)
+			}
+		}
+	}
+	if s, ok := byName["setup.sh"]; !ok || s.dir {
+		return nil, errors.New("bundle has no setup.sh")
+	}
+	return &Opened{entries: entries}, nil
+}
+
+// inExamBundle reports whether a name may appear at the root of an exam bundle: setup.sh or checks/.
+func inExamBundle(name string, dir bool) bool {
+	switch name {
+	case "setup.sh":
+		return !dir
+	case "checks":
+		return dir
+	}
+	return strings.HasPrefix(name, "checks/")
+}
+
 // ExtractBundle is ReadBundle followed by writing the files into dst, which must not exist or be
 // empty. Nothing is written unless every check passed. It returns the ticket parsed from the
 // bundle, with its Setup and Check.
@@ -398,6 +434,11 @@ func ExtractBundle(data []byte, wantSHA, dst string) (*Ticket, error) {
 }
 
 func readBundle(data []byte, wantSHA string) ([]entry, error) {
+	return readEntries(data, wantSHA, inBundle)
+}
+
+// readEntries is readBundle for a bundle whose root names are decided by allowed.
+func readEntries(data []byte, wantSHA string, allowed func(name string, dir bool) bool) ([]entry, error) {
 	if len(data) > MaxBundleBytes {
 		return nil, fmt.Errorf("bundle is %d bytes, the cap is %d", len(data), MaxBundleBytes)
 	}
@@ -443,7 +484,7 @@ func readBundle(data []byte, wantSHA string) ([]entry, error) {
 		if err := validName(name); err != nil {
 			return nil, fmt.Errorf("bundle entry %q: %w", hdr.Name, err)
 		}
-		if !inBundle(name, isDir) {
+		if !allowed(name, isDir) {
 			return nil, fmt.Errorf("bundle entry %q is not part of the bundle format", hdr.Name)
 		}
 		if seen[name] {

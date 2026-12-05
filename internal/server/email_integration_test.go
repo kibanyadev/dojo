@@ -204,20 +204,20 @@ func TestMarkEmailSent(t *testing.T) {
 	}
 }
 
-// The sender sends only kinds with a template: an E2 row waits, address intact.
+// The sender sends only kinds with a template: an E5 row waits, address intact.
 func TestUntemplatedKindsStayQueued(t *testing.T) {
 	const marker = "it-untemplated"
 	clean := func() { asOwner(t, "DELETE FROM email_outbox WHERE ref = '"+marker+"'") }
 	clean()
 	t.Cleanup(clean)
-	asOwner(t, "INSERT INTO email_outbox (learner_id, to_address, kind, ref) VALUES (NULL, 'wait@example.test', 'E2', '"+marker+"')")
+	asOwner(t, "INSERT INTO email_outbox (learner_id, to_address, kind, ref) VALUES (NULL, 'wait@example.test', 'E5', '"+marker+"')")
 	// Two sweeps' worth: a row that was going to be sent would be gone by now.
 	time.Sleep(12 * time.Second)
 	if got := asOwner(t, "SELECT sent_at IS NULL AND to_address = 'wait@example.test' FROM email_outbox WHERE ref = '"+marker+"'"); got != "t" {
-		t.Fatalf("E2 row changed: %s", got)
+		t.Fatalf("E5 row changed: %s", got)
 	}
 	if n := len(inboxOf(t, "wait@example.test")); n != 0 {
-		t.Fatalf("an E2 mail was sent: %d", n)
+		t.Fatalf("an E5 mail was sent: %d", n)
 	}
 }
 

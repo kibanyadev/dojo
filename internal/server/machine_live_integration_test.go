@@ -21,7 +21,7 @@ import (
 func quietMachines(t *testing.T) {
 	t.Helper()
 	// The pool step (PR 19) of the compose API (application_name dojo-api) must not rotate a warm row, admit a queued row or
-	// refill the pool, open a session or stop a row as idle (the activity poll) under a test that moves rows by hand; it
+	// refill the pool, open a session, stop a row as idle (the activity poll) or end an overdue row (the timers) under a test that moves rows by hand; it
 	// fails in the database and its tick logs it.
 	// Tests that exercise the step run it in the test process under another application name.
 	asOwner(t, `CREATE OR REPLACE FUNCTION it_quiet_machines() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -34,7 +34,7 @@ BEGIN
        (TG_OP = 'UPDATE' AND OLD.state = 'warm' AND NEW.state = 'stopping' AND NEW.end_reason = 'rotated') OR
        (TG_OP = 'INSERT' AND NEW.state = 'creating' AND NEW.learner_id IS NULL) OR
        (TG_OP = 'UPDATE' AND OLD.state = 'ready' AND NEW.state = 'running') OR
-       (TG_OP = 'UPDATE' AND NEW.state = 'stopping' AND NEW.end_reason = 'idle')) THEN
+       (TG_OP = 'UPDATE' AND NEW.state = 'stopping' AND NEW.end_reason IN ('idle', 'expired', 'start_failed'))) THEN
     RAISE EXCEPTION 'it_quiet_machines: the pool step is quiet in this test';
   END IF;
   RETURN NEW;
@@ -51,6 +51,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$`)
+	quietExam(t)
 	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_machines ON machines")
 	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_api ON machines")
 	asOwner(t, "CREATE TRIGGER it_quiet_machines BEFORE INSERT OR UPDATE ON machines FOR EACH ROW EXECUTE FUNCTION it_quiet_machines()")
@@ -63,6 +64,7 @@ func dropQuietMachines(t *testing.T) func() {
 	return func() {
 		asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_machines ON machines")
 		asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_api ON machines")
+		asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_exam ON exam_attempts")
 	}
 }
 
@@ -92,7 +94,7 @@ func liveLabs(t *testing.T) {
 func endLiveMachines(t *testing.T) {
 	t.Helper()
 	asOwner(t, "UPDATE machines SET state = 'stopping', end_reason = 'stopped', lease_until = NULL "+
-		"WHERE kind = 'lab' AND state IN ('creating', 'warm', 'preparing', 'ready', 'running') AND runner_id IS NOT NULL")
+		"WHERE state IN ('creating', 'warm', 'preparing', 'ready', 'running') AND runner_id IS NOT NULL")
 	for end := time.Now().Add(90 * time.Second); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
 		if strings.TrimSpace(asOwner(t, "SELECT count(*) FROM machines WHERE state = 'stopping'")) == "0" {
 			return
@@ -238,4 +240,21 @@ func TestMachineWorkerStartToReadyToDestroyed(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &ev); err != nil || ev.Lab["state"] != "ended" || !bytes.Contains([]byte(out), []byte(`"end_reason":"canceled"`)) {
 		t.Fatalf("current after destroy: %s", out)
 	}
+}
+
+// quietExam keeps the exam sweeper and the scoring worker of the compose API (every transaction of either sets
+// dojo.actor) from moving an attempt a test seeds by hand: clock start, resume, access, deadline submit, defend close,
+// publication, the lost move and the scoring lease all write exam_attempts.
+func quietExam(t *testing.T) {
+	t.Helper()
+	asOwner(t, `CREATE OR REPLACE FUNCTION it_quiet_exam() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('application_name') = 'dojo-api' AND current_setting('dojo.actor', true) IN ('exam_sweeper', 'exam_scorer') THEN
+    RAISE EXCEPTION 'it_quiet_exam: the exam sweeper and the scoring worker are quiet in this test';
+  END IF;
+  RETURN NEW;
+END $$`)
+	asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_exam ON exam_attempts")
+	asOwner(t, "CREATE TRIGGER it_quiet_exam BEFORE UPDATE ON exam_attempts FOR EACH ROW EXECUTE FUNCTION it_quiet_exam()")
+	t.Cleanup(func() { asOwner(t, "DROP TRIGGER IF EXISTS it_quiet_exam ON exam_attempts") })
 }

@@ -268,7 +268,7 @@ func TestActivityPollSeesARealTerminalConnection(t *testing.T) {
 	rn := curlRunner{t: t}
 	ctx := context.Background()
 	rid := uuid.NewString()
-	if _, err := rn.Create(ctx, rid); err != nil {
+	if _, err := rn.Create(ctx, rid, runnerapi.KindLab); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rn.Destroy(ctx, rid) })

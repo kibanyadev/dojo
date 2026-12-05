@@ -94,7 +94,23 @@ func New(ready Readiness, auth Auth, limits *RateLimits, signin *SignIn, cli *CL
 		mux.HandleFunc("GET "+examsPath+"/current", requireSession(auth.Exams.current))
 		mux.HandleFunc("POST "+examsPath+"/{role}/attempts", requireSession(auth.Exams.startAttempt))
 		mux.HandleFunc("PUT "+examsPath+"/current/preflight", requireSession(auth.Exams.putPreflight))
+		mux.HandleFunc("POST "+examsPath+"/current/start", requireSession(auth.Exams.begin))
 		mux.HandleFunc("DELETE "+examsPath+"/current", requireSession(auth.Exams.cancel))
+		mux.HandleFunc("POST "+examsPath+"/current/pause", requireSession(auth.Exams.pause))
+		mux.HandleFunc("POST "+examsPath+"/current/resume", requireSession(auth.Exams.resume))
+		mux.HandleFunc("PUT "+examsPath+"/current/answers/{item}", requireSession(auth.Exams.saveAnswer))
+		mux.HandleFunc("POST "+examsPath+"/current/submit", requireSession(auth.Exams.submit))
+		mux.HandleFunc("PUT "+examsPath+"/current/defend/{n}", requireSession(auth.Exams.saveDefend))
+		mux.HandleFunc("POST "+examsPath+"/current/defend/close", requireSession(auth.Exams.closeDefend))
+		auth.Exams.termLimit = limits.Terminal
+		mux.HandleFunc("GET "+examTerminalPath, auth.Exams.terminal)
+	}
+	if auth.Record != nil && auth.Catalog != nil {
+		mux.HandleFunc("GET "+recordPath, requireSession(auth.record))
+		mux.HandleFunc("PUT "+recordPath+"/share", requireSession(auth.putShare))
+		mux.HandleFunc("PUT "+recordPath+"/items/{ref...}", requireSession(auth.putItem))
+		mux.HandleFunc("PUT "+recordPath+"/name", requireSession(auth.putName))
+		mux.HandleFunc("GET "+recordsPath, auth.publicRecord)
 	}
 	if auth.Stream != nil {
 		mux.HandleFunc("GET "+streamPath, auth.stream)

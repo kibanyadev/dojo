@@ -33,10 +33,29 @@ type ExamStore interface {
 	CurrentExamAttempt(ctx context.Context, learner pgtype.UUID) (repo.ExamAttemptView, bool, error)
 	PutExamPreflight(ctx context.Context, p repo.PutExamPreflightParams) (repo.ExamAttemptView, error)
 	CancelExam(ctx context.Context, learner pgtype.UUID) (bool, error)
+	StartExam(ctx context.Context, learner pgtype.UUID) (repo.ExamAttemptView, error)
+	ExamTerminal(ctx context.Context, learner pgtype.UUID) (repo.ExamTerminalTarget, error)
+	ExamTerminalStatus(ctx context.Context, learner, attempt pgtype.UUID) (repo.ExamTerminalStatus, error)
+	PauseExam(ctx context.Context, learner pgtype.UUID) (pgtype.UUID, error)
+	ResumeExam(ctx context.Context, learner pgtype.UUID) (pgtype.UUID, error)
+	SaveExamAnswer(ctx context.Context, learner pgtype.UUID, item, body string) (time.Time, error)
+	SubmitExam(ctx context.Context, learner pgtype.UUID) error
+	SaveExamDefend(ctx context.Context, learner pgtype.UUID, n int, answer string) (time.Time, error)
+	CloseExamDefendByLearner(ctx context.Context, learner pgtype.UUID, skipped bool) error
 }
 
 // Exams serves the exam routes of design 3.13. Each answer comes from the session, never from the URL's learner.
-type Exams struct{ Store ExamStore }
+// Gateway, Terminals and Origin are the ones the lab routes use, built once in cmd/; nil Gateway leaves the ssh block
+// out and nil Terminals answers the terminal route 404. Access is the one the sweeper uses, built once in cmd/; nil
+// leaves the machine to the sweeper's next pass.
+type Exams struct {
+	Store     ExamStore
+	Access    *ExamAccess
+	Gateway   *Gateway
+	Terminals TerminalDialer
+	Origin    string
+	termLimit Limiter // set by New from RateLimits.Terminal
+}
 
 var (
 	roleSlugPattern   = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
@@ -93,8 +112,8 @@ type examCheck struct {
 	Version string `json:"version,omitempty"`
 }
 
-// examAttemptView is the attempt object (design 3.13). This build draws it up to preflight: machine and parts
-// are left out until the later states exist, defend is null and result is set for the states that carry no detail.
+// examAttemptView is the attempt object (design 3.13). This build draws it up to the parts of a running attempt:
+// defend is null before submit and result is set for the states that carry no detail.
 type examAttemptView struct {
 	ID           string         `json:"id"`
 	Role         string         `json:"role"`
@@ -105,6 +124,8 @@ type examAttemptView struct {
 	TimeFactor   float64        `json:"time_factor"`
 	Clock        examClock      `json:"clock"`
 	Preflight    []examCheck    `json:"preflight,omitempty"`
+	Machine      *examMachine   `json:"machine,omitempty"`
+	Parts        []examPart     `json:"parts,omitempty"`
 	SubmittedAt  *string        `json:"submitted_at"`
 	SubmitReason *string        `json:"submit_reason"`
 	Defend       any            `json:"defend"`
@@ -120,7 +141,18 @@ func examAttemptObject(v repo.ExamAttemptView, now time.Time) examAttemptView {
 	if r.PausedAt.Valid {
 		out.Clock.PauseEndsAt = timePtr(pgtype.Timestamptz{Time: r.PausedAt.Time.Add(time.Duration(r.PauseS) * time.Second), Valid: true})
 	}
+	out.Machine = examMachineObject(v.Machine)
+	if v.Work != nil {
+		out.Parts = examParts(v.Work)
+	}
+	if v.Defend != nil {
+		out.Defend = examDefendObject(v.Defend)
+	}
 	switch r.State {
+	case "published", "appealed":
+		if v.Result != nil {
+			out.Result = examResultObject(v.Result)
+		}
 	case "preflight":
 		out.Preflight = examPreflightLines(v)
 	case "grade_pending":
@@ -129,6 +161,52 @@ func examAttemptObject(v repo.ExamAttemptView, now time.Time) examAttemptView {
 		out.Result = map[string]any{"result": "voided"}
 	case "lost":
 		out.Result = map[string]any{"result": "not_counted", "lost_at": timePtr(r.LostAt)}
+	}
+	return out
+}
+
+type examResultItem struct {
+	Code    string `json:"code"`
+	Title   string `json:"title"`
+	Passed  bool   `json:"passed"`
+	Summary string `json:"summary"`
+}
+
+func examResultObject(r *repo.ExamResult) map[string]any {
+	items := make([]examResultItem, 0, len(r.Items))
+	for _, it := range r.Items {
+		items = append(items, examResultItem{Code: it.Code, Title: it.Title, Passed: it.Passed, Summary: it.Summary})
+	}
+	return map[string]any{"result": r.Result, "items_passed": r.ItemsPassed, "pass_items": r.PassItems,
+		"published_at": timePtr(r.PublishedAt), "retry_after": timePtr(r.RetryAfter), "items": items}
+}
+
+// examMachine is the attempt's machine block: the lab object's steps and state, and the gateway while it is reachable.
+type examMachine struct {
+	State     string    `json:"state"`
+	Steps     []labStep `json:"steps"`
+	ReadyAt   *string   `json:"ready_at"`
+	EndReason *string   `json:"end_reason"`
+	SSH       *labSSH   `json:"ssh,omitempty"`
+	runnerID  string
+	reachable bool
+}
+
+func examMachineObject(m *repo.ExamMachine) *examMachine {
+	if m == nil {
+		return nil
+	}
+	return &examMachine{State: m.State, Steps: labSteps(m.State, m.Step, m.KeyAuthorized), ReadyAt: timePtr(m.ReadyAt), EndReason: textPtr(m.EndReason),
+		runnerID: uuidText(m.RunnerID), reachable: (m.State == "ready" || m.State == "running") && m.Access == "open" && m.RunnerID.Valid}
+}
+
+// object draws the attempt with the ssh block while the machine is reachable (access open, R56).
+func (e *Exams) object(ctx context.Context, v repo.ExamAttemptView) examAttemptView {
+	out := examAttemptObject(v, time.Now())
+	if m := out.Machine; m != nil && m.reachable && e.Gateway != nil {
+		if key := e.Gateway.HostKey(ctx); key != "" {
+			m.SSH = &labSSH{Host: e.Gateway.Host, Port: e.Gateway.Port, User: m.runnerID, HostKey: key}
+		}
 	}
 	return out
 }
@@ -248,7 +326,12 @@ func (e *Exams) rules(w http.ResponseWriter, r *http.Request) {
 
 // jsonBody decodes a strict JSON body into dst. An empty body is allowed when optional.
 func jsonBody(w http.ResponseWriter, r *http.Request, dst any, optional bool) bool {
-	body := bufio.NewReader(http.MaxBytesReader(w, r.Body, maxExamsBody))
+	return jsonBodyMax(w, r, dst, optional, maxExamsBody)
+}
+
+// jsonBodyMax is jsonBody with its own bound on the body's size.
+func jsonBodyMax(w http.ResponseWriter, r *http.Request, dst any, optional bool, limit int64) bool {
+	body := bufio.NewReader(http.MaxBytesReader(w, r.Body, limit))
 	if _, err := body.Peek(1); optional && errors.Is(err, io.EOF) {
 		return true
 	}
@@ -293,9 +376,9 @@ func (e *Exams) startAttempt(w http.ResponseWriter, r *http.Request) {
 		slog.Error("start exam attempt failed", "route", r.Pattern, "error", err)
 		writeError(w, http.StatusInternalServerError, "server_error")
 	case res.Created:
-		writeJSON(w, http.StatusCreated, map[string]any{"attempt": examAttemptObject(res.Attempt, time.Now())})
+		writeJSON(w, http.StatusCreated, map[string]any{"attempt": e.object(r.Context(), res.Attempt)})
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"attempt": examAttemptObject(res.Attempt, time.Now())})
+		writeJSON(w, http.StatusOK, map[string]any{"attempt": e.object(r.Context(), res.Attempt)})
 	}
 }
 
@@ -311,7 +394,7 @@ func (e *Exams) current(w http.ResponseWriter, r *http.Request) {
 	case !found:
 		writeJSON(w, http.StatusOK, map[string]any{"attempt": nil})
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"attempt": examAttemptObject(v, time.Now())})
+		writeJSON(w, http.StatusOK, map[string]any{"attempt": e.object(r.Context(), v)})
 	}
 }
 
@@ -353,7 +436,41 @@ func (e *Exams) putPreflight(w http.ResponseWriter, r *http.Request) {
 		slog.Error("exam preflight failed", "route", r.Pattern, "error", err)
 		writeError(w, http.StatusInternalServerError, "server_error")
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"attempt": examAttemptObject(v, time.Now())})
+		writeJSON(w, http.StatusOK, map[string]any{"attempt": e.object(r.Context(), v)})
+	}
+}
+
+// begin serves POST /v1/exams/current/start: the learner confirms the time, the attempt goes to preparing (R50, R51).
+func (e *Exams) begin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	p, _ := principalOf(r.Context())
+	var req struct {
+		ConfirmTime bool `json:"confirm_time"`
+	}
+	if !jsonBody(w, r, &req, false) || !req.ConfirmTime {
+		writeError(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	v, err := e.Store.StartExam(context.WithoutCancel(r.Context()), p.learner)
+	var no *repo.ExamNotEligibleError
+	switch {
+	case errors.As(err, &no):
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "exam_not_eligible", "reasons": no.Reasons})
+	case errors.Is(err, repo.ErrNotPreflight):
+		writeError(w, http.StatusConflict, "not_preflight")
+	case errors.Is(err, repo.ErrLabActive):
+		writeError(w, http.StatusConflict, "lab_open")
+	case errors.Is(err, repo.ErrExamFull):
+		writeError(w, http.StatusServiceUnavailable, "exam_full")
+	case errors.Is(err, repo.ErrExamNotFound), errors.Is(err, repo.ErrExamAttemptGone):
+		writeError(w, http.StatusNotFound, "not_found")
+	case errors.Is(err, repo.ErrLearnerGone):
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+	case err != nil:
+		slog.Error("start exam failed", "route", r.Pattern, "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+	default:
+		writeJSON(w, http.StatusAccepted, map[string]any{"attempt": e.object(r.Context(), v)})
 	}
 }
 
@@ -372,5 +489,63 @@ func (e *Exams) cancel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "server_error")
 	default:
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// settle runs the runner step of a pause or resume (R56) and answers with the attempt. The state change has committed,
+// so a runner failure is logged and left to the sweeper's next pass; the learner is never failed by it.
+func (e *Exams) settle(w http.ResponseWriter, r *http.Request, learner, attempt pgtype.UUID) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), examAccessTimeout)
+	defer cancel()
+	if _, err := e.Access.Sync(ctx, repo.ExamDue{Learner: learner, Attempt: attempt}); err != nil {
+		slog.Error("exam access sync failed", "route", r.Pattern, "attempt", uuidText(attempt), "error", err)
+	}
+	cancel()
+	v, found, err := e.Store.CurrentExamAttempt(r.Context(), learner)
+	if err != nil || !found {
+		slog.Error("current exam attempt failed", "route", r.Pattern, "attempt", uuidText(attempt), "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"attempt": e.object(r.Context(), v)})
+}
+
+// pause serves POST /v1/exams/current/pause: the attempt's one pause (R56).
+func (e *Exams) pause(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	p, _ := principalOf(r.Context())
+	attempt, err := e.Store.PauseExam(context.WithoutCancel(r.Context()), p.learner)
+	switch {
+	case errors.Is(err, repo.ErrPauseUsed):
+		writeError(w, http.StatusConflict, "pause_used")
+	case errors.Is(err, repo.ErrNoPause):
+		writeError(w, http.StatusConflict, "no_pause")
+	case errors.Is(err, repo.ErrExamNotRunning):
+		writeError(w, http.StatusConflict, "exam_not_running")
+	case errors.Is(err, repo.ErrLearnerGone):
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+	case err != nil:
+		slog.Error("pause exam failed", "route", r.Pattern, "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+	default:
+		e.settle(w, r, p.learner, attempt)
+	}
+}
+
+// resume serves POST /v1/exams/current/resume: the deadline moves by the time paused and the key goes back (R56).
+func (e *Exams) resume(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	p, _ := principalOf(r.Context())
+	attempt, err := e.Store.ResumeExam(context.WithoutCancel(r.Context()), p.learner)
+	switch {
+	case errors.Is(err, repo.ErrExamNotPaused):
+		writeError(w, http.StatusConflict, "exam_not_paused")
+	case errors.Is(err, repo.ErrLearnerGone):
+		writeError(w, http.StatusUnauthorized, "unauthenticated")
+	case err != nil:
+		slog.Error("resume exam failed", "route", r.Pattern, "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+	default:
+		e.settle(w, r, p.learner, attempt)
 	}
 }

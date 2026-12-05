@@ -26,6 +26,25 @@ type fakeLearners struct {
 	sets      []setCall
 	delErr    error
 	deletes   []setCall
+
+	attempt    AttemptRow
+	attemptErr error
+	voidErr    error
+	voids      []voidCall
+}
+
+type voidCall struct{ Op, Learner, Attempt, Expected, Reason string }
+
+func (f *fakeLearners) Attempt(context.Context, string, string) (AttemptRow, error) {
+	return f.attempt, f.attemptErr
+}
+
+func (f *fakeLearners) VoidAttempt(_ context.Context, op Operator, learnerID, attemptID, expected, reason string) error {
+	if f.voidErr != nil {
+		return f.voidErr
+	}
+	f.voids = append(f.voids, voidCall{op.Login, learnerID, attemptID, expected, reason})
+	return nil
 }
 
 type setCall struct {
