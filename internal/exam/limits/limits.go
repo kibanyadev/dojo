@@ -27,3 +27,9 @@ const (
 // Backstop is the age past which the runner destroys any exam instance: the sum of the parts above
 // plus the longest shift (MaxDurationMinutes x MaxTimeFactor) and the longest pause.
 const Backstop = 9*time.Hour + 15*time.Minute
+
+// Bounds on one answer box (exam_artifacts.body): characters, and bytes of the saved text.
+const (
+	MaxAnswerChars = 20000
+	MaxAnswerBytes = 80 << 10
+)

@@ -37,6 +37,11 @@ type fakeExams struct {
 	pauseErr, resumeErr error
 	pausedBy            []pgtype.UUID
 
+	saveErr, submitErr error
+	saveAt             time.Time
+	saves              []savedAnswer
+	submits            []pgtype.UUID
+
 	beginGot []pgtype.UUID
 	startGot []repo.StartExamPreflightParams
 	putGot   []repo.PutExamPreflightParams
@@ -89,6 +94,22 @@ func (f *fakeExams) PauseExam(_ context.Context, l pgtype.UUID) (pgtype.UUID, er
 func (f *fakeExams) ResumeExam(_ context.Context, l pgtype.UUID) (pgtype.UUID, error) {
 	f.pausedBy = append(f.pausedBy, l)
 	return pgtype.UUID{Bytes: [16]byte{9}, Valid: true}, f.resumeErr
+}
+
+type savedAnswer struct {
+	learner pgtype.UUID
+	item    string
+	body    string
+}
+
+func (f *fakeExams) SaveExamAnswer(_ context.Context, l pgtype.UUID, item, body string) (time.Time, error) {
+	f.saves = append(f.saves, savedAnswer{l, item, body})
+	return f.saveAt, f.saveErr
+}
+
+func (f *fakeExams) SubmitExam(_ context.Context, l pgtype.UUID) error {
+	f.submits = append(f.submits, l)
+	return f.submitErr
 }
 
 func examsHandler(st *fakeExams, rl *RateLimits) http.Handler {
