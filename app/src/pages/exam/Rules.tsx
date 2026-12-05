@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
 import { ExamFrame, ExamMark } from '../../components/ExamFrame';
@@ -144,6 +144,8 @@ export function RulesPage() {
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
+  // A second click before React re-renders the disabled button must not send a second request.
+  const sending = useRef(false);
   const failure = [rules.error, current.error].find((e) => e instanceof ReadError);
   const signedOut = failure instanceof ReadError && failure.reason === 'signed_out';
   useEffect(() => {
@@ -186,9 +188,13 @@ export function RulesPage() {
     }
   }
   const run = async (call: () => Promise<ExamResult>, then: (a: ExamAttempt | null) => void) => {
+    if (sending.current) return;
+    sending.current = true;
     setBusy(true);
     setProblem('');
-    settle(await call(), then);
+    const result = await call();
+    sending.current = false;
+    settle(result, then);
   };
   const create = (testOut: boolean) => run(() => createAttempt(role, testOut), (a) => client.setQueryData(EXAM_CURRENT_KEY, a));
   const start = () =>

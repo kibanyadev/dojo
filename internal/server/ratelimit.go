@@ -53,6 +53,10 @@ const (
 	recordsBurst = 60
 	recordsPer   = time.Minute
 
+	// Exam saves (design 3.13): the answer autosave, 120 a minute per learner, apart from the writes.
+	examSaveBurst = 120
+	examSavePer   = time.Minute
+
 	maxKeys    = 50_000
 	sweepEvery = 30 * time.Second
 	// capSweepEvery bounds how often a full table is swept before evicting.
@@ -168,7 +172,9 @@ type RateLimits struct {
 	Terminal Limiter
 	// Records is keyed by client IP and covers GET /v1/records/{token}.
 	Records Limiter
-	Hops    int
+	// ExamSaves is keyed by learner id and covers the exam answer autosave; nil disables it.
+	ExamSaves Limiter
+	Hops      int
 }
 
 // NewRateLimits returns the in-memory limits with the production constants.
@@ -188,6 +194,7 @@ func NewRateLimits(hops int) *RateLimits {
 		Callback:      newMemLimiter(authBurst, authPer, maxKeys, time.Now),
 		Terminal:      newMemLimiter(terminalBurst, terminalPer, maxKeys, time.Now),
 		Records:       newMemLimiter(recordsBurst, recordsPer, maxKeys, time.Now),
+		ExamSaves:     newMemLimiter(examSaveBurst, examSavePer, maxKeys, time.Now),
 		Hops:          hops,
 	}
 }
@@ -219,6 +226,10 @@ func (rl *RateLimits) wrap(mux *http.ServeMux, next http.Handler) http.Handler {
 		var labsKey string
 		if p, authed := principalOf(r.Context()); authed && rl.Labs != nil && pattern == "POST "+labsPath {
 			labsKey = "learner:" + p.learner.String()
+		}
+		var examSaveKey string
+		if p, authed := principalOf(r.Context()); authed && rl.ExamSaves != nil && (pattern == "PUT "+examsPath+"/current/answers/{item}" || pattern == "PUT "+examsPath+"/current/defend/{n}") {
+			examSaveKey = "learner:" + p.learner.String()
 		}
 		isStart := pattern == "POST "+startPath && r.URL.Path == startPath
 		switch {
@@ -289,6 +300,12 @@ func (rl *RateLimits) wrap(mux *http.ServeMux, next http.Handler) http.Handler {
 				return
 			}
 		}
+		if examSaveKey != "" {
+			if ok, retry := rl.ExamSaves.Allow(examSaveKey); !ok {
+				refuse(retry)
+				return
+			}
+		}
 		if readKey != "" {
 			if ok, retry := rl.Read.Allow(readKey); !ok {
 				refuse(retry)
@@ -338,7 +355,7 @@ func isLearnerWrite(pattern string) bool {
 	switch pattern {
 	case "PATCH /v1/me", "DELETE /v1/me", "DELETE /v1/me/devices/{id}", "POST " + pushSubsPath, "DELETE " + pushSubsPath + "/{id}", "PUT " + notificationsPath, "DELETE " + labsPath + "/current",
 		"POST " + examsPath + "/{role}/attempts", "PUT " + examsPath + "/current/preflight", "DELETE " + examsPath + "/current",
-		"POST " + examsPath + "/current/start", "POST " + examsPath + "/current/pause", "POST " + examsPath + "/current/resume", "PUT " + recordPath + "/share", "PUT " + recordPath + "/items/{ref...}", "PUT " + recordPath + "/name":
+		"POST " + examsPath + "/current/start", "POST " + examsPath + "/current/pause", "POST " + examsPath + "/current/resume", "POST " + examsPath + "/current/submit", "POST " + examsPath + "/current/defend/close", "PUT " + recordPath + "/share", "PUT " + recordPath + "/items/{ref...}", "PUT " + recordPath + "/name":
 		return true
 	}
 	return isOnboardingWrite(pattern) || pattern == "PUT "+confirmRoute || pattern == "DELETE "+confirmRoute

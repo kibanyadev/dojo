@@ -43,6 +43,11 @@ Usage:
                           a pass makes a signed commit in your dojo practice clone, which
                           is ~/dojo unless --repo PATH picks (and remembers) another
   dojo stop               stop the lab and delete the lab machine
+  dojo exam check [--test-out] [role]
+                          check this computer and your rules for the exam
+  dojo exam               connect to your exam machine (no hints, no AI)
+  dojo exam submit [--yes]
+                          end the exam and hand in your answers
   dojo mcp                run the mentor server your AI tool connects to (see the README)
   dojo login [--force]    sign in with GitHub (an account made on the website first)
   dojo logout [--local]   sign out; --local only forgets the token on this computer
@@ -97,7 +102,7 @@ type App struct {
 
 // commands are the names usage stats may record; anything else (help, a typo) is never counted.
 var commands = map[string]bool{"status": true, "hint": true, "doctor": true, "start": true, "ssh": true,
-	"check": true, "stop": true, "mcp": true, "login": true, "logout": true, "telemetry": true}
+	"check": true, "stop": true, "mcp": true, "exam": true, "login": true, "logout": true, "telemetry": true}
 
 // removed are the pre-v1 verbs, gone without aliases (the product has no users yet); a learner who
 // types one is told what replaced it.
@@ -139,6 +144,9 @@ func (a *App) run(ctx context.Context, args []string) error {
 			return fmt.Errorf("unknown command %q: %s (see dojo help)", cmd, hint)
 		}
 		return fmt.Errorf("unknown command %q (see dojo help)", cmd)
+	}
+	if cmd == "exam" {
+		return a.examCmd(ctx, rest)
 	}
 	fset := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fset.SetOutput(io.Discard)

@@ -41,6 +41,33 @@ export interface ExamCheck {
   version?: string;
 }
 
+/** The server's clock block (3.13): `deadline` already carries the time paused; `pause_ends_at` is set while paused. */
+export interface ExamClock {
+  started_at: string | null;
+  deadline: string | null;
+  paused_at: string | null;
+  pause_used: boolean;
+  pause_s: number;
+  pause_ends_at: string | null;
+}
+
+export interface ExamItem {
+  code: string;
+  kind: 'machine' | 'rubric';
+  title: string;
+  body?: string;
+  saved_at?: string;
+}
+
+/** One part of the work day; the attempt carries them only while `running`. */
+export interface ExamPart {
+  code: string;
+  title: string;
+  from: { name: string; role: string } | null;
+  body: string;
+  items: ExamItem[];
+}
+
 /** The attempt object up to the machine block (3.13); later states add fields. */
 export interface ExamAttempt {
   id: string;
@@ -49,6 +76,9 @@ export interface ExamAttempt {
   state: string;
   test_out: boolean;
   time_factor: number;
+  server_now?: string;
+  clock?: ExamClock;
+  parts?: ExamPart[];
   preflight?: ExamCheck[];
   machine?: { state: HostedState; steps: LabStep[]; ready_at: string | null; end_reason: string | null } | null;
 }
@@ -64,8 +94,11 @@ export function useExam(role: string) {
   return { rules, current, attempt };
 }
 
-export type ExamFailure = 'exam_full' | 'lab_open' | 'not_eligible' | 'not_preflight' | 'exam_started' | 'signed_out' | 'rate_limited' | 'failed';
+export type ExamFailure = 'exam_full' | 'lab_open' | 'not_eligible' | 'not_preflight' | 'exam_started' | 'exam_not_running' | 'exam_machine_lost' | 'pause_used' | 'no_pause' | 'exam_not_paused' | 'signed_out' | 'rate_limited' | 'failed';
 export type ExamResult = { ok: true; attempt: ExamAttempt | null } | { ok: false; reason: ExamFailure };
+
+/** R68, the lost copy of 3.13. */
+export const LOST_MESSAGE = 'Your exam machine stopped working. This attempt does not count. You can start again now. Your answers are kept with the attempt.';
 
 export const EXAM_MESSAGES: Record<Exclude<ExamFailure, 'signed_out'>, string> = {
   exam_full: 'All exam machines are in use. Try again in a few minutes. Your clock has not started.',
@@ -73,6 +106,11 @@ export const EXAM_MESSAGES: Record<Exclude<ExamFailure, 'signed_out'>, string> =
   not_eligible: 'You cannot start this exam right now. The reasons are on this page.',
   not_preflight: 'This attempt already moved on. Reloading.',
   exam_started: 'The exam has started, so it cannot be canceled.',
+  exam_not_running: 'The exam is not running. Reloading.',
+  exam_machine_lost: LOST_MESSAGE,
+  pause_used: 'Your one pause is already used.',
+  no_pause: 'This exam has no pause.',
+  exam_not_paused: 'The clock is already running. Reloading.',
   rate_limited: 'Too many tries in a row. Wait a minute and try again.',
   failed: 'Something went wrong. Please try again.',
 };
@@ -97,7 +135,7 @@ async function call(path: string, method: 'POST' | 'DELETE', body?: object): Pro
   if (res.status === 429) return { ok: false, reason: 'rate_limited' };
   if (res.status === 503) return { ok: false, reason: 'exam_full' };
   const code = res.status === 409 ? await errorCode(res) : '';
-  if (code === 'lab_open' || code === 'not_preflight' || code === 'exam_started') return { ok: false, reason: code };
+  if (code === 'lab_open' || code === 'not_preflight' || code === 'exam_started' || code === 'exam_not_running' || code === 'exam_machine_lost' || code === 'pause_used' || code === 'no_pause' || code === 'exam_not_paused') return { ok: false, reason: code };
   return { ok: false, reason: 'failed' };
 }
 
@@ -107,6 +145,36 @@ export const createAttempt = (role: string, testOut = false) => call(`/v1/exams/
 export const startAttempt = () => call('/v1/exams/current/start', 'POST', { confirm_time: true });
 /** DELETE /v1/exams/current: cancels a preflight or preparing attempt. */
 export const cancelAttempt = () => call('/v1/exams/current', 'DELETE');
+
+/** POST /v1/exams/current/pause and /resume: the one pause; the server moves the deadline by the time paused. */
+export const pauseAttempt = () => call('/v1/exams/current/pause', 'POST');
+export const resumeAttempt = () => call('/v1/exams/current/resume', 'POST');
+/** POST /v1/exams/current/submit: the learner confirmed; `exam_machine_lost` means the attempt is now lost (R68). */
+export const submitAttempt = () => call('/v1/exams/current/submit', 'POST', { confirm: true });
+
+export type SaveResult = { ok: true; saved_at: string } | { ok: false; reason: 'not_running' | 'not_found' | 'signed_out' | 'rate_limited' | 'failed' };
+
+/** PUT /v1/exams/current/answers/{item}: one answer box, at most 20,000 characters. */
+export async function saveAnswer(item: string, body: string, keepalive = false): Promise<SaveResult> {
+  let res: Response;
+  try {
+    res = await apiFetch(`/v1/exams/current/answers/${encodeURIComponent(item)}`, { method: 'PUT', body: JSON.stringify({ body }), ...(keepalive ? { keepalive: true } : {}) });
+  } catch {
+    return { ok: false, reason: 'failed' };
+  }
+  if (res.ok) {
+    try {
+      return { ok: true, saved_at: ((await res.json()) as { saved_at: string }).saved_at };
+    } catch {
+      return { ok: false, reason: 'failed' };
+    }
+  }
+  if (res.status === 401) return { ok: false, reason: 'signed_out' };
+  if (res.status === 429) return { ok: false, reason: 'rate_limited' };
+  if (res.status === 404) return { ok: false, reason: 'not_found' };
+  if (res.status === 409 && (await errorCode(res)) === 'exam_not_running') return { ok: false, reason: 'not_running' };
+  return { ok: false, reason: 'failed' };
+}
 
 /** "3 hours", "1 hour", "4 h 30 min". */
 export function durationText(seconds: number): string {
