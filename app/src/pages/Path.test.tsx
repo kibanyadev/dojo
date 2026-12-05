@@ -275,6 +275,19 @@ describe('Path page', () => {
     expect(container.textContent).toContain('You are here');
   });
 
+  it('links the role you are on to its exam once its tickets are done', async () => {
+    stub(() => Response.json({ ...fullPath, roles: [fullPath.roles[0], { ...fullPath.roles[1], tickets_passed: 2 }, ...fullPath.roles.slice(2)] }));
+    await mount();
+    const link = [...container.querySelectorAll('a')].find((a) => a.textContent === 'Take the Support L1 exam');
+    expect(link?.getAttribute('href')).toBe('/exam/support-l1');
+  });
+
+  it('offers no exam link while tickets are left', async () => {
+    stub(() => Response.json(fullPath));
+    await mount();
+    expect(container.textContent).not.toContain('Take the Support L1 exam');
+  });
+
   it('omits the exam line for a role without an exam', async () => {
     stub(() => Response.json({ path: 'systems-devops', chosen: true, roles: [role('foundations', 'Foundations')] }));
     await mount();
