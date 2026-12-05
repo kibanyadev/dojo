@@ -20,6 +20,9 @@ const noTicket = "No ticket is in progress. Ask the learner to run `dojo start <
 
 // mcp serves the mentor tools over stdin and stdout; logs go to stderr only.
 func (a *App) mcp(ctx context.Context) error {
+	if err := a.mcpExamGuard(ctx); err != nil {
+		return err
+	}
 	in := a.In
 	if in == nil {
 		in = strings.NewReader("")
