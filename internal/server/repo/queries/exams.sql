@@ -62,6 +62,7 @@ JOIN roles r ON r.id = a.role_id
 LEFT JOIN exam_defs d ON d.role_id = a.role_id
 WHERE a.learner_id = $1
   AND (a.state IN ('preflight', 'preparing', 'running', 'paused', 'submitted', 'grade_pending')
+       OR a.state = 'appealed'
        OR (a.state IN ('published', 'voided', 'lost')
            AND coalesce(a.published_at, a.voided_at, a.lost_at) > clock_timestamp() - interval '7 days'))
 ORDER BY (a.state IN ('preflight', 'preparing', 'running', 'paused', 'submitted', 'grade_pending')) DESC, a.created_at DESC, a.id DESC
