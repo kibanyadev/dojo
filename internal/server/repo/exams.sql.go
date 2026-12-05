@@ -7,9 +7,38 @@ package repo
 
 import (
 	"context"
+	"net/netip"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const claimWarmExam = `-- name: ClaimWarmExam :one
+SELECT id, runner_id, instance_id, private_ip FROM machines
+WHERE kind = 'exam' AND learner_id IS NULL AND state = 'warm' AND expires_at > clock_timestamp()
+ORDER BY ready_at, id
+LIMIT 1
+FOR UPDATE SKIP LOCKED
+`
+
+type ClaimWarmExamRow struct {
+	ID         pgtype.UUID
+	RunnerID   pgtype.UUID
+	InstanceID pgtype.Text
+	PrivateIp  *netip.Addr
+}
+
+// R52: the oldest usable warm exam row (its expires_at still ahead); a row another transaction holds is skipped.
+func (q *Queries) ClaimWarmExam(ctx context.Context) (ClaimWarmExamRow, error) {
+	row := q.db.QueryRow(ctx, claimWarmExam)
+	var i ClaimWarmExamRow
+	err := row.Scan(
+		&i.ID,
+		&i.RunnerID,
+		&i.InstanceID,
+		&i.PrivateIp,
+	)
+	return i, err
+}
 
 const countLiveExamVariants = `-- name: CountLiveExamVariants :one
 SELECT count(*)::bigint FROM exam_variants WHERE role_id = $1 AND retired_at IS NULL
@@ -371,6 +400,27 @@ func (q *Queries) InsertExamMachine(ctx context.Context, arg InsertExamMachinePa
 		arg.AttemptID,
 		arg.RunnerID,
 	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const insertExamMachineFromPool = `-- name: InsertExamMachineFromPool :one
+INSERT INTO machines (org_id, learner_id, kind, attempt_id, state, step, from_pool, assigned_at, expires_at)
+VALUES ($1, $2, 'exam', $3, 'preparing', 'boot', true, clock_timestamp(), clock_timestamp() + interval '10 minutes')
+RETURNING id
+`
+
+type InsertExamMachineFromPoolParams struct {
+	OrgID     pgtype.UUID
+	LearnerID pgtype.UUID
+	AttemptID pgtype.UUID
+}
+
+// R52: an absorbed pool row is already booted, so the row starts at the setup of the snapshot's bundle (step boot);
+// its ids move in afterwards with MoveInstanceToLab.
+func (q *Queries) InsertExamMachineFromPool(ctx context.Context, arg InsertExamMachineFromPoolParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, insertExamMachineFromPool, arg.OrgID, arg.LearnerID, arg.AttemptID)
 	var id pgtype.UUID
 	err := row.Scan(&id)
 	return id, err

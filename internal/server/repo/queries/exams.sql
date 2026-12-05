@@ -131,6 +131,21 @@ INSERT INTO machines (org_id, learner_id, kind, attempt_id, state, runner_id, as
 VALUES (@org_id, @learner_id, 'exam', @attempt_id, 'preparing', @runner_id, clock_timestamp(), clock_timestamp() + interval '10 minutes')
 RETURNING id;
 
+-- R52: the oldest usable warm exam row (its expires_at still ahead); a row another transaction holds is skipped.
+-- name: ClaimWarmExam :one
+SELECT id, runner_id, instance_id, private_ip FROM machines
+WHERE kind = 'exam' AND learner_id IS NULL AND state = 'warm' AND expires_at > clock_timestamp()
+ORDER BY ready_at, id
+LIMIT 1
+FOR UPDATE SKIP LOCKED;
+
+-- R52: an absorbed pool row is already booted, so the row starts at the setup of the snapshot's bundle (step boot);
+-- its ids move in afterwards with MoveInstanceToLab.
+-- name: InsertExamMachineFromPool :one
+INSERT INTO machines (org_id, learner_id, kind, attempt_id, state, step, from_pool, assigned_at, expires_at)
+VALUES (@org_id, @learner_id, 'exam', @attempt_id, 'preparing', 'boot', true, clock_timestamp(), clock_timestamp() + interval '10 minutes')
+RETURNING id;
+
 -- R61: a lab start is refused while an attempt holds the learner's one machine.
 -- name: HasOpenExamMachineAttempt :one
 SELECT EXISTS (SELECT 1 FROM exam_attempts WHERE learner_id = $1 AND state IN ('preparing', 'running', 'paused'));
