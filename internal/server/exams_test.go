@@ -491,6 +491,26 @@ func TestExamAttemptObjectOtherStates(t *testing.T) {
 	}
 }
 
+func TestExamAttemptObjectPublishedResult(t *testing.T) {
+	now := time.Date(2027, 2, 14, 10, 0, 0, 0, time.UTC)
+	at := pgtype.Timestamptz{Time: now, Valid: true}
+	res := &repo.ExamResult{Result: "not_yet", ItemsPassed: 3, PassItems: 4, PublishedAt: at, RetryAfter: at,
+		Items: []repo.ExamResultItem{{Code: "fixes", Title: "The fixes", Passed: true, Summary: "ok"}}}
+	want := `{"items":[{"code":"fixes","title":"The fixes","passed":true,"summary":"ok"}],"items_passed":3,"pass_items":4,` +
+		`"published_at":"2027-02-14T10:00:00Z","result":"not_yet","retry_after":"2027-02-14T10:00:00Z"}`
+	for _, state := range []string{"published", "appealed"} {
+		o := examAttemptObject(repo.ExamAttemptView{Row: repo.GetCurrentExamAttemptRow{State: state}, Result: res}, now)
+		if got, _ := json.Marshal(o.Result); string(got) != want {
+			t.Errorf("%s: %s", state, got)
+		}
+	}
+	passed := &repo.ExamResult{Result: "passed", Items: []repo.ExamResultItem{}}
+	o := examAttemptObject(repo.ExamAttemptView{Row: repo.GetCurrentExamAttemptRow{State: "published"}, Result: passed}, now)
+	if got, _ := json.Marshal(o.Result); !strings.Contains(string(got), `"retry_after":null`) || !strings.Contains(string(got), `"items":[]`) {
+		t.Errorf("passed: %s", got)
+	}
+}
+
 func TestVersionAtLeast(t *testing.T) {
 	for _, c := range []struct {
 		have, min string

@@ -287,6 +287,7 @@ type ExamAttemptView struct {
 	Machine *ExamMachine // set from preparing until the machine ends
 	Work    *ExamWork    // set while the attempt is running
 	Defend  *ExamDefend  // set while the attempt is submitted or in grade_pending
+	Result  *ExamResult  // set once the attempt is published or appealed
 	MinCLI  string       // min_cli_version, "0.0.0" when unset or malformed
 }
 
@@ -321,6 +322,11 @@ func (s *Store) CurrentExamAttempt(ctx context.Context, learner pgtype.UUID) (Ex
 	}
 	if row.State == "submitted" || row.State == "grade_pending" {
 		if v.Defend, err = s.examDefend(ctx, row.ID); err != nil {
+			return ExamAttemptView{}, false, err
+		}
+	}
+	if row.State == "published" || row.State == "appealed" {
+		if v.Result, err = s.examResult(ctx, row.ID); err != nil {
 			return ExamAttemptView{}, false, err
 		}
 	}

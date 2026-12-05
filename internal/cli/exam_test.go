@@ -156,15 +156,39 @@ func TestExamCheckErrors(t *testing.T) {
 	if err := e.run(t, "exam", "bogus"); err == nil {
 		t.Error("unknown subcommand accepted")
 	}
-	f := &fakeExam{rules: strings.Replace(rulesOK, `"current":null`, `"current":{"state":"running"}`, 1)}
-	e = examEnv(t, f)
-	if err := e.run(t, "exam", "check"); err != nil || !strings.Contains(e.out.String(), "already have an exam open") || f.attempted != nil {
-		t.Errorf("%v %s", err, e.out)
-	}
 	e = examEnv(t, &fakeExam{})
 	_ = os.Remove(filepath.Join(os.Getenv("DOJO_HOME"), "token"))
 	if err := e.run(t, "exam", "check"); err == nil || !strings.Contains(err.Error(), "dojo login") {
 		t.Errorf("logged out: %v", err)
+	}
+}
+
+func TestExamCheckOpenStatesBlock(t *testing.T) {
+	for _, state := range []string{"preparing", "running", "paused", "submitted", "grade_pending"} {
+		f := &fakeExam{rules: strings.Replace(rulesOK, `"current":null`, `"current":{"state":"`+state+`"}`, 1)}
+		e := examEnv(t, f)
+		if err := e.run(t, "exam", "check"); err != nil || !strings.Contains(e.out.String(), "already have an exam open") || f.attempted != nil {
+			t.Errorf("%s: %v %s", state, err, e.out)
+		}
+	}
+}
+
+func TestExamCheckEndedStatesDoNotBlock(t *testing.T) {
+	for _, state := range []string{"appealed", "published", "voided", "lost"} {
+		f := &fakeExam{rules: strings.Replace(rulesOK, `"current":null`, `"current":{"state":"`+state+`"}`, 1), attemptsBd: att("preflight", ""), preBody: att("preflight", preflightAll)}
+		e := examEnv(t, f)
+		if err := e.run(t, "exam", "check"); err != nil || strings.Contains(e.out.String(), "already have an exam open") || f.attempted == nil {
+			t.Errorf("%s: %v %s", state, err, e.out)
+		}
+	}
+}
+
+func TestExamCheckEndedStateKeepsTheRulesReasons(t *testing.T) {
+	f := &fakeExam{rules: `{"title":"Support L1","can_start":false,"reasons":[{"code":"retry_wait","retry_after":"2027-02-21T10:00:00Z"}],"current":{"state":"published"}}`}
+	e := examEnv(t, f)
+	t.Setenv("TZ", "UTC")
+	if err := e.run(t, "exam", "check"); !errors.Is(err, ErrNotReady) || e.out.String() != "You can take it again from 21 February.\n" || f.attempted != nil {
+		t.Errorf("%v\n%s", err, e.out)
 	}
 }
 
