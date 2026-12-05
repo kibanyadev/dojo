@@ -686,10 +686,4 @@ describe('L6 defend, the waits and the ends', () => {
     expect(text()).toContain('It does not count');
     expect(container.querySelector('a[href="/inbox"]')).not.toBeNull();
   });
-
-  it('sends a running attempt to its day and a published one to Today until 22b', async () => {
-    currentAttempt = attempt({ state: 'published' });
-    await mount('/exam/support-l1/result', () => router.state.location.pathname === '/today');
-    expect(router.state.location.pathname).toBe('/today');
-  });
 });

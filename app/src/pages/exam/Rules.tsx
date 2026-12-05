@@ -204,7 +204,7 @@ export function RulesPage() {
       void navigate(`/exam/${role}/machine`);
     });
   const notNow = async () => {
-    if (!attempt) return void navigate('/path');
+    if (!attempt || !['preflight', 'preparing'].includes(attempt.state)) return void navigate('/path');
     await run(cancelAttempt, () => {
       client.setQueryData(EXAM_CURRENT_KEY, null);
       void navigate('/path');
@@ -233,6 +233,11 @@ export function RulesPage() {
           Not ready to start
         </h2>
         <Reasons rules={data} busy={busy || offline} onTestOut={() => void create(true)} />
+        {attempt && ['published', 'appealed'].includes(attempt.state) && (
+          <Link to={`/exam/${role}/result`} className="text-sm font-bold">
+            See your last result
+          </Link>
+        )}
         {alert}
       </section>
     );
