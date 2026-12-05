@@ -530,7 +530,7 @@ describe('R3 work day', () => {
       confirm.click();
       confirm.click();
     });
-    await until(() => router.state.location.pathname === '/exam/support-l1');
+    await until(() => router.state.location.pathname === '/exam/support-l1/result');
     expect(posts('/v1/exams/current/submit')).toHaveLength(1);
     expect(posts('/v1/exams/current/submit')[0]?.body).toBe('{"confirm":true}');
     const order = calls.filter((c) => c.method !== 'GET').map((c) => c.url);
@@ -572,9 +572,124 @@ describe('R3 work day', () => {
     await until(() => calls.filter((c) => c.url === '/v1/exams/current').length > before);
   });
 
-  it.each([['preparing', '/exam/support-l1/machine'], ['submitted', '/exam/support-l1'], ['preflight', '/exam/support-l1']])('sends a %s attempt to %s', async (state, to) => {
+  it.each([['preparing', '/exam/support-l1/machine'], ['submitted', '/exam/support-l1/result'], ['grade_pending', '/exam/support-l1/result'], ['voided', '/exam/support-l1/result'], ['lost', '/exam/support-l1/result'], ['preflight', '/exam/support-l1']])('sends a %s attempt to %s', async (state, to) => {
     currentAttempt = attempt({ state });
     await mount('/exam/support-l1/day', () => router.state.location.pathname === to);
     expect(router.state.location.pathname).toBe(to);
+  });
+});
+
+describe('R3 submit carry-overs', () => {
+  const confirm = () => [...container.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Submit the exam') as HTMLButtonElement;
+
+  it('aborts the submit and keeps the confirm open while a box is not saved', async () => {
+    currentAttempt = running(3600);
+    reply['PUT /v1/exams/current/answers/reply'] = { status: 500, body: { error: 'server_error' } };
+    await mount('/exam/support-l1/day');
+    await act(async () => type(textareas()[0]!, 'Hi Javi'));
+    await click(button('Submit the exam'));
+    await click(confirm());
+    await until(() => text().includes('Some answers are not saved yet. Wait until every box says Saved'));
+    expect(posts('/v1/exams/current/submit')).toHaveLength(0);
+    expect(container.querySelector('[role=dialog]')).not.toBeNull();
+  });
+
+  it('closes the confirm when the attempt is paused meanwhile', async () => {
+    currentAttempt = running(3600);
+    await mount('/exam/support-l1/day');
+    await click(button('Submit the exam'));
+    expect(container.querySelector('[role=dialog]')?.textContent).toContain('Submit the exam?');
+    currentAttempt = pausedAttempt();
+    await act(async () => FakeES.all.forEach((es) => es.emit('exam')));
+    await until(() => text().includes('Exam paused'));
+    expect(text()).not.toContain('Submit the exam?');
+  });
+});
+
+describe('L6 defend, the waits and the ends', () => {
+  const submitted = (over: Partial<ExamAttempt> = {}) => {
+    const t = Date.now();
+    return attempt({
+      state: 'submitted', preflight: undefined, machine: undefined, server_now: iso(t), submitted_at: iso(t - 60_000),
+      defend: { questions: ['Why the queue?', 'Why Lucía?', 'Why rotate?'], answers: ['kept draft', '', ''], closes_at: iso(t + 25 * 60_000), closed: false },
+      ...over,
+    });
+  };
+
+  it('shows the three questions with saved drafts, saves a draft and sends the answers', async () => {
+    currentAttempt = submitted();
+    reply['PUT /v1/exams/current/defend/2'] = { status: 200, body: { saved_at: '2026-12-05T10:50:00Z' } };
+    reply['POST /v1/exams/current/defend/close'] = { status: 200, body: { attempt: submitted({ defend: { questions: ['a', 'b', 'c'], answers: ['kept draft', 'x', ''], closes_at: iso(Date.now() + 1000), closed: true } }) } };
+    await mount('/exam/support-l1/result');
+    expect(container.querySelector('h1')?.textContent).toBe('Defend the why.');
+    expect(text()).toContain('Why rotate?');
+    expect(textareas().map((t) => t.value)).toEqual(['kept draft', '', '']);
+    expect(text()).toContain('feedback only');
+    await act(async () => type(textareas()[1]!, 'x'));
+    await act(async () => textareas()[1]!.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    await until(() => posts('/v1/exams/current/defend/2').length === 1);
+    expect(posts('/v1/exams/current/defend/2')[0]?.body).toBe('{"answer":"x"}');
+    await click(button('Send answers'));
+    await until(() => text().includes('Submitted. Checking your work.'));
+    expect(posts('/v1/exams/current/defend/close')[0]?.body).toBe('{"skipped":false}');
+  });
+
+  it('skips with skipped true', async () => {
+    currentAttempt = submitted();
+    reply['POST /v1/exams/current/defend/close'] = { status: 200, body: { attempt: submitted({ defend: { questions: ['a', 'b', 'c'], answers: ['', '', ''], closes_at: iso(Date.now()), closed: true } }) } };
+    await mount('/exam/support-l1/result');
+    await click(button('Skip'));
+    await until(() => text().includes('Skipped. Feedback only'));
+    expect(posts('/v1/exams/current/defend/close')[0]?.body).toBe('{"skipped":true}');
+  });
+
+  it('locks the boxes once closes_at has passed even while closed is still false', async () => {
+    const t = Date.now();
+    currentAttempt = submitted({ defend: { questions: ['a', 'b', 'c'], answers: ['', '', ''], closes_at: iso(t - 1000), closed: false } });
+    await mount('/exam/support-l1/result');
+    expect(text()).toContain('The time to answer is over.');
+    expect(textareas().every((x) => x.readOnly)).toBe(true);
+    expect(button('Send answers')?.disabled).toBe(true);
+  });
+
+  it('says so and reloads on defend_closed', async () => {
+    currentAttempt = submitted();
+    reply['POST /v1/exams/current/defend/close'] = { status: 409, body: { error: 'defend_closed' } };
+    await mount('/exam/support-l1/result');
+    await click(button('Send answers'));
+    await until(() => text().includes('The time to answer is over. Reloading.'));
+  });
+
+  it('waits on a closed defend, and says a person checks a pass in grade_pending', async () => {
+    currentAttempt = submitted({ defend: { questions: ['a', 'b', 'c'], answers: ['', '', ''], closes_at: iso(Date.now()), closed: true } });
+    await mount('/exam/support-l1/result');
+    expect(text()).toContain('Submitted. Checking your work.');
+    expect(text()).not.toContain('A person checks your pass');
+    currentAttempt = attempt({ state: 'grade_pending', preflight: undefined, machine: undefined, server_now: iso(Date.now()), result: { result: 'pending' } });
+    await act(async () => FakeES.all.forEach((es) => es.emit('exam')));
+    await until(() => text().includes('Submitted. Checking your pass.'));
+    expect(text()).toContain('A person checks your pass');
+    expect(text()).toContain('I read it myself');
+  });
+
+  it('shows the lost copy with a way to start again', async () => {
+    currentAttempt = attempt({ state: 'lost', preflight: undefined, machine: undefined, result: { result: 'not_counted', lost_at: iso(Date.now()) } });
+    await mount('/exam/support-l1/result');
+    expect(text()).toContain('This attempt does not count. You can start again now.');
+    expect(container.querySelector('a[href="/exam/support-l1"]')?.textContent).toBe('Start again');
+  });
+
+  it('shows voided as not counting, with the inbox', async () => {
+    currentAttempt = attempt({ state: 'voided', preflight: undefined, machine: undefined, result: { result: 'voided' } });
+    await mount('/exam/support-l1/result');
+    expect(container.querySelector('h1')?.textContent).toBe('This attempt was voided.');
+    expect(text()).toContain('It does not count');
+    expect(container.querySelector('a[href="/inbox"]')).not.toBeNull();
+  });
+
+  it('sends a running attempt to its day and a published one to Today until 22b', async () => {
+    currentAttempt = attempt({ state: 'published' });
+    await mount('/exam/support-l1/result', () => router.state.location.pathname === '/today');
+    expect(router.state.location.pathname).toBe('/today');
   });
 });

@@ -25,6 +25,7 @@ export const routes: RouteObject[] = [
       { path: '/exam/:role', element: <ExamRoute screen="rules" />, handle: page('/exam/:role') },
       { path: '/exam/:role/machine', element: <ExamRoute screen="machine" />, handle: page('/exam/:role/machine') },
       { path: '/exam/:role/day', element: <ExamRoute screen="day" />, handle: page('/exam/:role/day') },
+      { path: '/exam/:role/result', element: <ExamRoute screen="result" />, handle: page('/exam/:role/result') },
       { path: '/lab', element: <LabRoute />, handle: page('/lab') },
       { path: '/story/*', element: <StoryRoute />, handle: page('/story/*') },
       { path: '/quiz/*', element: <QuizRoute />, handle: page('/quiz/*') },

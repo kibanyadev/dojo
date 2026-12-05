@@ -173,6 +173,7 @@ export function RulesPage() {
     );
   }
   if (attempt && ['preparing', 'running', 'paused'].includes(attempt.state)) return <Navigate to={`/exam/${role}/machine`} replace />;
+  if (attempt && ['submitted', 'grade_pending'].includes(attempt.state)) return <Navigate to={`/exam/${role}/result`} replace />;
 
   function settle(result: ExamResult, then: (a: ExamAttempt | null) => void) {
     setBusy(false);
