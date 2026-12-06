@@ -45,7 +45,8 @@ func Dir() (string, error) {
 	return filepath.Join(home, ".ssh"), nil
 }
 
-// Install writes block to dir/dojo_config and makes sure dir/config includes it.
+// Install writes block (one Host entry) to dir/dojo_config, replacing the entry of the same alias and
+// keeping the others (ssh dojo and ssh exam live side by side), and makes sure dir/config includes it.
 // The Include goes at the very top so a broader Host pattern earlier in the file
 // cannot override the dojo host. The first edit keeps a backup, and every write is
 // atomic so a crash never truncates the learner's config.
@@ -53,7 +54,12 @@ func Install(dir, block string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := writeAtomic(filepath.Join(dir, FileName), []byte(block)); err != nil {
+	path := filepath.Join(dir, FileName)
+	existing, err := os.ReadFile(path) //nolint:gosec // the dojo-owned file
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := writeAtomic(path, []byte(upsertEntry(splitEntries(string(existing)), block))); err != nil {
 		return err
 	}
 	cfg, err := resolve(filepath.Join(dir, "config"))
@@ -94,6 +100,111 @@ func Remove(dir string) error {
 		return nil
 	}
 	return writeAtomic(path, nil)
+}
+
+// RemoveHost deletes the entry of alias from dir/dojo_config and returns how many entries are left.
+// Lines outside any Host entry (a stray comment) are kept and not counted. A missing file or entry is not an
+// error and creates nothing.
+func RemoveHost(dir, alias string) (int, error) {
+	path := filepath.Join(dir, FileName)
+	data, err := os.ReadFile(path) //nolint:gosec // the dojo-owned file
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	secs := splitEntries(string(data))
+	left, removed := 0, false
+	var b strings.Builder
+	for _, e := range secs {
+		if e.alias == alias {
+			removed = true
+			continue
+		}
+		if e.alias != "" {
+			left++
+		}
+		b.WriteString(e.text)
+		if !strings.HasSuffix(e.text, "\n") {
+			b.WriteString("\n")
+		}
+	}
+	if !removed {
+		return left, nil
+	}
+	return left, writeAtomic(path, []byte(b.String()))
+}
+
+// entry is one Host block of dojo_config with the comment lines above it.
+type entry struct {
+	alias string
+	text  string
+}
+
+// splitEntries cuts dojo_config into its Host blocks; the comment run just above a Host line belongs to it.
+func splitEntries(s string) []entry {
+	var out []entry
+	var cur *entry
+	var pending string
+	add := func(line string) {
+		if cur == nil {
+			cur = &entry{}
+		}
+		cur.text += pending + line
+		pending = ""
+	}
+	for _, line := range strings.SplitAfter(s, "\n") {
+		fields := strings.Fields(line)
+		switch {
+		case strings.HasPrefix(strings.TrimSpace(line), "#"):
+			pending += line
+		case len(fields) == 2 && strings.EqualFold(fields[0], "host"):
+			if cur != nil {
+				out = append(out, *cur)
+			}
+			cur = &entry{alias: fields[1]}
+			add(line)
+		case line != "":
+			add(line)
+		}
+	}
+	if cur != nil {
+		out = append(out, *cur)
+	}
+	if pending != "" {
+		out = append(out, entry{text: pending})
+	}
+	return out
+}
+
+// upsertEntry replaces the entry that has block's alias, or appends block.
+func upsertEntry(secs []entry, block string) string {
+	if !strings.HasSuffix(block, "\n") {
+		block += "\n"
+	}
+	alias := ""
+	for _, e := range splitEntries(block) {
+		alias = e.alias
+	}
+	var b strings.Builder
+	done := false
+	for _, e := range secs {
+		switch {
+		case alias == "" || e.alias != alias:
+			b.WriteString(e.text)
+			if !strings.HasSuffix(e.text, "\n") {
+				b.WriteString("\n")
+			}
+		case !done:
+			b.WriteString(block)
+			done = true
+		}
+	}
+	if !done {
+		b.WriteString(block)
+	}
+	return b.String()
 }
 
 // hasInclude reports whether the config already has our Include line. ssh keywords

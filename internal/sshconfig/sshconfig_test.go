@@ -249,3 +249,90 @@ func TestInstallBOMIsIdempotent(t *testing.T) {
 		}
 	}
 }
+
+const examBlockText = "# Managed by dojo: rewritten on every dojo exam.\nHost exam\n  Hostname 127.0.0.1\n  Port 2223\n"
+
+func TestInstallKeepsTheOtherEntry(t *testing.T) {
+	dir := t.TempDir()
+	if err := Install(dir, block); err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(dir, examBlockText); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(dir, FileName)); got != block+examBlockText {
+		t.Errorf("dojo_config = %q", got)
+	}
+	newer := "Host dojo\n  Hostname 10.0.0.1\n"
+	if err := Install(dir, newer); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(dir, FileName)); got != newer+examBlockText {
+		t.Errorf("replacing dojo gave %q", got)
+	}
+	if err := Install(dir, examBlockText); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(dir, FileName)); strings.Count(got, "Host exam") != 1 || !strings.Contains(got, "Host dojo") {
+		t.Errorf("reinstalling exam gave %q", got)
+	}
+}
+
+func TestRemoveHostLeavesTheOtherEntry(t *testing.T) {
+	dir := t.TempDir()
+	for _, b := range []string{block, examBlockText} {
+		if err := Install(dir, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left, err := RemoveHost(dir, "exam")
+	if err != nil || left != 1 {
+		t.Fatalf("left %d, %v", left, err)
+	}
+	if got := read(t, filepath.Join(dir, FileName)); got != block {
+		t.Errorf("after exam removal %q", got)
+	}
+	left, err = RemoveHost(dir, "dojo")
+	if err != nil || left != 0 {
+		t.Fatalf("left %d, %v", left, err)
+	}
+	if got := read(t, filepath.Join(dir, FileName)); got != "" {
+		t.Errorf("after both removed %q", got)
+	}
+	if left, err = RemoveHost(dir, "exam"); err != nil || left != 0 {
+		t.Errorf("removing a missing entry: %d, %v", left, err)
+	}
+}
+
+func TestRemoveHostMissingFileCreatesNothing(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := RemoveHost(dir, "exam"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName)); err == nil {
+		t.Error("RemoveHost created the file")
+	}
+}
+
+func TestRemoveHostIgnoresStrayLines(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, FileName)
+	stray := "# a note by hand\n"
+	if err := os.WriteFile(path, []byte(stray+"\n"+block+"# trailing note\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	left, err := RemoveHost(dir, "dojo")
+	if err != nil || left != 0 {
+		t.Fatalf("left %d, %v", left, err)
+	}
+	got := read(t, path)
+	if !strings.Contains(got, "a note by hand") || !strings.Contains(got, "trailing note") || strings.Contains(got, "Host dojo") {
+		t.Errorf("dojo_config = %q", got)
+	}
+	if err := Install(dir, examBlockText); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, path); !strings.Contains(got, "a note by hand") || !strings.Contains(got, "Host exam") {
+		t.Errorf("after install %q", got)
+	}
+}

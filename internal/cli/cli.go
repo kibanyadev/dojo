@@ -292,7 +292,7 @@ func (a *App) run(ctx context.Context, args []string) error {
 func (a *App) removeSSH() error {
 	dir, err := sshconfig.Dir()
 	if err == nil {
-		err = sshconfig.Remove(dir)
+		_, err = sshconfig.RemoveHost(dir, "dojo")
 	}
 	if err != nil {
 		return fmt.Errorf("the lab is deleted but ssh dojo could not be cleared: %w (empty %s by hand)", err, sshconfig.FileName)
