@@ -1,6 +1,22 @@
 {
 	admin off
 	auto_https off
+
+	# Every Caddy logger that can carry a request (the error log, the reverse proxy's warnings and its debug lines)
+	# goes through the default logger, so it is filtered here and a logger added later is covered too. The URI, the
+	# Referer, and the Location and Content-Location of a response (logged as resp_headers or, by the reverse proxy's
+	# debug line, as headers) may hold a record token (R64). Any edge reusing this file carries this block.
+	log {
+		format filter {
+			wrap json
+			request>uri replace redacted
+			request>headers>Referer delete
+			resp_headers>Location delete
+			resp_headers>Content-Location delete
+			headers>Location delete
+			headers>Content-Location delete
+		}
+	}
 }
 
 :8080 {
