@@ -88,9 +88,11 @@ type LearnerView struct {
 	Hosted      HostedHours
 	Machine     *MachineView
 	Attempts    []AttemptRow
+	// MoreAttempts is true when older attempts exist than the list shows.
+	MoreAttempts bool
 }
 
-// HistoryRow is one admin_audit row that targets the learner.
+// HistoryRow is one admin_audit row that targets the learner or one of the learner's exam attempts.
 type HistoryRow struct {
 	At       time.Time
 	Operator string
@@ -109,6 +111,8 @@ func (h HistoryRow) Label() string {
 		return "Unsuspended"
 	case DeleteAction:
 		return "Deleted"
+	case VoidAction:
+		return "Voided an exam attempt"
 	}
 	return h.Action
 }
@@ -134,8 +138,9 @@ type LearnerStore interface {
 	// Search returns up to searchLimit learners matching query on field and audits learner.search with
 	// the field only. more is true when there were further matches.
 	Search(ctx context.Context, op Operator, field, query, reason string) (found []LearnerSummary, more bool, err error)
-	// View returns the learner and audits learner.view naming it; ErrNotFound writes nothing.
-	View(ctx context.Context, op Operator, id, reason string) (LearnerView, error)
+	// View returns the learner and audits learner.view naming it; ErrNotFound writes nothing. The attempts
+	// list holds the newest attemptsShown, or all of them when allAttempts is true.
+	View(ctx context.Context, op Operator, id, reason string, allAttempts bool) (LearnerView, error)
 }
 
 // PGLearners is the LearnerStore over a pgx pool connected as dojo_admin.
@@ -218,7 +223,7 @@ func (s PGLearners) Search(ctx context.Context, op Operator, field, query, reaso
 }
 
 // View implements LearnerStore.
-func (s PGLearners) View(ctx context.Context, op Operator, id, reason string) (LearnerView, error) {
+func (s PGLearners) View(ctx context.Context, op Operator, id, reason string, allAttempts bool) (LearnerView, error) {
 	if !uuidShape.MatchString(id) {
 		return LearnerView{}, ErrNotFound
 	}
@@ -248,7 +253,7 @@ func (s PGLearners) View(ctx context.Context, op Operator, id, reason string) (L
 		if err := hosted(ctx, tx, &v); err != nil {
 			return err
 		}
-		if err := attempts(ctx, tx, &v); err != nil {
+		if err := attempts(ctx, tx, &v, allAttempts); err != nil {
 			return err
 		}
 		return history(ctx, tx, &v)
@@ -259,11 +264,13 @@ func (s PGLearners) View(ctx context.Context, op Operator, id, reason string) (L
 	return v, nil
 }
 
-// history reads the newest audit rows that target the learner. The row of this very view is written
-// after, so it appears from the next one.
+// history reads the newest audit rows that target the learner or one of the learner's exam attempts. The
+// row of this very view is written after, so it appears from the next one.
 func history(ctx context.Context, tx pgx.Tx, v *LearnerView) error {
 	rows, err := tx.Query(ctx, `SELECT at, operator_login, action, coalesce(reason, '') FROM admin_audit
-		WHERE target_type = 'learner' AND target_id = $1 ORDER BY at DESC, id DESC LIMIT $2`, v.ID, historyLimit)
+		WHERE (target_type = 'learner' AND target_id = $1)
+		   OR (target_type = 'exam_attempt' AND target_id IN (SELECT id::text FROM exam_attempts WHERE learner_id = $1::uuid))
+		ORDER BY at DESC, id DESC LIMIT $2`, v.ID, historyLimit)
 	if err != nil {
 		return err
 	}
@@ -422,10 +429,10 @@ var learnerPage = template.Must(template.New("learner").Parse(layoutTemplates + 
 {{end}}</tbody></table></div>{{else}}<p>No operator has acted on this learner yet.</p>{{end}}
 </section>
 <section class="card" aria-labelledby="attempts"><h2 id="attempts">Exam attempts</h2>
-{{if .V.Attempts}}<div class="table-wrap" role="region" aria-label="Exam attempts" tabindex="0"><table><caption>Newest first. Times are UTC.</caption>
+{{if .V.Attempts}}<div class="table-wrap" role="region" aria-label="Exam attempts" tabindex="0"><table><caption>{{if .V.MoreAttempts}}The newest {{len .V.Attempts}}, newest first.{{else}}Newest first.{{end}} Times are UTC.</caption>
 <thead><tr><th scope="col">Role</th><th scope="col">Work day</th><th scope="col">State</th><th scope="col">Started</th><th scope="col">Submitted</th><th scope="col">Result</th><th scope="col">Retry after</th><th scope="col">Action</th></tr></thead>
 <tbody>{{range .V.Attempts}}<tr><td>{{.Role}}</td><td>{{if .Variant}}{{.Variant}}{{else}}-{{end}}</td><td>{{.StateLabel}}</td><td>{{.StartedAt}}</td><td>{{.SubmittedAt}}</td><td>{{.ResultLabel}}</td><td>{{.RetryDate}}</td><td>{{if .CanVoid}}<a href="/learners/{{$.V.ID}}/attempts/{{.ID}}/void">Void</a>{{else}}-{{end}}</td></tr>
-{{end}}</tbody></table></div>{{else}}<p>No exam attempts yet.</p>{{end}}
+{{end}}</tbody></table></div>{{if .V.MoreAttempts}}<p><a href="{{.AttemptsHref}}">Show all attempts</a></p>{{end}}{{else}}<p>No exam attempts yet.</p>{{end}}
 </section>
 <section class="card" aria-labelledby="later"><h2 id="later">Not available yet</h2>
 <p class="hint">Plan, comps, devices and the last doctor report.</p></section>
@@ -488,6 +495,7 @@ type learnerData struct {
 	Title, CSRF       string
 	V                 LearnerView
 	Joined, Suspended string
+	AttemptsHref      string
 }
 
 // Seen is the last-seen time as the page prints it.
@@ -498,7 +506,7 @@ func stamp(t time.Time) string { return t.UTC().Format("2 Jan 2006 15:04 UTC") }
 func (l *lookup) view(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), lookupTimeout)
 	defer cancel()
-	v, err := l.Learners.View(ctx, operatorFrom(r.Context()), r.PathValue("id"), r.URL.Query().Get("reason"))
+	v, err := l.Learners.View(ctx, operatorFrom(r.Context()), r.PathValue("id"), r.URL.Query().Get("reason"), r.URL.Query().Get("attempts") == "all")
 	switch {
 	case errors.Is(err, ErrNotFound):
 		http.NotFound(w, r)
@@ -515,6 +523,11 @@ func (l *lookup) view(w http.ResponseWriter, r *http.Request) {
 	if v.SuspendedAt != nil {
 		d.Suspended = stamp(*v.SuspendedAt)
 	}
+	more := url.Values{"attempts": {"all"}}
+	if reason := r.URL.Query().Get("reason"); reason != "" {
+		more.Set("reason", reason)
+	}
+	d.AttemptsHref = (&url.URL{Path: "/learners/" + v.ID, RawQuery: more.Encode()}).String()
 	render(w, http.StatusOK, learnerPage, d)
 }
 
