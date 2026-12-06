@@ -5,7 +5,7 @@ import { ExamDialog } from '../../components/ExamDialog';
 import { ExamFrame, ExamMark, type PartState } from '../../components/ExamFrame';
 import { LazyTerminal } from '../../components/LazyTerminal';
 import { Mentor } from '../../components/Mentor';
-import { clockText, EXAM_CURRENT_KEY, EXAM_KEY, EXAM_MESSAGES, LOST_MESSAGE, pauseAttempt, resumeAttempt, submitAttempt, useExam, type ExamAttempt, type ExamPart, type ExamResult } from '../../lib/exam';
+import { clockText, EXAM_CURRENT_KEY, EXAM_KEY, EXAM_MESSAGES, examNotStarted, LOST_MESSAGE, pauseAttempt, resumeAttempt, submitAttempt, useExam, type ExamAttempt, type ExamPart, type ExamResult } from '../../lib/exam';
 import { examLeft, hhmm, hoursMinutes, minutesSeconds, pauseLeft, warningFor } from '../../lib/examClock';
 import { ME_KEY } from '../../lib/me';
 import { useMobile } from '../../lib/phone';
@@ -79,12 +79,16 @@ function Warnings({ seen, current, onRead }: { seen: Record<number, { at: string
   );
 }
 
-function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: ExamAttempt; receivedAt: number; extra: string }) {
+// Before the clock (3.13: no `parts` while `preparing`) the day is the terminal alone, laid out as the running day's machine item so the terminal survives the switch.
+const START_PART: ExamPart = { code: 'start', title: 'Your work day', from: null, body: '', items: [{ code: 'fixes', kind: 'machine', title: 'Your work machine' }] };
+
+function Day({ role, attempt, receivedAt, extra, titles, fullClock }: { role: string; attempt: ExamAttempt; receivedAt: number; extra: string; titles: string[]; fullClock: string }) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const [now, setNow] = useState(() => Date.now());
   const [kept, setKept] = useState<ExamPart[]>(attempt.parts ?? []);
   const [picked, setPicked] = useState<string | null>(null);
+  const [first, setFirst] = useState<string | null>(null);
   const [seen, setSeen] = useState<Record<number, { at: string; read: boolean }>>({});
   const [hidden, setHidden] = useState(() => readStored(HIDE_KEY) === '1');
   const [leaving, setLeaving] = useState(false);
@@ -97,6 +101,7 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
   const [problem, setProblem] = useState('');
   const sending = useRef(false);
   const paused = attempt.state === 'paused';
+  const starting = attempt.state === 'preparing';
   // A paused attempt carries no parts (3.13): keep the last ones so the page stays as the learner left it.
   if (attempt.parts && attempt.parts !== kept) setKept(attempt.parts);
   const parts = attempt.parts ?? kept;
@@ -129,8 +134,11 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
   const locked = paused || expired || answers.stopped || lost;
 
   const partDone = (p: ExamPart) => rubrics(p).length > 0 && rubrics(p).every((i) => answers.value(i.code).trim() !== '');
-  const open = picked ?? parts.find((p) => !partDone(p))?.code ?? parts[0]?.code;
-  const part = parts.find((p) => p.code === open);
+  // The default part is chosen once, when the parts first arrive; autosave must never move the open part.
+  const fallback = parts.find((p) => !partDone(p))?.code ?? parts[0]?.code;
+  if (first === null && fallback !== undefined) setFirst(fallback);
+  const open = picked ?? first ?? fallback;
+  const part = starting ? START_PART : parts.find((p) => p.code === open);
   const states: PartState[] = parts.map((p) => (partDone(p) ? 'done' : p.code === open ? 'current' : 'todo'));
 
   async function change(call: () => Promise<ExamResult>, then?: () => void) {
@@ -170,8 +178,8 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
     writeStored(HIDE_KEY, hide ? '1' : '0');
   };
 
-  const pauseOn = !paused && !attempt.clock?.pause_used && (attempt.clock?.pause_s ?? 0) > 0;
-  const clockSlot = paused ? (
+  const pauseOn = !starting && !paused && !attempt.clock?.pause_used && (attempt.clock?.pause_s ?? 0) > 0;
+  const clockSlot = starting ? undefined : paused ? (
     <span className="inline-flex h-[34px] items-center gap-2 rounded-[10px] bg-surface2 px-3 font-mono text-[15px] font-bold">
       <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
         <rect x="2" y="1" width="3" height="10" fill="currentColor" />
@@ -216,14 +224,14 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
   );
   const stamp = answers.lastSaved ? hhmm(answers.lastSaved) : '';
   const autosaved = stamp ? `Your work is autosaved (${stamp}).` : 'Your work is autosaved.';
-  const note = `${paused ? 'pause used' : hidden ? 'warnings stay on' : 'no hints · no AI'}\n${stamp ? `Saved ${stamp}` : 'autosave on'}`;
+  const note = starting ? 'no hints · no AI\nclock not started' : `${paused ? 'pause used' : hidden ? 'warnings stay on' : 'no hints · no AI'}\n${stamp ? `Saved ${stamp}` : 'autosave on'}`;
   const pauseS = attempt.clock?.pause_s ?? 0;
   const message = part?.from ? `${part.from.name} · ${part.from.role}` : '';
 
   return (
-    <ExamFrame role={role} parts={parts.map((p) => p.title)} states={states} clock="" clockSlot={clockSlot} actions={actions} note={note} onLeave={() => setLeaving(true)}>
+    <ExamFrame role={role} parts={starting ? titles : parts.map((p) => p.title)} states={starting ? undefined : states} clock={starting ? fullClock : ''} clockSlot={clockSlot} actions={actions} note={note} onLeave={() => setLeaving(true)}>
       <p role="status" className="sr-only">
-        {paused ? 'The exam is paused.' : ''}
+        {paused ? 'The exam is paused.' : starting ? '' : 'The clock is running.'}
       </p>
       <p role="alert" className="m-0 text-sm font-semibold text-bad empty:hidden">
         {problem}
@@ -242,9 +250,11 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
       {part ? (
         <>
           <div className="flex flex-col gap-2">
-            <span className="font-mono text-[13px] text-muted">
-              part {parts.indexOf(part) + 1} of {parts.length} · {part.title}
-            </span>
+            {!starting && (
+              <span className="font-mono text-[13px] text-muted">
+                part {parts.indexOf(part) + 1} of {parts.length} · {part.title}
+              </span>
+            )}
             <Headline text={part.title} />
           </div>
           <div className="grid items-start gap-5 md:grid-cols-[1fr_380px] md:gap-6">
@@ -260,7 +270,9 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
                   <div key={item.code} className={card}>
                     <b className="text-base">{item.title}</b>
                     {phone ? (
-                      <p className="m-0 text-sm leading-[1.55] text-fg2">The terminal needs a keyboard. Your clock is running. Open this page on a computer to work on the machine.</p>
+                      <p className="m-0 text-sm leading-[1.55] text-fg2">
+                        {starting ? 'The work day needs a computer. Open this page on one. Your clock has not started.' : 'The terminal needs a keyboard. Your clock is running. Open this page on a computer to work on the machine.'}
+                      </p>
                     ) : (
                       <>
                         {!locked && (
@@ -274,7 +286,7 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
                           </Suspense>
                         )}
                         <p className="m-0 text-[13px] leading-[1.55] text-muted">
-                          Fixes are checked when you submit, not while you work. Prefer your own terminal? <code className="font-mono text-xs">dojo exam</code> connects to this same machine.
+                          {starting ? 'Connecting starts the clock. ' : 'Fixes are checked when you submit, not while you work. '}Prefer your own terminal? <code className="font-mono text-xs">dojo exam</code> connects to this same machine.
                         </p>
                       </>
                     )}
@@ -282,6 +294,7 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
                 ),
               )}
             </div>
+            {!starting && (
             <div className="flex flex-col gap-4">
               <div className={card}>
                 <div className="flex items-center justify-between">
@@ -319,6 +332,7 @@ function Day({ role, attempt, receivedAt, extra }: { role: string; attempt: Exam
               </div>
               <Mentor>Write for someone who was not here.</Mentor>
             </div>
+            )}
           </div>
         </>
       ) : (
@@ -449,9 +463,9 @@ export function DayPage() {
       </div>,
     );
   }
-  if (attempt?.state === 'preparing') return <Navigate to={`/exam/${role}/machine`} replace />;
+  if (attempt?.state === 'preparing' && !examNotStarted(attempt)) return <Navigate to={`/exam/${role}/machine`} replace />;
   if (attempt && ['submitted', 'grade_pending', 'published', 'appealed', 'voided', 'lost'].includes(attempt.state)) return <Navigate to={`/exam/${role}/result`} replace />;
-  if (!attempt || (attempt.state !== 'running' && attempt.state !== 'paused')) return <Navigate to={`/exam/${role}`} replace />;
+  if (!attempt || (attempt.state !== 'running' && attempt.state !== 'paused' && attempt.state !== 'preparing')) return <Navigate to={`/exam/${role}`} replace />;
   const extra = attempt.time_factor > 1 && rules.data ? hoursMinutes(rules.data.duration_s * attempt.time_factor) : '';
-  return <Day key={attempt.id} role={role} attempt={attempt} receivedAt={current.dataUpdatedAt} extra={extra} />;
+  return <Day key={attempt.id} role={role} attempt={attempt} receivedAt={current.dataUpdatedAt} extra={extra} titles={(rules.data?.parts ?? []).map((p) => p.title)} fullClock={clockText(rules.data ? rules.data.duration_s * attempt.time_factor : 0)} />;
 }

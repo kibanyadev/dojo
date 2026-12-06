@@ -116,10 +116,15 @@ export const fetchRules = (role: string) => getJSON<ExamRules>(`/v1/exams/${enco
 export const fetchExamAttempt = async () => (await getJSON<{ attempt: ExamAttempt | null }>('/v1/exams/current')).attempt;
 
 export const EXAM_POLL_MS = 10_000;
+export const EXAM_START_POLL_MS = 3000;
+
+/** The machine is ready and nobody has connected yet: the work day is open and the clock waits for the terminal (R54). */
+export const examNotStarted = (a: ExamAttempt) => a.state === 'preparing' && a.machine?.state === 'ready';
 
 /** Poll while the result is still coming: submitted with defend over, or waiting on a person. */
 export function examPollInterval(a: ExamAttempt | null | undefined, now = Date.now()): number | false {
   if (!a) return false;
+  if (examNotStarted(a)) return EXAM_START_POLL_MS;
   if (a.state === 'grade_pending') return EXAM_POLL_MS;
   if (a.state !== 'submitted') return false;
   const d = a.defend;
