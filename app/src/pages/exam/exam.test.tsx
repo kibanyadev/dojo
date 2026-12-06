@@ -1,20 +1,23 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '../../routes';
-import type { ExamAttempt, ExamCheck, ExamRules } from '../../lib/exam';
+import { examPollInterval, type ExamAttempt, type ExamCheck, type ExamRules } from '../../lib/exam';
 import type { StepState } from '../../lib/lab';
 import { resetReadBlock } from '../../lib/read';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const term = vi.hoisted(() => ({ props: [] as { path?: string; label: string; onLeave: () => void }[] }));
+const term = vi.hoisted(() => ({ props: [] as { path?: string; label: string; onLeave: () => void }[], mounts: 0 }));
 vi.mock('../../components/LazyTerminal', () => ({
   LazyTerminal: (p: (typeof term.props)[number]) => {
     term.props.push(p);
+    useEffect(() => {
+      term.mounts += 1;
+    }, []);
     return <div data-testid="terminal">{p.label}</div>;
   },
 }));
@@ -576,6 +579,63 @@ describe('R3 work day', () => {
     currentAttempt = attempt({ state });
     await mount('/exam/support-l1/day', () => router.state.location.pathname === to);
     expect(router.state.location.pathname).toBe(to);
+  });
+});
+
+describe('R3 before the clock starts', () => {
+  const machine = (state: 'ready' | 'preparing') => ({ state, steps: steps(state === 'ready' ? ['done', 'done', 'done', 'done'] : ['done', 'active', 'waiting', 'waiting']), ready_at: state === 'ready' ? '2027-02-14T10:00:00Z' : null, end_reason: null });
+  const notStarted = (state: 'ready' | 'preparing' = 'ready') => attempt({ state: 'preparing', preflight: undefined, machine: machine(state), clock: { started_at: null, deadline: null, paused_at: null, pause_used: false, pause_s: 900, pause_ends_at: null } });
+
+  it('opens the work day with the clock not started and the terminal when the machine is ready', async () => {
+    currentAttempt = notStarted();
+    await mount('/exam/support-l1/day');
+    expect(router.state.location.pathname).toBe('/exam/support-l1/day');
+    expect(text()).toContain('clock not started');
+    expect(text()).toContain('Connecting starts the clock.');
+    expect(container.querySelector('header')?.textContent).toContain('3:00:00');
+    expect(container.querySelector('[role=timer]')).toBeNull();
+    expect(container.querySelector('[data-testid=terminal]')?.textContent).toBe('Exam machine, no internet');
+    expect(term.props.at(-1)?.path).toBe('/v1/exams/current/terminal');
+    expect(text()).not.toContain('NaN');
+    expect(button('Pause')).toBeUndefined();
+    expect(button('Submit the exam')).toBeUndefined();
+  });
+
+  it('says the work day needs a computer on a phone, and opens no terminal', async () => {
+    phone = true;
+    currentAttempt = notStarted();
+    await mount('/exam/support-l1/day');
+    expect(text()).toContain('The work day needs a computer. Open this page on one. Your clock has not started.');
+    expect(container.querySelector('[data-testid=terminal]')).toBeNull();
+  });
+
+  it('keeps sending the learner to the machine page while the machine is preparing', async () => {
+    currentAttempt = notStarted('preparing');
+    await mount('/exam/support-l1/day', () => router.state.location.pathname === '/exam/support-l1/machine');
+    expect(router.state.location.pathname).toBe('/exam/support-l1/machine');
+  });
+
+  it('turns into the running work day in place once the clock starts', async () => {
+    currentAttempt = notStarted();
+    await mount('/exam/support-l1/day');
+    await until(() => FakeES.all.length > 0);
+    const mounts = term.mounts;
+    const first = container.querySelector('[data-testid=terminal]');
+    currentAttempt = running(3600);
+    act(() => FakeES.all[0]!.emit('exam'));
+    await until(() => timer() !== '', 400);
+    expect(container.querySelector('[data-testid=terminal]')).toBe(first);
+    expect(term.mounts).toBe(mounts);
+    expect(container.querySelector('p[role=status].sr-only')?.textContent).toBe('The clock is running.');
+    expect(router.state.location.pathname).toBe('/exam/support-l1/day');
+    expect(timer()).toMatch(/^(0:59:5\d|1:00:0[01])$/);
+    expect(text()).toContain('The printer stopped taking jobs.');
+    expect(text()).not.toContain('clock not started');
+  });
+
+  it('polls while the machine is ready and the clock is not started', () => {
+    expect(examPollInterval(notStarted())).toBe(3000);
+    expect(examPollInterval(notStarted('preparing'))).toBe(false);
   });
 });
 
