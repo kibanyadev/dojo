@@ -88,6 +88,7 @@ function Day({ role, attempt, receivedAt, extra, titles, fullClock }: { role: st
   const [now, setNow] = useState(() => Date.now());
   const [kept, setKept] = useState<ExamPart[]>(attempt.parts ?? []);
   const [picked, setPicked] = useState<string | null>(null);
+  const [first, setFirst] = useState<string | null>(null);
   const [seen, setSeen] = useState<Record<number, { at: string; read: boolean }>>({});
   const [hidden, setHidden] = useState(() => readStored(HIDE_KEY) === '1');
   const [leaving, setLeaving] = useState(false);
@@ -133,7 +134,10 @@ function Day({ role, attempt, receivedAt, extra, titles, fullClock }: { role: st
   const locked = paused || expired || answers.stopped || lost;
 
   const partDone = (p: ExamPart) => rubrics(p).length > 0 && rubrics(p).every((i) => answers.value(i.code).trim() !== '');
-  const open = picked ?? parts.find((p) => !partDone(p))?.code ?? parts[0]?.code;
+  // The default part is chosen once, when the parts first arrive; autosave must never move the open part.
+  const fallback = parts.find((p) => !partDone(p))?.code ?? parts[0]?.code;
+  if (first === null && fallback !== undefined) setFirst(fallback);
+  const open = picked ?? first ?? fallback;
   const part = starting ? START_PART : parts.find((p) => p.code === open);
   const states: PartState[] = parts.map((p) => (partDone(p) ? 'done' : p.code === open ? 'current' : 'todo'));
 
