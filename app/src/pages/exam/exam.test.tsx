@@ -463,6 +463,38 @@ describe('R3 work day', () => {
     }
   });
 
+  it('opens the first undone part by default', async () => {
+    currentAttempt = running(3600);
+    await mount('/exam/support-l1/day');
+    expect(container.querySelector('h1')?.textContent).toBe('A ticket from Javi');
+    expect(text()).toContain('part 1 of 2');
+  });
+
+  it('keeps the part open and the focus in the box while the answer autosaves', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const empty = dayParts.map((p) => ({ ...p, items: p.items.map((i) => ({ ...i, body: '', saved_at: undefined })) }));
+      currentAttempt = running(3600, { parts: empty as ExamAttempt['parts'] });
+      reply['PUT /v1/exams/current/answers/reply'] = { status: 200, body: { saved_at: '2026-12-05T10:50:00Z' } };
+      await mount('/exam/support-l1/day');
+      const box = textareas()[0]!;
+      box.focus();
+      await act(async () => type(box, 'H'));
+      await act(async () => vi.advanceTimersByTime(2100));
+      await until(() => posts('/v1/exams/current/answers/reply').length === 1);
+      await act(async () => type(box, 'Hi Javi'));
+      await act(async () => vi.advanceTimersByTime(2100));
+      await until(() => posts('/v1/exams/current/answers/reply').length === 2);
+      expect(container.querySelector('h1')?.textContent).toBe('A ticket from Javi');
+      expect(textareas()[0]).toBe(box);
+      expect(document.activeElement).toBe(box);
+      const sent = posts('/v1/exams/current/answers/reply');
+      expect(sent[sent.length - 1]?.body).toBe('{"body":"Hi Javi"}');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops editing and reads the attempt again on exam_not_running', async () => {
     currentAttempt = running(3600);
     reply['PUT /v1/exams/current/answers/reply'] = { status: 409, body: { error: 'exam_not_running' } };
