@@ -144,6 +144,7 @@ func run(args []string) error {
 			Terminals: runner, Origin: strings.TrimRight(os.Getenv("PUBLIC_ORIGIN"), "/")}
 		exams.Gateway, exams.Terminals, exams.Origin = gateway, runner, labs.Origin
 		go logRunnerHealth(ctx, runner)
+		gateway.CachedOrRefresh()
 		machineEvery, machineBatch, err := server.ParseMachine(os.Getenv)
 		if err != nil {
 			return err

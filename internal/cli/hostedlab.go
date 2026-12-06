@@ -310,15 +310,21 @@ func (a *App) dropHosted() error {
 	return nil
 }
 
-// removeHostedEntry clears the ssh dojo entry and the pinned gateway key of the lab that ended; a
+// removeHostedEntry clears the ssh dojo entry of the lab that ended; a
 // failure leaves a stale entry, which the next start rewrites, so it is not reported.
 func (a *App) removeHostedEntry() {
+	removeEntry("dojo")
+}
+
+// removeEntry drops one Host entry of dojo_config and, when it was the last, the pinned gateway key.
+func removeEntry(alias string) {
 	dir, err := sshconfig.Dir()
 	if err != nil {
 		return
 	}
-	_ = sshconfig.Remove(dir)
-	_ = os.Remove(filepath.Join(dir, sshconfig.KnownHostsName))
+	if left, err := sshconfig.RemoveHost(dir, alias); err == nil && left == 0 {
+		_ = os.Remove(filepath.Join(dir, sshconfig.KnownHostsName))
+	}
 }
 
 // stopHosted ends the hosted lab the state file remembers; handled is false when there is none.
