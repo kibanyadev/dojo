@@ -45,6 +45,7 @@ type examRules struct {
 	Current    *struct {
 		State string `json:"state"`
 	} `json:"current"`
+	Gateway *sshconfig.Endpoint `json:"gateway"`
 }
 
 // examView is the attempt object of design 3.13 (the fields the CLI reads).
@@ -187,13 +188,18 @@ func (a *App) examCheck(ctx context.Context, role string, testOut bool) error {
 		a.printReasons(rules.Title, rules.Reasons)
 		return ErrNotReady
 	}
-	at, err := a.openPreflight(ctx, role, testOut, rules)
+	sshStatus, sshLine := a.sshCheck(ctx, rules.Gateway)
+	at, err := a.openPreflight(ctx, role, testOut, rules, sshStatus)
 	if err != nil || at == nil {
 		return err
 	}
 	failed := false
 	for _, c := range at.Preflight {
-		fmt.Fprintln(a.Out, examLine(c.ID, c.Status, c.Version))
+		line := examLine(c.ID, c.Status, c.Version)
+		if c.ID == "ssh" && sshLine != "" {
+			line = sshLine
+		}
+		fmt.Fprintln(a.Out, line)
 		failed = failed || (c.Status == "failed" && (c.ID == "rules" || c.ID == "hosted_lab" || c.ID == "exam_slot"))
 	}
 	if failed {
@@ -214,7 +220,7 @@ func examOpenState(state string) bool {
 }
 
 // openPreflight creates or reuses the preflight attempt and reports this computer's lines to it.
-func (a *App) openPreflight(ctx context.Context, role string, testOut bool, rules examRules) (*examView, error) {
+func (a *App) openPreflight(ctx context.Context, role string, testOut bool, rules examRules, sshStatus string) (*examView, error) {
 	r, err := a.examAPI(ctx, http.MethodPost, "/v1/exams/"+url.PathEscape(role)+"/attempts", map[string]bool{"test_out": testOut})
 	if err != nil {
 		return nil, err
@@ -234,7 +240,7 @@ func (a *App) openPreflight(ctx context.Context, role string, testOut bool, rule
 	if err != nil {
 		return nil, err
 	}
-	report := map[string]any{"cli_version": cleanVersion(Version), "ssh": a.sshCheck(), "local_lab": a.localLabRunning(ctx)}
+	report := map[string]any{"cli_version": cleanVersion(Version), "ssh": sshStatus, "local_lab": a.localLabRunning(ctx)}
 	if dir, err := sshconfig.Dir(); err == nil {
 		if _, pub, err := sshconfig.ResolveKey(dir, st.SSHKey); err == nil {
 			report["ssh_public_key"] = strings.TrimSpace(string(pub))
@@ -253,17 +259,33 @@ func (a *App) openPreflight(ctx context.Context, role string, testOut bool, rule
 	return decodeExam(r)
 }
 
-// sshCheck is the ssh line of the report: the gateway has no address until a machine exists, so only
-// the binary is checked here and the handshake is left to dojo exam.
-func (a *App) sshCheck() string {
+// sshCheck is the ssh item of the report and, when it has something specific to say, its line. It needs
+// the ssh binary and, when the API advertises a gateway, a handshake with it: the key exchange completes
+// and the host key is the advertised one. Authentication is never tried, so the check needs no
+// credentials; the gateway refusing a stranger is the expected end. Without an advertised gateway only
+// the binary is checked ("skipped"). The result is advisory (design 3.13, R60).
+func (a *App) sshCheck(ctx context.Context, gw *sshconfig.Endpoint) (status, line string) {
 	bin := hostedSSHBin
 	if bin == "" {
 		bin = "ssh"
 	}
 	if _, err := exec.LookPath(bin); err != nil {
-		return "failed"
+		return "failed", "ssh is not installed. The terminal on the exam page needs no ssh."
 	}
-	return "skipped"
+	if gw == nil {
+		return "skipped", ""
+	}
+	if gw.Validate() != nil {
+		return "failed", "The Dojo API sent a gateway address dojo cannot use. The terminal on the exam page needs no ssh."
+	}
+	switch err := gw.Handshake(ctx); {
+	case err == nil:
+		return "ok", "ssh works: the exam gateway answered and its key matches."
+	case errors.Is(err, sshconfig.ErrHostKeyMismatch):
+		return "failed", "The exam gateway key is not the one Dojo published. Do not connect with ssh; use the terminal on the exam page."
+	default:
+		return "failed", "ssh cannot reach the exam gateway from this network. The terminal on the exam page needs no ssh."
+	}
 }
 
 func (a *App) localLabRunning(ctx context.Context) bool {
@@ -349,6 +371,9 @@ func (a *App) examConnect(ctx context.Context) error {
 	at, err := a.currentExam(ctx)
 	if err != nil {
 		return err
+	}
+	if at == nil || !examLive(at.State) {
+		a.removeExamEntry()
 	}
 	msg := ""
 	switch {
@@ -465,6 +490,7 @@ func (a *App) examSubmit(ctx context.Context, yes bool) error {
 	case r.status != http.StatusOK:
 		return apiFailure(r)
 	}
+	a.removeExamEntry()
 	fmt.Fprintln(a.Out, "Submitted. Checking your work. dojo status shows where it is.")
 	return nil
 }
@@ -474,9 +500,27 @@ func (a *App) examStatus(ctx context.Context) {
 	if _, err := state.LoadToken(); err != nil || a.telemetryAPI() == "" {
 		return
 	}
-	if at, err := a.currentExam(ctx); err == nil && at != nil {
+	at, err := a.currentExam(ctx)
+	if err != nil {
+		return
+	}
+	if at == nil || !examLive(at.State) {
+		a.removeExamEntry()
+	}
+	if at != nil {
 		fmt.Fprintln(a.Out, examStatusLine(at))
 	}
+}
+
+// examLive is a state in which the exam machine can still be reached, so the ssh exam entry stays.
+func examLive(state string) bool {
+	return state == "preparing" || state == "running" || state == "paused"
+}
+
+// removeExamEntry drops the ssh exam entry once the exam is over, as 3.12 drops ssh dojo with its lab, and
+// the pinned gateway key with the last entry. A failure leaves a stale entry the next exam rewrites.
+func (a *App) removeExamEntry() {
+	removeEntry("exam")
 }
 
 func examStatusLine(at *examView) string {

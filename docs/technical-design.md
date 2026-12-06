@@ -4022,10 +4022,17 @@ newest attempt published, voided, lost or in `grade_pending` within the last 7 d
  "parts": [{"code": "ticket", "title": "A ticket from Javi"}, "..."],
  "test_out_allowed": true, "can_start": false,
  "reasons": [{"code": "tickets_left", "count": 3}, {"code": "retry_wait", "retry_after": "2027-02-21T10:00:00Z"}],
- "passed": false, "current": {"id": "0195...", "state": "preflight"}}
+ "passed": false, "current": {"id": "0195...", "state": "preflight"},
+ "gateway": {"host": "localhost", "port": 2222, "host_key": "ssh-ed25519 AAAA..."}}
 ```
 
-`reasons` lists every unmet rule in R60's order; `time_factor` is what a Start now would copy.
+`reasons` lists every unmet rule in R60's order; `time_factor` is what a Start now would copy. `gateway` is the
+address and host key the lab object's `ssh` block carries (3.12, R43), built once in `cmd/` and shared, without
+a user because no machine exists yet; it is left out when the API has no gateway or the runner has not yet
+given its host key. The route never waits on the runner: it reads the cached key, and with none cached it starts one
+  background refresh (single-flight, bounded by the 5 s health timeout, 15 s backoff after a failure) and answers
+  without the block, so the next request has it. The API also starts that refresh once at boot. Only public
+  values are in it.
 
 **The `attempt` object:**
 
@@ -4122,13 +4129,21 @@ learner's time zone (UTC when unset), written in English.
 - **`dojo exam check [role]`** (default `support-l1`; `--test-out`): reads the rules object and prints
   each unmet rule in words ("3 Support L1 tickets left to pass.", "You can take it again from 21
   February."), then creates or reuses the preflight attempt, runs its own checks (its version against
-  `min_cli_version`, the `ssh` binary, an SSH handshake with the gateway that pins its host key and
-  expects the auth refusal, no local lab running) and sends them with the learner's public key. Prints
+  `min_cli_version`, the `ssh` binary, an SSH handshake with the rules' `gateway`, no local lab running) and sends them with the learner's public key. The handshake
+  dials the gateway with `golang.org/x/crypto/ssh` (10 s) and sends no credentials: it is ok once the key exchange
+  completes and the host key equals the advertised `host_key`, and the gateway refusing authentication is the
+  expected end. A different key, an unreachable gateway or a missing `ssh` binary reads `failed`, a rules object
+  with no `gateway` reads `skipped` (the binary alone is checked), and the line says which; it stays advisory
+  (R60). Prints
   one line per preflight item and "Ready. Start the exam on <origin>/app/exam/support-l1 when you have
   3 free hours." (4 h 30 min with extra time). Exit 0 when the server lines are green.
 - **`dojo exam`**: reads the current attempt. With the machine `ready` or `running` and access `open` it
   writes the `ssh exam` entry (as 3.12's `ssh dojo`, `Host exam`) and runs the system `ssh` exactly as
-  `dojo ssh` does; it prints "Exam machine (no internet, no AI, no hints). The clock is running: 2 h 41
+  `dojo ssh` does. The entry is added to `dojo_config` beside any `Host dojo` entry (each alias is replaced
+  alone, never the file) and removed once the attempt is no longer `preparing`, `running` or `paused`
+  (seen by `dojo exam`, `dojo status` or a submit), as `dojo stop` clears `ssh dojo`; the pinned
+  `dojo_known_hosts` goes with the last entry. `Host dojo` and `Host exam` share that one file, pinned to the single
+  gateway they both use; a second gateway or a key rotation would need per-host pins; it prints "Exam machine (no internet, no AI, no hints). The clock is running: 2 h 41
   min left." first, or "Connecting starts the clock." before it started. Paused: "Your exam is paused.
   Resume it on the exam page." Preparing: "Your exam machine is not ready yet." Lost (R68): "Your exam machine stopped working. This attempt does not count. You can start again now. Run
   dojo exam check." None: "No exam is open. Run dojo exam check first."

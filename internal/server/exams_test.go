@@ -7,12 +7,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/kibanyadev/dojo/internal/exam/eligibility"
+	"github.com/kibanyadev/dojo/internal/runnerapi"
 	"github.com/kibanyadev/dojo/internal/server/repo"
 )
 
@@ -175,6 +178,98 @@ func TestExamRulesAnswers(t *testing.T) {
 			}
 		}
 	}
+}
+
+// gatedRunner answers Health only when told to, and counts the calls.
+type gatedRunner struct {
+	calls   atomic.Int32
+	release chan struct{}
+	key     string
+	err     error
+}
+
+func (g *gatedRunner) Health(context.Context) (runnerapi.Health, error) {
+	g.calls.Add(1)
+	<-g.release
+	return runnerapi.Health{GatewayHostKey: g.key}, g.err
+}
+
+func rulesBody(t *testing.T, gw *Gateway) string {
+	t.Helper()
+	rules := repo.ExamRules{Role: repo.GetExamRoleRow{Slug: "support-l1"}, Reasons: []eligibility.Reason{}}
+	f := &fakeSessions{row: activeRow(time.Now(), false), learner: repo.Learner{Username: "ada"}}
+	h := New(fakeReady{}, Auth{Store: f, Exams: &Exams{Store: &fakeExams{rules: rules}, Gateway: gw}}, NewRateLimits(1), nil, nil)
+	rec := examCall(h, http.MethodGet, "/v1/exams/support-l1", "")
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	return rec.Body.String()
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+func TestExamRulesGatewayBlock(t *testing.T) {
+	r := &gatedRunner{release: make(chan struct{}), key: "ssh-ed25519 AAAA"}
+	gw := &Gateway{Host: "gw.example.com", Port: 2222, Runner: r}
+	if body := rulesBody(t, gw); strings.Contains(body, `"gateway"`) {
+		t.Fatalf("an uncached request waited for the key or showed it: %s", body)
+	}
+	waitFor(t, "the refresh to call the runner", func() bool { return r.calls.Load() == 1 })
+	close(r.release)
+	waitFor(t, "the key to be cached", func() bool { return gw.CachedHostKey() != "" })
+	body := rulesBody(t, gw)
+	if want := `"gateway":{"host":"gw.example.com","port":2222,"host_key":"ssh-ed25519 AAAA"}`; !strings.Contains(body, want) {
+		t.Errorf("%s lacks %s", body, want)
+	}
+	if strings.Contains(body, `"user"`) || r.calls.Load() != 1 {
+		t.Errorf("user in block or extra refresh (%d): %s", r.calls.Load(), body)
+	}
+	if body := rulesBody(t, nil); strings.Contains(body, `"gateway"`) {
+		t.Errorf("no gateway: %s", body)
+	}
+}
+
+func TestGatewayRefreshIsSingleFlight(t *testing.T) {
+	r := &gatedRunner{release: make(chan struct{}), key: "k"}
+	gw := &Gateway{Host: "h", Port: 1, Runner: r}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = gw.CachedOrRefresh() }()
+	}
+	wg.Wait()
+	waitFor(t, "the refresh to call the runner", func() bool { return r.calls.Load() >= 1 })
+	time.Sleep(50 * time.Millisecond)
+	if n := r.calls.Load(); n != 1 {
+		t.Errorf("%d refreshes started", n)
+	}
+	close(r.release)
+	waitFor(t, "the key", func() bool { return gw.CachedOrRefresh() == "k" })
+}
+
+func TestGatewayRefreshBacksOffAfterAFailure(t *testing.T) {
+	r := &gatedRunner{release: make(chan struct{}), err: errors.New("down")}
+	close(r.release)
+	gw := &Gateway{Host: "h", Port: 1, Runner: r}
+	gw.CachedOrRefresh()
+	waitFor(t, "the failed refresh to finish", func() bool { return r.calls.Load() == 1 && !gw.refreshing.Load() })
+	for range 5 {
+		gw.CachedOrRefresh()
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := r.calls.Load(); n != 1 {
+		t.Fatalf("%d calls during the backoff", n)
+	}
+	gw.retryAt.Store(time.Now().Add(-time.Second).UnixNano())
+	gw.CachedOrRefresh()
+	waitFor(t, "the retry after the backoff", func() bool { return r.calls.Load() == 2 })
 }
 
 func TestExamRulesCurrentRef(t *testing.T) {
