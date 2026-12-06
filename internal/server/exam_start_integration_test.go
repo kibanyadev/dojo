@@ -211,6 +211,71 @@ func TestExamStartDrawsByTheR49Rule(t *testing.T) {
 	}
 }
 
+const reloadVariant = "UPDATE exam_variants SET catalog_version = 'fedcba987654', rubrics = '{\"reply\":[\"NEW-RUBRIC\"]}'::jsonb, updated_at = now()"
+
+// Issue 367: a catalog load that commits between the draw and the attempt update must not leave the old snapshot
+// beside the new rubrics. The copy trigger refuses the update, and nothing is copied.
+func TestExamRubricCopyRefusesAChangedVariant(t *testing.T) {
+	ada := examUsers(t, "ada")["ada"]
+	id := preflightFor(t, ada)
+	q := repo.New(apiConn(t))
+	var learner, role pgtype.UUID
+	if err := learner.Scan(dbq(t, "SELECT id FROM learners WHERE username = 'ada'")); err != nil {
+		t.Fatal(err)
+	}
+	if err := role.Scan(dbq(t, "SELECT id FROM roles WHERE slug = 'support-l1'")); err != nil {
+		t.Fatal(err)
+	}
+	drawn, err := q.DrawExamVariant(context.Background(), repo.DrawExamVariantParams{RoleID: role, LearnerID: learner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asOwner(t, reloadVariant+" WHERE id = '"+drawn.ID+"'")
+	t.Cleanup(func() {
+		asOwner(t, "UPDATE exam_variants SET catalog_version = '"+ctVersion+"', rubrics = '{\"reply\":[\"SECRET-RUBRIC\"]}'::jsonb WHERE id = '"+drawn.ID+"'")
+	})
+
+	snap := `'{"variant":{"catalog_version":"` + drawn.CatalogVersion + `","bundle_sha256":"` + drawn.BundleSha256 + `"}}'`
+	out, err := psqlAs(t, "dojo_api", envExample(t, "DOJO_API_DB_PASSWORD"),
+		"UPDATE exam_attempts SET state = 'preparing', variant_id = '"+drawn.ID+"', def_snapshot = "+snap+" WHERE id = '"+id+"'")
+	if err == nil || !strings.Contains(out, "the variant changed since it was drawn") {
+		t.Fatalf("the update with a stale snapshot: %v %q", err, out)
+	}
+	if got := dbq(t, "SELECT (SELECT state FROM exam_attempts WHERE id = '"+id+"')||'/'||(SELECT count(*) FROM exam_attempt_rubrics)"); got != "preflight/0" {
+		t.Fatalf("after the refusal: %s", got)
+	}
+}
+
+// Issue 367, end to end: a load holds the variant row while Start draws it. The trigger waits for the load, sees
+// the new row, refuses, and Start draws again: the snapshot and the copied rubrics come from the same version.
+func TestExamStartRedrawsAfterACatalogLoad(t *testing.T) {
+	ada := examUsers(t, "ada")["ada"]
+	id := preflightFor(t, ada)
+	t.Cleanup(func() {
+		asOwner(t, "UPDATE exam_variants SET catalog_version = '"+ctVersion+"', rubrics = '{\"reply\":[\"SECRET-RUBRIC\"]}'::jsonb")
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := psqlAs(t, "dojo", envExample(t, "POSTGRES_PASSWORD"),
+			"BEGIN; "+reloadVariant+"; SELECT pg_sleep(3); COMMIT")
+		done <- err
+	}()
+	// The load holds the variant row once its session reaches pg_sleep.
+	for end := time.Now().Add(10 * time.Second); dbq(t, "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%pg_sleep(3)%' AND pid <> pg_backend_pid()") != "1"; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the load never started")
+		}
+	}
+	startExam(t, ada)
+	if err := <-done; err != nil {
+		t.Fatalf("the load: %v", err)
+	}
+	if got := dbq(t, "SELECT (def_snapshot->'variant'->>'catalog_version')||'/'||(SELECT rubrics::text FROM exam_attempt_rubrics WHERE attempt_id = a.id) FROM exam_attempts a WHERE id = '"+id+"'"); got != `fedcba987654/{"reply": ["NEW-RUBRIC"]}` {
+		t.Fatalf("snapshot and rubrics: %s", got)
+	}
+}
+
 func TestExamStartBreaksTiesAtRandom(t *testing.T) {
 	examUsers(t, "ada")
 	addVariant(t, "support-l1/day-02", "NULL")

@@ -15,6 +15,7 @@ type searchCall struct{ Op, Field, Query, Reason string }
 type fakeLearners struct {
 	searches []searchCall
 	views    []string
+	viewAll  bool
 	found    []LearnerSummary
 	more     bool
 	view     LearnerView
@@ -80,8 +81,8 @@ func (f *fakeLearners) Search(_ context.Context, op Operator, field, query, reas
 	return f.found, f.more, nil
 }
 
-func (f *fakeLearners) View(_ context.Context, op Operator, id, _ string) (LearnerView, error) {
-	f.views = append(f.views, op.Login+":"+id)
+func (f *fakeLearners) View(_ context.Context, op Operator, id, _ string, all bool) (LearnerView, error) {
+	f.views, f.viewAll = append(f.views, op.Login+":"+id), all
 	return f.view, f.viewErr
 }
 

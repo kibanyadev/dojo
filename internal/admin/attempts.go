@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // VoidAction is the admin_audit action of voiding an exam attempt (design 3.13, R65).
@@ -20,6 +21,8 @@ const (
 	maxVoidReasonLen = 500
 	attemptsShown    = 20
 	scoringTries     = 5
+	// serializationFailure is the SQLSTATE void_attempt raises when the attempt is no longer in the state shown.
+	serializationFailure = "40001"
 )
 
 var (
@@ -92,11 +95,16 @@ func scanAttempt(row pgx.Row) (AttemptRow, error) {
 	return a, err
 }
 
-// attempts reads the learner's newest attempts inside the view transaction.
-func attempts(ctx context.Context, tx pgx.Tx, v *LearnerView) error {
+// attempts reads the learner's attempts inside the view transaction: the newest attemptsShown, or all of
+// them. It asks for one row more than it shows to know whether older ones exist.
+func attempts(ctx context.Context, tx pgx.Tx, v *LearnerView, all bool) error {
+	limit := attemptsShown + 1
+	if all {
+		limit = 1 << 30
+	}
 	rows, err := tx.Query(ctx, `SELECT `+attemptColumns+`
 		FROM exam_attempts ea JOIN learners l ON l.id = ea.learner_id JOIN roles r ON r.id = ea.role_id
-		WHERE ea.learner_id = $1::uuid ORDER BY ea.created_at DESC, ea.id DESC LIMIT $2`, v.ID, attemptsShown)
+		WHERE ea.learner_id = $1::uuid ORDER BY ea.created_at DESC, ea.id DESC LIMIT $2`, v.ID, limit)
 	if err != nil {
 		return err
 	}
@@ -107,6 +115,9 @@ func attempts(ctx context.Context, tx pgx.Tx, v *LearnerView) error {
 			return err
 		}
 		v.Attempts = append(v.Attempts, a)
+	}
+	if !all && len(v.Attempts) > attemptsShown {
+		v.Attempts, v.MoreAttempts = v.Attempts[:attemptsShown], true
 	}
 	return rows.Err()
 }
@@ -127,7 +138,8 @@ func (s PGLearners) Attempt(ctx context.Context, learnerID, attemptID string) (A
 
 // VoidAttempt implements LearnerStore. void_attempt takes the locks in the design's order (learner,
 // attempt, machine) and ends the live machine; it is the only writer here. The state is read first
-// so the audit row names the before value and a stale form refuses.
+// to refuse a stale form early; void_attempt compares it again after its own lock, so a move between
+// the read and the lock refuses too and the audit row names the state that was voided.
 func (s PGLearners) VoidAttempt(ctx context.Context, op Operator, learnerID, attemptID, expectedState, reason string) error {
 	reason = strings.TrimSpace(reason)
 	if reason == "" || utf8.RuneCountInString(reason) > maxVoidReasonLen {
@@ -146,15 +158,13 @@ func (s PGLearners) VoidAttempt(ctx context.Context, op Operator, learnerID, att
 	}
 	entry := AuditEntry{Action: VoidAction, TargetType: "exam_attempt", TargetID: cur.ID, Reason: reason, Before: before, After: after}
 	return WithAudit(ctx, s.Pool, op, entry, func(tx pgx.Tx) error {
-		var now string
-		if err := tx.QueryRow(ctx, `SELECT state FROM exam_attempts WHERE id = $1::uuid`, cur.ID).Scan(&now); err != nil {
-			return err
-		}
-		if now != expectedState {
+		var done bool
+		err := tx.QueryRow(ctx, `SELECT void_attempt($1::uuid, $2, $3)`, cur.ID, reason, expectedState).Scan(&done)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == serializationFailure {
 			return ErrAttemptChanged
 		}
-		var done bool
-		if err := tx.QueryRow(ctx, `SELECT void_attempt($1::uuid, $2)`, cur.ID, reason).Scan(&done); err != nil {
+		if err != nil {
 			return err
 		}
 		if !done {

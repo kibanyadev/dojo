@@ -757,8 +757,8 @@ var grantCases = []struct {
 	// by TestPublishAttempt*, since a run on an unknown attempt raises).
 	{"dojo_api", "SELECT exam_rubrics(gen_random_uuid())", true},
 	{"dojo_admin", "SELECT exam_rubrics(gen_random_uuid())", false},
-	{"dojo_api", "SELECT void_attempt(gen_random_uuid(), 'r')", false},
-	{"dojo_admin", "SELECT void_attempt(gen_random_uuid(), 'r')", true},
+	{"dojo_api", "SELECT void_attempt(gen_random_uuid(), 'r', 'running')", false},
+	{"dojo_admin", "SELECT void_attempt(gen_random_uuid(), 'r', 'running')", true},
 	{"dojo_admin", "SELECT publish_attempt(gen_random_uuid())", false},
 	{"dojo_api", "SELECT exam_attempts_guard()", false},
 	{"dojo_api", "SELECT value FROM system_flags WHERE key = 'pass_review_required'", true},
