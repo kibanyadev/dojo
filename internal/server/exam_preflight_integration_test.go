@@ -636,3 +636,36 @@ func TestExamTombstoneBlocksRecreatedLearner(t *testing.T) {
 		t.Fatalf("elapsed tombstone: %d %s", code, out)
 	}
 }
+
+func TestExamRulesSkipTicketsForAnOpenTestOutAttempt(t *testing.T) {
+	us := examUsers(t, "ada", "bob")
+	ada, bob := us["ada"], us["bob"]
+	rulesOf := func(u labUser) (bool, string) {
+		code, out := u.exam(http.MethodGet, "/v1/exams/support-l1", nil)
+		var r struct {
+			CanStart bool `json:"can_start"`
+		}
+		if code != 200 || json.Unmarshal([]byte(out), &r) != nil {
+			t.Fatalf("rules: %d %s", code, out)
+		}
+		return r.CanStart, reasonCodes(t, out)
+	}
+	if can, codes := rulesOf(ada); can || codes != "tickets_left" {
+		t.Fatalf("before test out: can_start=%v reasons=%q", can, codes)
+	}
+	if code, out := ada.exam(http.MethodPost, "/v1/exams/support-l1/attempts", map[string]any{"test_out": true}); code != 201 {
+		t.Fatalf("test out attempt: %d %s", code, out)
+	}
+	if can, codes := rulesOf(ada); !can || codes != "" {
+		t.Fatalf("with a test out attempt: can_start=%v reasons=%q", can, codes)
+	}
+	if can, codes := rulesOf(bob); can || codes != "tickets_left" {
+		t.Fatalf("learner without an attempt: can_start=%v reasons=%q", can, codes)
+	}
+	if code, out := ada.exam(http.MethodDelete, "/v1/exams/current", nil); code != 204 {
+		t.Fatalf("cancel: %d %s", code, out)
+	}
+	if can, codes := rulesOf(ada); can || codes != "tickets_left" {
+		t.Fatalf("after cancel: can_start=%v reasons=%q", can, codes)
+	}
+}
