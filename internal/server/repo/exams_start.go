@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/kibanyadev/dojo/internal/exam/eligibility"
@@ -53,6 +54,15 @@ type ExamSnapshotVariant struct {
 	BundleBytes    int32           `json:"bundle_bytes"`
 }
 
+// startVariantTries bounds the redraws when a catalog load changes the drawn variant before the attempt update
+// commits (the copy trigger refuses with serialization_failure, issue 367).
+const startVariantTries = 3
+
+func isVariantChanged(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "40001"
+}
+
 // StartExam is POST /v1/exams/current/start (R50, R51, R60, R61, R67). The learner row is locked first, then the
 // attempt, then the admission lock (4, 0), then the machine insert: the lock order of every exam transaction.
 // The attempt must be in preflight (ErrNotPreflight otherwise); every rule of R60 is checked again
@@ -60,7 +70,13 @@ type ExamSnapshotVariant struct {
 // written. The first Start draws the variant (R49) and writes its snapshot with the move to preparing; a Start
 // after R50 keeps both.
 func (s *Store) StartExam(ctx context.Context, learner pgtype.UUID) (ExamAttemptView, error) {
-	if err := s.startExam(ctx, learner); err != nil {
+	var err error
+	for try := 0; try < startVariantTries; try++ {
+		if err = s.startExam(ctx, learner); !isVariantChanged(err) {
+			break
+		}
+	}
+	if err != nil {
 		return ExamAttemptView{}, err
 	}
 	return s.readExamAttempt(ctx, learner)
