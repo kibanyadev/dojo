@@ -141,7 +141,13 @@ func (s *Store) ExamRules(ctx context.Context, learner pgtype.UUID, slug string)
 	if err != nil {
 		return ExamRules{}, err
 	}
-	f, err := examFacts(ctx, s.pool, s.q, l, role, def, false)
+	cur, curErr := s.q.GetCurrentExamAttempt(ctx, learner)
+	if curErr != nil && !errors.Is(curErr, pgx.ErrNoRows) {
+		return ExamRules{}, fmt.Errorf("current attempt: %w", curErr)
+	}
+	// An open test out preflight of this role skips the tickets rule here exactly as Start does for it (R60).
+	testOut := curErr == nil && cur.RoleSlug == slug && cur.State == "preflight" && cur.TestOut
+	f, err := examFacts(ctx, s.pool, s.q, l, role, def, testOut)
 	if err != nil {
 		return ExamRules{}, err
 	}
@@ -153,12 +159,8 @@ func (s *Store) ExamRules(ctx context.Context, learner pgtype.UUID, slug string)
 		}
 		out.Items = len(items)
 	}
-	cur, err := s.q.GetCurrentExamAttempt(ctx, learner)
-	switch {
-	case err == nil && cur.RoleSlug == slug:
+	if curErr == nil && cur.RoleSlug == slug {
 		out.Current = &ExamRef{ID: cur.ID, State: cur.State}
-	case err != nil && !errors.Is(err, pgx.ErrNoRows):
-		return ExamRules{}, fmt.Errorf("current attempt: %w", err)
 	}
 	return out, nil
 }
