@@ -235,11 +235,17 @@ func TestExamRubricCopyRefusesAChangedVariant(t *testing.T) {
 		asOwner(t, "UPDATE exam_variants SET catalog_version = '"+ctVersion+"', rubrics = '{\"reply\":[\"SECRET-RUBRIC\"]}'::jsonb WHERE id = '"+drawn.ID+"'")
 	})
 
-	snap := `'{"variant":{"catalog_version":"` + drawn.CatalogVersion + `","bundle_sha256":"` + drawn.BundleSha256 + `"}}'`
-	out, err := psqlAs(t, "dojo_api", envExample(t, "DOJO_API_DB_PASSWORD"),
-		"UPDATE exam_attempts SET state = 'preparing', variant_id = '"+drawn.ID+"', def_snapshot = "+snap+" WHERE id = '"+id+"'")
-	if err == nil || !strings.Contains(out, "the variant changed since it was drawn") {
-		t.Fatalf("the update with a stale snapshot: %v %q", err, out)
+	// The def version matches the reloaded row, so each case isolates one other comparison.
+	for name, variant := range map[string]string{
+		"catalog_version": `"catalog_version":"` + drawn.CatalogVersion + `","bundle_sha256":"` + drawn.BundleSha256 + `"`,
+		"bundle_sha256":   `"catalog_version":"fedcba987654","bundle_sha256":"` + strings.Repeat("0", 64) + `"`,
+	} {
+		snap := `'{"catalog_version":"fedcba987654","variant":{` + variant + `}}'`
+		out, err := psqlAs(t, "dojo_api", envExample(t, "DOJO_API_DB_PASSWORD"),
+			"UPDATE exam_attempts SET state = 'preparing', variant_id = '"+drawn.ID+"', def_snapshot = "+snap+" WHERE id = '"+id+"'")
+		if err == nil || !strings.Contains(out, "the variant changed since it was drawn") {
+			t.Fatalf("the update with a stale %s: %v %q", name, err, out)
+		}
 	}
 	if got := dbq(t, "SELECT (SELECT state FROM exam_attempts WHERE id = '"+id+"')||'/'||(SELECT count(*) FROM exam_attempt_rubrics)"); got != "preflight/0" {
 		t.Fatalf("after the refusal: %s", got)
@@ -252,13 +258,14 @@ func TestExamStartRedrawsAfterACatalogLoad(t *testing.T) {
 	ada := examUsers(t, "ada")["ada"]
 	id := preflightFor(t, ada)
 	t.Cleanup(func() {
+		asOwner(t, "UPDATE exam_defs SET catalog_version = '"+ctVersion+"'")
 		asOwner(t, "UPDATE exam_variants SET catalog_version = '"+ctVersion+"', rubrics = '{\"reply\":[\"SECRET-RUBRIC\"]}'::jsonb")
 	})
 
 	done := make(chan error, 1)
 	go func() {
 		_, err := psqlAs(t, "dojo", envExample(t, "POSTGRES_PASSWORD"),
-			"BEGIN; "+reloadVariant+"; SELECT pg_sleep(3); COMMIT")
+			"BEGIN; UPDATE exam_defs SET catalog_version = 'fedcba987654'; "+reloadVariant+"; SELECT pg_sleep(3); COMMIT")
 		done <- err
 	}()
 	// The load holds the variant row once its session reaches pg_sleep.
@@ -273,6 +280,72 @@ func TestExamStartRedrawsAfterACatalogLoad(t *testing.T) {
 	}
 	if got := dbq(t, "SELECT (def_snapshot->'variant'->>'catalog_version')||'/'||(SELECT rubrics::text FROM exam_attempt_rubrics WHERE attempt_id = a.id) FROM exam_attempts a WHERE id = '"+id+"'"); got != `fedcba987654/{"reply": ["NEW-RUBRIC"]}` {
 		t.Fatalf("snapshot and rubrics: %s", got)
+	}
+}
+
+// startWaitSQL counts the sessions waiting on an advisory lock that already hold the attempt row lock Start took
+// first; the API's workers take the same admission lock but never lock an exam attempt.
+const startWaitSQL = "SELECT count(*) FROM pg_stat_activity a WHERE a.wait_event_type = 'Lock' AND a.wait_event = 'advisory' " +
+	"AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = a.pid AND l.granted AND l.locktype = 'relation' AND l.relation = 'exam_attempts'::regclass)"
+
+// Issue 396: a catalog load that commits after Start read the exam def and before it draws the variant must not
+// leave the old def values beside the new variant. Start holds at the admission lock after the def read; the load
+// commits there, and the snapshot must still come from one version.
+func TestExamStartSnapshotsOneCatalogVersion(t *testing.T) {
+	ada := examUsers(t, "ada")["ada"]
+	id := preflightFor(t, ada)
+	t.Cleanup(func() {
+		asOwner(t, "UPDATE exam_defs SET catalog_version = '"+ctVersion+"', pass_items = 4")
+		asOwner(t, "UPDATE exam_variants SET catalog_version = '"+ctVersion+"', rubrics = '{\"reply\":[\"SECRET-RUBRIC\"]}'::jsonb")
+	})
+
+	ctx := context.Background()
+	hold := apiConn(t)
+	tx, err := hold.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(4, 0)"); err != nil {
+		t.Fatal(err)
+	}
+	type reply struct {
+		code int
+		out  string
+	}
+	done := make(chan reply, 1)
+	go func() {
+		code, out := ada.exam(http.MethodPost, "/v1/exams/current/start", confirm)
+		done <- reply{code, out}
+	}()
+	for end := time.Now().Add(10 * time.Second); dbq(t, startWaitSQL) != "1"; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("Start never reached the admission lock")
+		}
+	}
+	asOwner(t, "UPDATE exam_defs SET catalog_version = 'fedcba987654', pass_items = 3; "+reloadVariant)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-done; r.code != 202 {
+		t.Fatalf("start: %d %s", r.code, r.out)
+	}
+	if got := dbq(t, "SELECT (def_snapshot->>'catalog_version')||'/'||(def_snapshot->'variant'->>'catalog_version')||'/'||(def_snapshot->>'pass_items')||'/'||def_version FROM exam_attempts WHERE id = '"+id+"'"); got != "fedcba987654/fedcba987654/3/fedcba987654" {
+		t.Fatalf("snapshot def and variant: %s", got)
+	}
+}
+
+// Issue 396: the copy trigger also refuses a snapshot whose def came from another load than the variant row.
+func TestExamRubricCopyRefusesAnOldDefVersion(t *testing.T) {
+	ada := examUsers(t, "ada")["ada"]
+	id := preflightFor(t, ada)
+	row := strings.Split(dbq(t, "SELECT id||' '||catalog_version||' '||bundle_sha256 FROM exam_variants LIMIT 1"), " ")
+	vid, ver, sha := row[0], row[1], row[2]
+	snap := `'{"catalog_version":"fedcba987654","variant":{"catalog_version":"` + ver + `","bundle_sha256":"` + sha + `"}}'`
+	out, err := psqlAs(t, "dojo_api", envExample(t, "DOJO_API_DB_PASSWORD"),
+		"UPDATE exam_attempts SET state = 'preparing', variant_id = '"+vid+"', def_snapshot = "+snap+" WHERE id = '"+id+"'")
+	if err == nil || !strings.Contains(out, "the variant changed since it was drawn") {
+		t.Fatalf("the update with an old def version: %v %q", err, out)
 	}
 }
 

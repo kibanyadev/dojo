@@ -137,7 +137,7 @@ func (s *Store) startExam(ctx context.Context, learner pgtype.UUID) error {
 	if a.VariantID.Valid {
 		err = q.StartExamAttemptAgain(ctx, StartExamAttemptAgainParams{ID: a.ID, ExtraTime: extra})
 	} else {
-		err = s.startExamFirst(ctx, q, l, a.ID, role.ID, *def, extra)
+		err = s.startExamFirst(ctx, q, l, a.ID, role.ID, extra)
 	}
 	if err != nil {
 		return err
@@ -203,8 +203,10 @@ func placeExamMachine(ctx context.Context, q *Queries, l Learner, attempt pgtype
 	return absorbWarm(ctx, q, ClaimWarmMachineRow(warm), id)
 }
 
-// startExamFirst draws the variant (R49) and writes it with the snapshot (R67) and the move to preparing.
-func (s *Store) startExamFirst(ctx context.Context, q *Queries, l Learner, attempt, role pgtype.UUID, def GetExamDefRow, extra bool) error {
+// startExamFirst draws the variant (R49) and writes it with the snapshot (R67) and the move to preparing. The def is
+// read after the draw and the items, so a load that committed since the eligibility read cannot leave old def values
+// beside the new variant; the copy trigger refuses what a load changes after this (issues 367, 396).
+func (s *Store) startExamFirst(ctx context.Context, q *Queries, l Learner, attempt, role pgtype.UUID, extra bool) error {
 	v, err := q.DrawExamVariant(ctx, DrawExamVariantParams{RoleID: role, LearnerID: l.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrExamNotFound
@@ -215,6 +217,13 @@ func (s *Store) startExamFirst(ctx context.Context, q *Queries, l Learner, attem
 	items, err := q.ListExamItems(ctx, role)
 	if err != nil {
 		return fmt.Errorf("list exam items: %w", err)
+	}
+	def, err := q.GetExamDef(ctx, role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrExamNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("read exam def: %w", err)
 	}
 	snap := ExamSnapshot{CatalogVersion: def.CatalogVersion, DurationS: def.DurationS, PauseS: def.PauseS, PassItems: def.PassItems,
 		Parts: def.Parts, Items: make([]ExamSnapshotItem, len(items)),

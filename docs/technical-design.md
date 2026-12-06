@@ -3898,7 +3898,12 @@ Migration 00042 (#367) makes the trigger take `FOR SHARE` on the variant row (it
 (40001), the update rolls back and `StartExam` draws again. A load waits for the Start's transaction, and a
 Start that read the old row waits for the load, so a snapshot is never paired with another version's
 rubrics. A snapshot with no variant, which Start never writes, is not compared; one with a variant must
-name both values.
+name all three values.
+Migration 00044 (#396) adds the def: the row's `catalog_version` must also equal the snapshot's top-level
+`catalog_version`. A load writes the def, the items and the variants under one version, so a snapshot whose def
+version is not the variant's came from two loads, or from a variant a load retired since, and Start draws again.
+`startExamFirst` also reads the def after the draw and the items (the first read, for eligibility, stays), so the
+common race (a load between that read and the draw) never reaches the trigger.
 
 **Functions (migration 00039).** As 3.7, with these precisions:
 
@@ -3934,6 +3939,7 @@ name both values.
 | 00040 (PR 5) | `exam_tombstones`, `prune_exam_tombstones()` (`EXECUTE` revoked from `PUBLIC`, granted to no service role), `delete_learner` replaced (revoke and grants restated) | `SELECT` | `SELECT` |
 | 00041 (PR 6) | `learners.record_shared`, `record_token_hash`, `record_name` and its CHECK (R69); `record_items` | `UPDATE (record_shared, record_token_hash, record_name)`; `record_items`: `SELECT`, `INSERT`, `UPDATE (shown, updated_at)`, `DELETE` | none |
 | 00042 (#367) | `exam_attempts_copy_rubrics()` replaced: `FOR SHARE` on the variant and a match with the snapshot (above) | none | none |
+| 00044 (#396) | `exam_attempts_copy_rubrics()` replaced: the snapshot's def `catalog_version` must match the variant row too (above) | none | none |
 
 The grants test covers each, including `dojo_api` refused on writing `result`, moving an attempt to
 `published` directly, deleting a `running` attempt, inserting a role pass, executing `void_attempt`,
@@ -4066,7 +4072,7 @@ newest attempt published, voided, lost or in `grade_pending` within the last 7 d
   for labs. `event: exam` is sent on create, on a preflight report and on cancel (the state of a canceled attempt
   is `canceled`). `pass_review_required` is in the A3 registry; any stored value but JSON `false` reads true.
 
-- **Built in PR 11 (2026-12-04), Start.** The route is `POST /v1/exams/current/start` with `{"confirm_time": true}` (the attempt is the learner's own, so no role in the path). The learner row, then the attempt, are locked, R60 is checked again, then the admission lock (4, 0) is taken and the active lab, `max_exam_machines`, the exam pool and the ceiling are read under it. An attempt whose previous machine is still `stopping` holds its slot (the one-machine-per-attempt index), so a Start right after R50 is `503 exam_full` until that destroy ends. The first Start draws the variant and writes `variant_id`, `def_snapshot` (top level `catalog_version`, `duration_s`, `pause_s`, `pass_items`, `parts`, `items`; `variant` holds `id`, `catalog_version`, `parts`, `defend`, `bundle_key`, `bundle_sha256`, `bundle_bytes`) and `def_version`; a Start after R50 keeps them. `dojo_api` has no `UPDATE` on `exam_variants`, so the variant is drawn without `FOR SHARE`; the rubric copy trigger locks and checks it instead (migration 00042), and a Start whose drawn variant a load changed meanwhile draws again, up to three times (#367). Exam machines send `event: exam` (attempt state), never `event: machine`, and write no lab events. The attempt object's `machine` block arrived with PR 12.
+- **Built in PR 11 (2026-12-04), Start.** The route is `POST /v1/exams/current/start` with `{"confirm_time": true}` (the attempt is the learner's own, so no role in the path). The learner row, then the attempt, are locked, R60 is checked again, then the admission lock (4, 0) is taken and the active lab, `max_exam_machines`, the exam pool and the ceiling are read under it. An attempt whose previous machine is still `stopping` holds its slot (the one-machine-per-attempt index), so a Start right after R50 is `503 exam_full` until that destroy ends. The first Start draws the variant and writes `variant_id`, `def_snapshot` (top level `catalog_version`, `duration_s`, `pause_s`, `pass_items`, `parts`, `items`; `variant` holds `id`, `catalog_version`, `parts`, `defend`, `bundle_key`, `bundle_sha256`, `bundle_bytes`) and `def_version`; a Start after R50 keeps them. `dojo_api` has no `UPDATE` on `exam_variants`, so the variant is drawn without `FOR SHARE`; the rubric copy trigger locks and checks it instead (migration 00042), and a Start whose drawn variant a load changed meanwhile draws again, up to three times (#367); the def is read again after the draw so the snapshot is one catalog version (#396). Exam machines send `event: exam` (attempt state), never `event: machine`, and write no lab events. The attempt object's `machine` block arrived with PR 12.
 
 - **Built in PR 11b (2026-12-05), the exam pool.** `BalancePool` refills warm `exam` rows to `min(exam_warm_pool_size, max_exam_machines)`, capped by free exam slots and the machine ceiling, in the same transaction as the lab refill; rotation covers expired warm rows of both kinds. Start claims the oldest usable warm `exam` row under (4, 0) (R52, no free slot needed) and absorbs it at step `boot`, so the variant's setup runs only after the claim. An expired warm row is never claimed and holds its slot until rotated.
 
