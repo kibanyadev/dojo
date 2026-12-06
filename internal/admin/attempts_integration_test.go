@@ -3,10 +3,15 @@
 package admin_test
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/kibanyadev/dojo/internal/admin"
 )
 
 const attemptVariant = "zz-it-role/v1"
@@ -91,5 +96,89 @@ func TestVoidAttemptEndToEnd(t *testing.T) {
 	}
 	if got := psqlAsOwner(t, "SELECT count(*) FROM admin_audit WHERE action = 'exam.void'"); got != "1" {
 		t.Fatalf("audit rows = %s", got)
+	}
+}
+
+// The state moves (a pause) after the handler read it and before void_attempt takes its lock: the void must
+// refuse and write nothing, not void the newer state.
+func TestVoidRefusesAStateThatMovedAfterTheRead(t *testing.T) {
+	id1, _ := seedLearners(t)
+	running, _ := seedAttempts(t, id1)
+	seedOperator(t, "1001", "ada", false)
+	opID := psqlAsOwner(t, "SELECT id FROM operators WHERE github_login = 'ada'")
+	store := admin.PGLearners{Pool: adminPool(t)}
+
+	held := make(chan struct{})
+	go func() {
+		defer close(held)
+		sql := "BEGIN; SELECT 1 FROM exam_attempts WHERE id = '" + running + "' FOR UPDATE; SELECT pg_sleep(3); " +
+			"UPDATE exam_attempts SET state = 'paused', paused_at = now() WHERE id = '" + running + "'; COMMIT"
+		psqlAsOwner(t, sql)
+	}()
+	time.Sleep(time.Second)
+	err := store.VoidAttempt(context.Background(), admin.Operator{ID: opID, Login: "ada"}, id1, running, "running", "stale form")
+	<-held
+	if !errors.Is(err, admin.ErrAttemptChanged) {
+		t.Fatalf("void of a moved attempt: %v", err)
+	}
+	if got := psqlAsOwner(t, "SELECT state FROM exam_attempts WHERE id = '"+running+"'"); got != "paused" {
+		t.Fatalf("attempt state = %q, want paused", got)
+	}
+	if got := psqlAsOwner(t, "SELECT count(*) FROM admin_audit WHERE action = 'exam.void'"); got != "0" {
+		t.Fatalf("a refused void wrote %s audit rows", got)
+	}
+}
+
+func TestVoidRefusesCrossSiteRequestsAndWritesNothing(t *testing.T) {
+	id1, _ := seedLearners(t)
+	running, _ := seedAttempts(t, id1)
+	b := signedInBrowser(t)
+	path := "/learners/" + id1 + "/attempts/" + running + "/void"
+	form := url.Values{"csrf_token": {b.csrf()}, "expected_state": {"running"}, "reason": {"x"}}
+	for name, hdr := range map[string]map[string]string{
+		"cross-site":   {"Sec-Fetch-Site": "cross-site"},
+		"other origin": {"Origin": "http://127.0.0.1:9999"},
+		"null origin":  {"Origin": "null"},
+	} {
+		if resp := b.postForm(path, form, hdr); resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s: %d", name, resp.StatusCode)
+		}
+	}
+	if got := psqlAsOwner(t, "SELECT (SELECT state FROM exam_attempts WHERE id = '"+running+"') || '|' || (SELECT count(*) FROM admin_audit WHERE action = 'exam.void')"); got != "running|0" {
+		t.Fatalf("state|audit after refused posts = %q", got)
+	}
+}
+
+func TestLearnerPageReachesOlderAttemptsAndShowsTheirAudit(t *testing.T) {
+	id1, id2 := seedLearners(t)
+	running, _ := seedAttempts(t, id1)
+	psqlAsOwner(t, "INSERT INTO exam_attempts (org_id, learner_id, role_id, variant_id, def_snapshot, state, started_at, deadline, access, lost_at) "+
+		"SELECT l.org_id, l.id, r.id, '"+attemptVariant+"', '{}', 'lost', now() - interval '1 day', now() - interval '20 hours', 'closed', now() "+
+		"FROM learners l, roles r, generate_series(1, 25) WHERE l.id = '"+id1+"' AND r.slug = 'zz-it-role'")
+	b := signedInBrowser(t)
+	page := "/learners/" + id1
+
+	_, body := b.admin(http.MethodGet, page)
+	if n := strings.Count(body, "Machine lost, not counted"); n != 20 || !strings.Contains(body, "Show all attempts") || !strings.Contains(body, page+"?attempts=all") {
+		t.Fatalf("newest page: %d lost rows, link %v", n, strings.Contains(body, "Show all attempts"))
+	}
+	_, body = b.admin(http.MethodGet, page+"?attempts=all")
+	if n := strings.Count(body, "Machine lost, not counted"); n != 26 || strings.Contains(body, "Show all attempts") {
+		t.Fatalf("all attempts: %d lost rows, link %v", n, strings.Contains(body, "Show all attempts"))
+	}
+
+	resp := b.postForm(page+"/attempts/"+running+"/void", url.Values{"csrf_token": {b.csrf()}, "expected_state": {"running"}, "reason": {"answers were reset"}}, nil)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("void: %d", resp.StatusCode)
+	}
+	_, body = b.admin(http.MethodGet, page)
+	for _, want := range []string{"Voided an exam attempt", "answers were reset"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("operator history lacks %q", want)
+		}
+	}
+	_, body = b.admin(http.MethodGet, "/learners/"+id2)
+	if strings.Contains(body, "answers were reset") {
+		t.Error("another learner's page shows this learner's void")
 	}
 }

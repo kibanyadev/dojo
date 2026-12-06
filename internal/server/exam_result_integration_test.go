@@ -16,6 +16,7 @@ func TestExamCurrentServesThePublishedResult(t *testing.T) {
 		asOwner(t, "UPDATE system_flags SET value = '"+was+"'::jsonb WHERE key = 'pass_review_required'")
 	})
 	us := examUsers(t, "ada", "bob")
+	t.Cleanup(func() { asOwner(t, "UPDATE system_flags SET value = '2'::jsonb WHERE key = 'max_exam_machines'") })
 	asOwner(t, "UPDATE system_flags SET value = '5'::jsonb WHERE key = 'max_exam_machines'")
 	asOwner(t, "UPDATE system_flags SET value = 'false'::jsonb WHERE key = 'pass_review_required'")
 

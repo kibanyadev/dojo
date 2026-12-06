@@ -106,6 +106,7 @@ func TestExamAnswerRoutes(t *testing.T) {
 func TestExamSubmitRoute(t *testing.T) {
 	us := examUsers(t, "ada", "bob")
 	ada, bob := us["ada"], us["bob"]
+	t.Cleanup(func() { asOwner(t, "UPDATE system_flags SET value = '2'::jsonb WHERE key = 'max_exam_machines'") })
 	asOwner(t, "UPDATE system_flags SET value = '5'::jsonb WHERE key = 'max_exam_machines'")
 	adaS := openMachineStream(t, "ada")
 	attempt := runningExam(t, ada)
