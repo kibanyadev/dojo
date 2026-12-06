@@ -289,80 +289,6 @@ func TestRecordTokenNeverReachesALogIntegration(t *testing.T) {
 	}
 }
 
-// R64: while the API is unreachable the edge answers 502 and logs the failed proxy; that error log must not hold
-// the token either. The API is not stopped (its published port would change for later tests): it leaves the edge's
-// network and a stand-in with nothing listening takes the name `api`, so the proxy is refused at once.
-func TestRecordTokenNeverReachesTheEdgeErrorLogIntegration(t *testing.T) {
-	ada := recordFixtureRows(t)["ada"]
-	_, out := ada.exam(http.MethodPut, "/v1/record/share", map[string]any{"shared": true})
-	tok := tokenOf(t, recordOf(t, out).URL)
-	id, network := apiContainerAndNetwork(t)
-	image := edgeImage(t)
-	docker := func(args ...string) string {
-		t.Helper()
-		o, err := exec.Command("docker", args...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("docker %s: %v %s", strings.Join(args, " "), err, o)
-		}
-		return strings.TrimSpace(string(o))
-	}
-	docker("network", "disconnect", network, id)
-	standIn := ""
-	t.Cleanup(func() {
-		if standIn != "" {
-			_ = exec.Command("docker", "rm", "-f", standIn).Run()
-		}
-		if o, err := exec.Command("docker", "network", "connect", "--alias", "api", network, id).CombinedOutput(); err != nil {
-			t.Errorf("reconnect api: %v %s", err, o)
-			return
-		}
-		deadline := time.Now().Add(30 * time.Second)
-		for time.Now().Before(deadline) {
-			if resp, _ := edgeGet(t, "/v1/health"); resp.StatusCode == 200 {
-				return
-			}
-			time.Sleep(time.Second)
-		}
-		t.Error("api did not come back after reconnect")
-	})
-	standIn = docker("run", "-d", "--rm", "--label", "dojo.scope="+composeProject(t), "--network", network, "--network-alias", "api", "--label", "com.docker.compose.project=standin", "--entrypoint", "sleep", image, "120")
-	for _, path := range []string{"/v1/records/" + tok, "/r/" + tok} {
-		req, err := http.NewRequest(http.MethodGet, edgeURL(t)+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Referer", "http://example.test/r/"+tok)
-		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if path[1] == 'v' && resp.StatusCode != http.StatusBadGateway {
-			t.Fatalf("/v1/records/* with the API down: %d, want 502", resp.StatusCode)
-		}
-	}
-	if lines := leakingLines(containerLogs(t, "edge"), tok); len(lines) > 0 {
-		t.Fatalf("the edge log holds a token in: %s", strings.Join(lines, "; "))
-	}
-}
-
-// leakingLines names (logger and message only, never the line) every JSON log line that holds a secret.
-func leakingLines(logs string, secrets ...string) []string {
-	var out []string
-	for _, line := range strings.Split(logs, "\n") {
-		for _, sec := range secrets {
-			if !strings.Contains(line, sec) {
-				continue
-			}
-			var l struct{ Logger, Msg string }
-			_ = json.Unmarshal([]byte(line), &l)
-			out = append(out, l.Logger+": "+l.Msg)
-			break
-		}
-	}
-	return out
-}
-
 func containerID(t *testing.T, service string) string {
 	t.Helper()
 	ids, err := exec.Command("docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+composeProject(t),
@@ -374,22 +300,12 @@ func containerID(t *testing.T, service string) string {
 	return id
 }
 
-func apiContainerAndNetwork(t *testing.T) (id, network string) {
-	t.Helper()
-	id = containerID(t, "api")
-	network = composeProject(t) + "_default"
-	nets, err := exec.Command("docker", "inspect", "-f", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}", id).Output()
-	if err != nil || !strings.Contains(" "+string(nets), " "+network+" ") {
-		t.Fatalf("api is not on %s: %v %q", network, err, nets)
-	}
-	return id, network
-}
-
 // R64: Caddy logs a failed proxy with the request URI and headers, from the error logger and from the reverse proxy's
 // own logger, unless a handle_errors block takes the error. The AWS edge reuses this Caddyfile and may not keep that
-// block, so the Caddyfile must hold on its own: a copy without it, behind an upstream that refuses and one that cuts
-// a response short, still keeps the token out of every log line.
-func TestRecordTokenNeverReachesTheEdgeLogWithoutErrorRoutesIntegration(t *testing.T) {
+// block, so the Caddyfile must hold on its own: the real file (no line required, the block takes the error) and a copy
+// without it, behind an upstream that refuses, one that cuts a response short and a debug-on one, keep the token out
+// of every log line. The compose edge and API are never touched, so later tests find the stack intact.
+func TestRecordTokenNeverReachesAnEdgeLogIntegration(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("..", "..", "caddy", "Caddyfile"))
 	if err != nil {
 		t.Fatal(err)
@@ -398,6 +314,7 @@ func TestRecordTokenNeverReachesTheEdgeLogWithoutErrorRoutesIntegration(t *testi
 	if !block.Match(src) {
 		t.Fatal("the Caddyfile has no handle_errors block to strip")
 	}
+	intact := src
 	image := edgeImage(t)
 	docker := func(args ...string) string {
 		t.Helper()
@@ -410,10 +327,12 @@ func TestRecordTokenNeverReachesTheEdgeLogWithoutErrorRoutesIntegration(t *testi
 	for _, mode := range []struct {
 		name, line string
 		debug      bool
+		keepRoutes bool
 	}{
-		{"refused", `"logger":"http.log.error"`, false},
-		{"aborted", `"msg":"aborting with incomplete response"`, false},
-		{"debug", `"msg":"upstream roundtrip"`, true},
+		{"refused with error routes", "", false, true},
+		{"refused", `"logger":"http.log.error"`, false, false},
+		{"aborted", `"msg":"aborting with incomplete response"`, false, false},
+		{"debug", `"msg":"upstream roundtrip"`, true, false},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			ln, err := net.Listen("tcp", "0.0.0.0:0")
@@ -422,7 +341,7 @@ func TestRecordTokenNeverReachesTheEdgeLogWithoutErrorRoutesIntegration(t *testi
 			}
 			upstream := ln.Addr().(*net.TCPAddr).Port
 			complete := mode.name == "debug"
-			if mode.name == "refused" {
+			if strings.HasPrefix(mode.name, "refused") {
 				ln.Close()
 			} else {
 				t.Cleanup(func() { ln.Close() })
@@ -448,7 +367,11 @@ func TestRecordTokenNeverReachesTheEdgeLogWithoutErrorRoutesIntegration(t *testi
 				}()
 			}
 			conf := filepath.Join(t.TempDir(), "Caddyfile")
-			body := strings.ReplaceAll(string(block.ReplaceAll(src, []byte("\n"))), "api:8080", "host.docker.internal:"+strconv.Itoa(upstream))
+			conf0 := block.ReplaceAll(src, []byte("\n"))
+			if mode.keepRoutes {
+				conf0 = intact
+			}
+			body := strings.ReplaceAll(string(conf0), "api:8080", "host.docker.internal:"+strconv.Itoa(upstream))
 			if mode.debug {
 				body = strings.Replace(body, "\tadmin off\n", "\tadmin off\n\tdebug\n", 1)
 			}
@@ -483,7 +406,7 @@ func TestRecordTokenNeverReachesTheEdgeLogWithoutErrorRoutesIntegration(t *testi
 			}
 			time.Sleep(500 * time.Millisecond)
 			logs := docker("logs", id)
-			if !strings.Contains(logs, mode.line) {
+			if mode.line != "" && !strings.Contains(logs, mode.line) {
 				t.Fatalf("no %s line, so this test proves nothing", mode.line)
 			}
 			if lines := leakingLines(logs, tok, ref, loc, cloc); len(lines) > 0 {
@@ -500,4 +423,21 @@ func edgeImage(t *testing.T) string {
 		t.Fatalf("edge image: %v %s", err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// leakingLines names (logger and message only, never the line) every JSON log line that holds a secret.
+func leakingLines(logs string, secrets ...string) []string {
+	var out []string
+	for _, line := range strings.Split(logs, "\n") {
+		for _, sec := range secrets {
+			if !strings.Contains(line, sec) {
+				continue
+			}
+			var l struct{ Logger, Msg string }
+			_ = json.Unmarshal([]byte(line), &l)
+			out = append(out, l.Logger+": "+l.Msg)
+			break
+		}
+	}
+	return out
 }
