@@ -102,6 +102,7 @@ Compose and the Node version in `web/.nvmrc`.
 ```sh
 make dev                           # the stack plus the web dev server on http://localhost:4321
 make down                          # stops it, keeping the data
+make flag KEY=pass_review_required VALUE=false  # sets a system flag on the dev stack; see CONTRIBUTING.md
 make verify                        # lint for macOS, Linux and Windows, tests with -race, govulncheck
 make e2e                           # needs Lima; boots a real VM and runs every ticket end to end
 git config core.hooksPath .githooks  # run the same gate before every push
