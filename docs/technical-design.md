@@ -4311,6 +4311,15 @@ and PR 25 closes the docs. Size watch: PRs 11, 13 and 21 are the largest; a buil
 about 300 lines splits it along the same seams (for example the exam pool out of PR 11, the pause routes
 out of PR 13; the submit transaction stays with the sweeper) and records the split here.
 
+**Closed 2026-12-06.** PR 11b (the exam pool) was split out of PR 11. #376 (record tokens in Caddy error
+logs) and #396 (Start pairing a new variant with an old exam def) are fixed by #399 and #401, which land
+with M6a. The manual close check on the dev stack found three blockers in the browser flow, fixed before
+close: #402 (Test out dead-ended on L6), #403 (Open the work day looped back to H1, so the browser terminal
+never started the clock) and #407 (the first keystroke of an answer jumped to the next part). Follow-ups
+still open: #405 (keep the exam terminal outside the parts' item list before a second exam role), #365
+(split the API integration suite), #379 (`TestMachineTimersBatch` races the compose API timers), #345 (a start request the machine never answers pins a gateway channel slot)
+and #311 (`TestReviewWorkerLeaseIntegration` is flaky under concurrent leases).
+
 ## 4. Accessibility carried into the build
 
 - Dialogs (palette, install sheet, danger zone) trap focus, restore it on close, close on Escape.

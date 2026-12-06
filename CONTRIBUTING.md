@@ -50,6 +50,18 @@ table PR adds its grant rows (allowed and refused) to `grantCases` in `internal/
   hosted hours and the idle stop (design 3.12). Hosted labs stay closed until an operator opens them: set
   `hosted_labs_open` on the admin service's System switches page (A3, `/flags`), where `warm_pool_size` and
   `free_hosted_h` live too.
+- Exams (design 3.13) have three system flags on A3, all settable with `make flag KEY=<key> VALUE=<value>`:
+  `max_exam_machines` (default 2, 0 to 100, at most `max_concurrent_machines`) reserves machine slots for exams only,
+  so raising it takes slots from hosted labs; `exam_warm_pool_size` (default 0, 0 to 20, at most `max_exam_machines`)
+  keeps spare exam machines running so an exam starts fast, and each costs money while it waits;
+  `pass_review_required` (default `true`) holds a passing attempt in `grade_pending` until an operator publishes it.
+  Not-yet results publish either way. The operator queue that publishes a held pass arrives with M6b, so on the dev
+  stack run `make flag KEY=pass_review_required VALUE=false` to see a pass published. `min_cli_version` (default
+  `"0.0.0"`) is the version `dojo exam check` must meet; it is not on A3 and `make flag` takes only booleans
+  and integers, so set it in SQL. `make flag` bypasses the A3 limits, so keep the slot and pool order yourself.
+- The API scores submitted exams with the scorer named by `DOJO_EXAM_SCORER`. The only value is `standin` (also the
+  default, and what compose sets): a deterministic scorer that the API accepts only when `DOJO_ENV=local`. Any other
+  value stops the API at start with an error; the real checker arrives with M6b.
 - The operator service (`cmd/dojo-admin`, code in `internal/admin/`, ADR 0002) is the `admin` compose service,
   published only on `127.0.0.1:8090` and never behind Caddy. It answers only requests whose `Host` is
   `127.0.0.1:8090` (421 otherwise); set `ADMIN_PORT` to move the host port. `make dev` and
