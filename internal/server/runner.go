@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -102,9 +103,16 @@ type Gateway struct {
 	Runner interface {
 		Health(ctx context.Context) (runnerapi.Health, error)
 	}
-	mu  sync.Mutex
-	key string
+	mu     sync.Mutex
+	key    string
+	cached atomic.Pointer[string]
+
+	refreshing atomic.Bool
+	retryAt    atomic.Int64 // unix nanoseconds before which a failed refresh is not tried again
 }
+
+// refreshBackoff is how long a failed background refresh waits, so a down runner is not hammered.
+const refreshBackoff = 15 * time.Second
 
 // ParseGateway reads DOJO_GATEWAY_ADDR (host:port): required in pre and pro, localhost:2222 locally.
 func ParseGateway(get func(string) string, r Runner) (*Gateway, error) {
@@ -139,5 +147,37 @@ func (g *Gateway) HostKey(ctx context.Context) string {
 		return ""
 	}
 	g.key = h.GatewayHostKey
+	if g.key != "" {
+		k := g.key
+		g.cached.Store(&k)
+	}
 	return g.key
+}
+
+// CachedHostKey returns the host key a lab or attempt answer already fetched, or "" while none is cached.
+// It never waits on the runner or on HostKey's lock, so a route that only wants the key when it is free stays fast.
+func (g *Gateway) CachedHostKey() string {
+	if k := g.cached.Load(); k != nil {
+		return *k
+	}
+	return ""
+}
+
+// CachedOrRefresh returns the cached host key. With none cached it starts one background refresh and returns
+// "" at once; the next call finds the key. Concurrent calls start at most one refresh (it is bounded by
+// HostKey's own timeout), and after a failure none starts for refreshBackoff.
+func (g *Gateway) CachedOrRefresh() string {
+	if k := g.CachedHostKey(); k != "" {
+		return k
+	}
+	if time.Now().UnixNano() < g.retryAt.Load() || !g.refreshing.CompareAndSwap(false, true) {
+		return ""
+	}
+	go func() {
+		defer g.refreshing.Store(false)
+		if g.HostKey(context.Background()) == "" {
+			g.retryAt.Store(time.Now().Add(refreshBackoff).UnixNano())
+		}
+	}()
+	return ""
 }

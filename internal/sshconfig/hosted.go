@@ -22,6 +22,13 @@ type Gateway struct {
 	HostKey string `json:"host_key"`
 }
 
+// Endpoint is the public part of a gateway: where to dial and the host key to expect. Nothing secret.
+type Endpoint struct {
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	HostKey string `json:"host_key"`
+}
+
 var (
 	hostRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
 	userRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -30,16 +37,36 @@ var (
 // Validate refuses anything that is not a plain host name or IPv4 address, a port, the lab's UUID and
 // one ssh-ed25519 key, so no value can become an ssh option or a known_hosts line of its own.
 func (g Gateway) Validate() error {
-	switch {
-	case !hostRE.MatchString(g.Host):
-		return errors.New("the gateway host is not a plain host name")
-	case g.Port < 1 || g.Port > 65535:
-		return errors.New("the gateway port is out of range")
-	case !userRE.MatchString(g.User):
+	if err := (Endpoint{g.Host, g.Port, g.HostKey}).validateAddr(); err != nil {
+		return err
+	}
+	if !userRE.MatchString(g.User) {
 		return errors.New("the gateway user is not a lab id")
 	}
-	key, err := sshkey.Parse(g.HostKey)
-	if err != nil || !strings.HasPrefix(key, "ssh-ed25519 ") || key != g.HostKey {
+	return (Endpoint{g.Host, g.Port, g.HostKey}).validateKey()
+}
+
+// Validate applies Gateway.Validate's rules to the address and key.
+func (e Endpoint) Validate() error {
+	if err := e.validateAddr(); err != nil {
+		return err
+	}
+	return e.validateKey()
+}
+
+func (e Endpoint) validateAddr() error {
+	switch {
+	case !hostRE.MatchString(e.Host):
+		return errors.New("the gateway host is not a plain host name")
+	case e.Port < 1 || e.Port > 65535:
+		return errors.New("the gateway port is out of range")
+	}
+	return nil
+}
+
+func (e Endpoint) validateKey() error {
+	key, err := sshkey.Parse(e.HostKey)
+	if err != nil || !strings.HasPrefix(key, "ssh-ed25519 ") || key != e.HostKey {
 		return errors.New("the gateway host key is not a plain ssh-ed25519 key")
 	}
 	return nil

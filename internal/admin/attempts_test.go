@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -90,6 +92,10 @@ func TestVoidRefusals(t *testing.T) {
 		{"gone", "x", ErrNotFound, http.StatusNotFound},
 		{"store failure", "x", errors.New("boom\nforged line"), http.StatusInternalServerError},
 	}
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -104,6 +110,64 @@ func TestVoidRefusals(t *testing.T) {
 				t.Fatalf("got %d, voids %+v", rec.Code, e.learners.voids)
 			}
 		})
+	}
+	out := strings.TrimSpace(logs.String())
+	if !strings.Contains(out, "attempt void failed") || !strings.Contains(out, "route=") || !strings.Contains(out, "boom forged line") {
+		t.Fatalf("store failure log lacks the route or the error on one line: %q", out)
+	}
+	if strings.Count(out, "\n") != 0 || strings.Contains(out, "forged line\n") {
+		t.Fatalf("the failure log is not a single line: %q", out)
+	}
+}
+
+func TestVoidRefusesCrossSiteRequests(t *testing.T) {
+	for name, hdr := range map[string]map[string]string{
+		"cross-site fetch metadata": {"Sec-Fetch-Site": "cross-site"},
+		"same-site fetch metadata":  {"Sec-Fetch-Site": "same-site"},
+		"other-port origin":         {"Origin": "http://127.0.0.1:9999"},
+		"foreign origin":            {"Origin": "https://evil.example"},
+		"null origin alone":         {"Origin": "null"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			s := signedIn(t, e)
+			e.learners.attempt = AttemptRow{ID: someAttempt, State: "running"}
+			rec := e.post(attemptPath("/void"), url.Values{csrfField: {pageToken(t, e, s)}, "expected_state": {"running"}, "reason": {"x"}}, hdr, s)
+			if rec.Code != http.StatusForbidden || len(e.learners.voids) != 0 {
+				t.Fatalf("got %d, voids %+v", rec.Code, e.learners.voids)
+			}
+		})
+	}
+}
+
+func TestLearnerPageLinksToAllAttempts(t *testing.T) {
+	e := newEnv(t)
+	s := signedIn(t, e)
+	e.learners.view = LearnerView{ID: someID, Username: "d", MoreAttempts: true, Attempts: []AttemptRow{{ID: someAttempt, Role: "Support L1", State: "running"}}}
+	body := e.do(http.MethodGet, "/learners/"+someID, s).Body.String()
+	if !strings.Contains(body, `href="/learners/`+someID+`?attempts=all"`) || !strings.Contains(body, "Show all attempts") {
+		t.Fatalf("no show-all link: %s", body)
+	}
+	if e.learners.viewAll {
+		t.Fatal("the default page asked for every attempt")
+	}
+
+	e.learners.view.MoreAttempts = false
+	body = e.do(http.MethodGet, "/learners/"+someID+"?attempts=all&reason=case+7", s).Body.String()
+	if !e.learners.viewAll || strings.Contains(body, "Show all attempts") {
+		t.Fatalf("all=%v, page: %s", e.learners.viewAll, body)
+	}
+}
+
+func TestOperatorHistoryNamesAVoid(t *testing.T) {
+	e := newEnv(t)
+	at := time.Date(2026, 12, 11, 14, 30, 0, 0, time.UTC)
+	e.learners.view = LearnerView{ID: someID, Username: "d", History: []HistoryRow{{At: at, Operator: "ada", Action: VoidAction, Reason: "answers were reset"}}}
+	body := e.do(http.MethodGet, "/learners/"+someID, signedIn(t, e)).Body.String()
+	for _, want := range []string{"Voided an exam attempt", "answers were reset"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("history lacks %q", want)
+		}
 	}
 }
 

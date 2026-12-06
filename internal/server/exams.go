@@ -82,6 +82,15 @@ type examRulesView struct {
 	Reasons        []eligibility.Reason `json:"reasons"`
 	Passed         bool                 `json:"passed"`
 	Current        *examRef             `json:"current"`
+	Gateway        *examGatewayView     `json:"gateway,omitempty"`
+}
+
+// examGatewayView is where dojo exam check handshakes before any machine exists: the public address and host key
+// of the SSH gateway, never a user or a credential.
+type examGatewayView struct {
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	HostKey string `json:"host_key"`
 }
 
 func examRulesObject(r repo.ExamRules) examRulesView {
@@ -320,7 +329,13 @@ func (e *Exams) rules(w http.ResponseWriter, r *http.Request) {
 		slog.Error("exam rules failed", "route", r.Pattern, "error", err)
 		writeError(w, http.StatusInternalServerError, "server_error")
 	default:
-		writeJSON(w, http.StatusOK, examRulesObject(rules))
+		v := examRulesObject(rules)
+		if e.Gateway != nil {
+			if key := e.Gateway.CachedOrRefresh(); key != "" {
+				v.Gateway = &examGatewayView{Host: e.Gateway.Host, Port: e.Gateway.Port, HostKey: key}
+			}
+		}
+		writeJSON(w, http.StatusOK, v)
 	}
 }
 

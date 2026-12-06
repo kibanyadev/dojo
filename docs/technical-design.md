@@ -952,7 +952,7 @@ pass, a plan, the pass gate. It gets its own binary, database role and network p
       to `published`; overturned recomputes as above, writes the role pass, clears `retry_after`,
       voids an open or later attempt of the same role as `void_attempt` does and queues the
       corrected E2.
-    - `void_attempt(attempt_id, reason)`, `dojo_admin` only: drops the result and the
+    - `void_attempt(attempt_id, reason, expected_state)`, `dojo_admin` only (migration 00043): drops the result and the
       `retry_after`, deletes the attempt's role pass if it has one, and ends the attempt's machine
       through `stopping` (section 3.13, R46; `teardown_jobs` arrive with evidence volumes in M6b).
     - `delete_learner(learner_id)`: the S1 transaction (section 3.5), called by `dojo_api` for the
@@ -3914,12 +3914,17 @@ common race (a load between that read and the draw) never reaches the trigger.
   Otherwise it writes the publication columns, the role pass on a pass, the E2 or E3 row (R62; `ref` the
   attempt id, the address copied, none when the learner has none) and the `exam` inbox item (`ref` the
   attempt id). E2 is skipped when the learner's `role_passed` email pref is false.
-- `void_attempt(attempt_id, reason) RETURNS boolean`, `dojo_admin` only: false for an unknown, already
-  voided or `lost` attempt (R65, R68); any other state is voided (`preflight` to `appealed`). Deletes the role pass,
+- `void_attempt(attempt_id, reason, expected_state) RETURNS boolean`, `dojo_admin` only (the two-argument form
+  of 00039 is dropped by 00043): false for an unknown, already voided or `lost` attempt (R65, R68). After its
+  `FOR UPDATE` it compares the locked state with `expected_state`, the state the operator saw, and raises
+  `serialization_failure` (40001, "the attempt changed: it is <state> now") when they differ, so a submit,
+  pause or sweeper move between the handler's read and the lock is never voided; an empty or null
+  `expected_state` is refused. Any other state is voided (`preflight` to `appealed`). Deletes the role pass,
   sets `state` `voided`, `voided_at` and `access` `closed`, clears `result`, `items_passed`,
   `retry_after` and `paused_at`, keeps `started_at`, `deadline`, `submitted_at`, `variant_id` and
   `def_snapshot` as they were (null when voided before they were set), moves a live machine of the
-  attempt to `stopping` with `voided`, and adds an `exam` inbox item with `ref` `<attempt id>:void`.
+  attempt to `stopping` with `voided`, deletes the attempt's unsent `E2` and `E3` `email_outbox` rows (`ref` the attempt id; sent rows
+  stay; the sender refuses a voided attempt, so they would retry hourly forever; `dojo_admin` gets no `DELETE` on the table, the definer does it), and adds an `exam` inbox item with `ref` `<attempt id>:void`.
   The reason goes to `admin_audit`, not the row.
 - `exam_rubrics(attempt_id) RETURNS jsonb`: the attempt's row of `exam_attempt_rubrics`, null for none.
 - Migration 00039 runs `REVOKE EXECUTE ... FROM PUBLIC` on `publish_attempt`, `void_attempt` and
@@ -3939,6 +3944,7 @@ common race (a load between that read and the draw) never reaches the trigger.
 | 00040 (PR 5) | `exam_tombstones`, `prune_exam_tombstones()` (`EXECUTE` revoked from `PUBLIC`, granted to no service role), `delete_learner` replaced (revoke and grants restated) | `SELECT` | `SELECT` |
 | 00041 (PR 6) | `learners.record_shared`, `record_token_hash`, `record_name` and its CHECK (R69); `record_items` | `UPDATE (record_shared, record_token_hash, record_name)`; `record_items`: `SELECT`, `INSERT`, `UPDATE (shown, updated_at)`, `DELETE` | none |
 | 00042 (#367) | `exam_attempts_copy_rubrics()` replaced: `FOR SHARE` on the variant and a match with the snapshot (above) | none | none |
+| 00043 (issue 373) | `void_attempt(uuid, text, text)` replaces the two-argument function (revoke from `PUBLIC` restated) and deletes the attempt's unsent E2 and E3 outbox rows | none | `EXECUTE` on the new signature only |
 | 00044 (#396) | `exam_attempts_copy_rubrics()` replaced: the snapshot's def `catalog_version` must match the variant row too (above) | none | none |
 
 The grants test covers each, including `dojo_api` refused on writing `result`, moving an attempt to
@@ -4022,10 +4028,17 @@ newest attempt published, voided, lost or in `grade_pending` within the last 7 d
  "parts": [{"code": "ticket", "title": "A ticket from Javi"}, "..."],
  "test_out_allowed": true, "can_start": false,
  "reasons": [{"code": "tickets_left", "count": 3}, {"code": "retry_wait", "retry_after": "2027-02-21T10:00:00Z"}],
- "passed": false, "current": {"id": "0195...", "state": "preflight"}}
+ "passed": false, "current": {"id": "0195...", "state": "preflight"},
+ "gateway": {"host": "localhost", "port": 2222, "host_key": "ssh-ed25519 AAAA..."}}
 ```
 
-`reasons` lists every unmet rule in R60's order; `time_factor` is what a Start now would copy.
+`reasons` lists every unmet rule in R60's order; `time_factor` is what a Start now would copy. `gateway` is the
+address and host key the lab object's `ssh` block carries (3.12, R43), built once in `cmd/` and shared, without
+a user because no machine exists yet; it is left out when the API has no gateway or the runner has not yet
+given its host key. The route never waits on the runner: it reads the cached key, and with none cached it starts one
+  background refresh (single-flight, bounded by the 5 s health timeout, 15 s backoff after a failure) and answers
+  without the block, so the next request has it. The API also starts that refresh once at boot. Only public
+  values are in it.
 
 **The `attempt` object:**
 
@@ -4122,13 +4135,21 @@ learner's time zone (UTC when unset), written in English.
 - **`dojo exam check [role]`** (default `support-l1`; `--test-out`): reads the rules object and prints
   each unmet rule in words ("3 Support L1 tickets left to pass.", "You can take it again from 21
   February."), then creates or reuses the preflight attempt, runs its own checks (its version against
-  `min_cli_version`, the `ssh` binary, an SSH handshake with the gateway that pins its host key and
-  expects the auth refusal, no local lab running) and sends them with the learner's public key. Prints
+  `min_cli_version`, the `ssh` binary, an SSH handshake with the rules' `gateway`, no local lab running) and sends them with the learner's public key. The handshake
+  dials the gateway with `golang.org/x/crypto/ssh` (10 s) and sends no credentials: it is ok once the key exchange
+  completes and the host key equals the advertised `host_key`, and the gateway refusing authentication is the
+  expected end. A different key, an unreachable gateway or a missing `ssh` binary reads `failed`, a rules object
+  with no `gateway` reads `skipped` (the binary alone is checked), and the line says which; it stays advisory
+  (R60). Prints
   one line per preflight item and "Ready. Start the exam on <origin>/app/exam/support-l1 when you have
   3 free hours." (4 h 30 min with extra time). Exit 0 when the server lines are green.
 - **`dojo exam`**: reads the current attempt. With the machine `ready` or `running` and access `open` it
   writes the `ssh exam` entry (as 3.12's `ssh dojo`, `Host exam`) and runs the system `ssh` exactly as
-  `dojo ssh` does; it prints "Exam machine (no internet, no AI, no hints). The clock is running: 2 h 41
+  `dojo ssh` does. The entry is added to `dojo_config` beside any `Host dojo` entry (each alias is replaced
+  alone, never the file) and removed once the attempt is no longer `preparing`, `running` or `paused`
+  (seen by `dojo exam`, `dojo status` or a submit), as `dojo stop` clears `ssh dojo`; the pinned
+  `dojo_known_hosts` goes with the last entry. `Host dojo` and `Host exam` share that one file, pinned to the single
+  gateway they both use; a second gateway or a key rotation would need per-host pins; it prints "Exam machine (no internet, no AI, no hints). The clock is running: 2 h 41
   min left." first, or "Connecting starts the clock." before it started. Paused: "Your exam is paused.
   Resume it on the exam page." Preparing: "Your exam machine is not ready yet." Lost (R68): "Your exam machine stopped working. This attempt does not count. You can start again now. Run
   dojo exam check." None: "No exam is open. Run dojo exam check first."
@@ -4167,13 +4188,17 @@ asked." L6 and R3/H2 are desktop pages (2.10).
 **A2 void.** In the operator service, with the 3.7 sign-in, CSRF and Origin rules. The learner page
 lists their attempts: role, variant, state, started, submitted, result, retry date, "Scoring failed"
 when it applies, "Machine lost, not counted" for a `lost` attempt (R68), and Void on any attempt not voided
-or lost.
+or lost. The list shows the newest 20; when older ones exist a "Show all attempts" link opens the same page
+with `?attempts=all` (one more `learner.view` audit row, the reason carried over). The operator history
+lists the audit rows that target the learner and those that target one of the learner's attempts (a void
+reads "Voided an exam attempt", with its reason).
 
 - `GET /learners/{id}/attempts/{attempt}/void`: the attempt as it is, what voiding does ("The result and
   the retry date are dropped, a role pass is removed, a running machine is destroyed. The learner can
   start again at once."), a reason box and Void.
 - `POST` the same path: `expected_state`, `reason` (1 to 500 characters), `csrf_token`. One
-  `admin.WithAudit` transaction calls `void_attempt`, refuses a changed state, and writes the audit row
+  `admin.WithAudit` transaction calls `void_attempt` with `expected_state`, which refuses a changed state
+  after its own lock (the page says the attempt changed and nothing was written), and writes the audit row
   (`exam.void`, target `exam_attempt`, `before` `{state, result}`, `after` `{state: voided, result:
   nil}`, the reason).
 
