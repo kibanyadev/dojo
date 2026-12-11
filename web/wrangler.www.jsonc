@@ -1,0 +1,10 @@
+// www.stackdojo.dev: a Worker that only redirects to the apex, so the apex keeps serving assets without invoking code.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "dojo-web-www-redirect",
+  "main": "./worker/www-redirect.js",
+  "compatibility_date": "2026-12-11",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "www.stackdojo.dev", "custom_domain": true }]
+}

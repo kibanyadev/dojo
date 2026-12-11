@@ -1,6 +1,9 @@
 # Dependency install scripts stay off: nothing here needs one. Add an entry only with a reason.
 strictDepBuilds: true
-allowBuilds: {}
+# wrangler (deploy only) pulls esbuild and workerd, whose install scripts only verify or optimize the platform binary that ships as an optional package: left off.
+allowBuilds:
+  esbuild: false
+  workerd: false
 
 # GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4 and GHSA-9j36-46c5-8qff in css-what (< 8.1.0), pulled only by svgo 4.1.0 through astro (build time). Drop once svgo requires >= 8.1.0.
 overrides:

@@ -41,8 +41,9 @@ flowchart LR
     term[Terminal / VS Code] -- ssh dojo --> lab
   end
   browser[Browser / PWA] -->|HTTPS| cf[CloudFront]
+  browser -->|marketing site| cfw[Cloudflare Workers<br/>static site]
   cli -->|HTTPS, CLI token| cf
-  cf -->|static| s3[(S3: site, app, installers)]
+  cf -->|static| s3[(S3: app, installers)]
   cf -->|/v1/*| api[API<br/>dojo-api, ECS]
   api --> db[(Postgres, RDS)]
   api --> bedrock[Bedrock<br/>hint button, reviews]
@@ -85,7 +86,7 @@ Each row says why for this project. Nothing is here because another Kibanya proj
 | Signed-in app | One React SPA, its own Vite build in `app/` served by Caddy at `/app` with an index.html fallback (it shares only the design tokens with Astro, no mounting), React Router, TanStack Query, xterm.js | The app keeps state across screens: the command palette (K1), the inbox bell (N1), the live check mirror and the exam clock must survive navigation. Per-page islands would reload them on every move. No SEO is needed behind sign-in. |
 | Live updates | Server-sent events (`GET /v1/stream`) from the API, `LISTEN/NOTIFY` between tasks | The web mirrors what the CLI reports (O3 "this page updates while you run it", L3 check results, H1 progress). One-way push is all that is needed; SSE passes CloudFront and the ALB without extra setup. Fallback: polling every 10 s. |
 | Browser terminal | xterm.js, WebSocket to the API, which streams it to the runner over mTLS; the runner opens SSH to the machine | Brief and design decision 2026-11-20. The runner holds the only route to the private machines; the API in front keeps the runner off the public edge (section 3.12, R23). |
-| Hosting, web and API | CloudFront in front of S3 (static) and an ALB (`/v1/*`, WebSocket); API on ECS Fargate (ARM) | All-in on AWS (decided 2026-11-20). Fargate: no host to patch. Not Lambda or App Runner: the API holds SSE and long-lived connections. One origin for site and API: no CORS, `SameSite` cookies just work, and the domain choice no longer constrains the design. The ALB accepts only CloudFront (managed prefix list plus a secret header). This choice does not depend on the parked one-shared-platform decision: everything here is Dojo's own account and is easy to move. |
+| Hosting, web and API | The marketing site on Cloudflare Workers static assets (ADR 0003); CloudFront in front of S3 (app, installers) and an ALB (`/v1/*`, WebSocket); API on ECS Fargate (ARM) | All-in on AWS (decided 2026-11-20). Fargate: no host to patch. Not Lambda or App Runner: the API holds SSE and long-lived connections. One origin for app and API: no CORS, `SameSite` cookies just work, and the domain choice no longer constrains the design. The ALB accepts only CloudFront (managed prefix list plus a secret header). This choice does not depend on the parked one-shared-platform decision: everything here is Dojo's own account and is easy to move. |
 | Region | `eu-south-2` (Spain) for both accounts, if Bedrock (and SES) are available there | Learners are in Spain; prices from the research (2026-11-19) match between the two regions for `t3.small`. Availability of the Bedrock model and SES in `eu-south-2` is not verified: M0b checks it. Fallback, decided now: Bedrock (and SES if needed) in `eu-west-1`, or the EU cross-region inference profile, with everything else staying in `eu-south-2`. |
 | Hosted machines | EC2 `t3.small` from a Packer AMI, private subnet, no public IP, no egress, no instance profile, IMDS off, separate account | Per-machine isolation, per-second billing, security groups enforced outside the guest. Measured cost about EUR 0.025 per hosted hour. Fly Machines, E2B and Hetzner were compared and lost on systemd, egress control or checker access (ledger 2026-11-20). See ADR 0001. |
 | Warm pool | A pool of running spare instances kept by the runner (1, 3, 10 at 100, 1,000, 10,000 active learners) | Cuts the 30 to 90 s start to a few seconds. About EUR 15 per spare instance per month; the pricing research says to cut it first if conversion stays low. Not the Auto Scaling warm pool: it keeps stopped instances and we do not use an Auto Scaling group. |
@@ -97,7 +98,7 @@ Each row says why for this project. Nothing is here because another Kibanya proj
 | Web analytics | PostHog Cloud EU, loaded only after consent | Confirmed 2026-11-20: EU hosting, consent first. A signed-out visitor's choice lives in a first-party cookie and fills `learners.analytics_consent` at sign-in only while it is null; a choice already on the account wins. The cookie is `dojo_analytics_consent`, value `granted` or `denied` (anything else reads as unknown, which means no tracking), host-only, `Path=/`, `Max-Age` one year, `SameSite=Lax`, `Secure` on https, set by us and never by a third party. No table and no new API route: the choice is a cookie plus the existing `learners.analytics_consent`. A signed-in learner sets it through the existing `PATCH /v1/me` `analytics_consent` field, and the sign-in callback copies the cookie onto the account while it is null, with a conditional `UPDATE ... WHERE analytics_consent IS NULL` so a concurrent PATCH is never overwritten; a failed copy is logged and never fails the sign-in. |
 | CLI telemetry | Our own `POST /v1/telemetry`, a table in our database, kept 12 months | The CLI must not talk to a third party. Opt-out with `dojo telemetry off`; events carry command names, results and timings, never files or output. Anonymous events are accepted, rate limited per IP; authenticated ones per learner. The nightly job deletes rows older than 12 months (`prune_telemetry()`, section 3.3). |
 | Infrastructure as code | OpenTofu in `infra/`, state in S3, GitHub OIDC for CI | Portable HCL with no long-lived AWS keys. |
-| Domain and accounts | `stackdojo.dev` (was `dojo.kyoten.dev`), kept a config value (`PUBLIC_ORIGIN`); an AWS Organization with an app account and a machines account, created in M0b | Decided 2026-11-20 that no code, cookie name or email template hardcodes the host. `stackdojo.dev` was registered and chosen on 2026-12-03; until it is wired, M0b runs on the CloudFront default domain. |
+| Domain and accounts | `stackdojo.dev` (was `dojo.kyoten.dev`), kept a config value (`PUBLIC_ORIGIN`); an AWS Organization with an app account and a machines account, created in M0b | Decided 2026-11-20 that no code, cookie name or email template hardcodes the host. `stackdojo.dev` was registered and chosen on 2026-12-03; the marketing site is served there from Cloudflare Workers since 2026-12-11 (ADR 0003), so the domain no longer waits for M0b. |
 | Environments | `pre` from M0b, `pro` created only at launch | Halves fixed cost until there are learners (the research estimates about USD 55 to 60 per environment). `pre` and `pro` are separate stacks (VPC, database, ECS) in the app account; the machines account holds the machine networks of both. Names are `pre` and `pro`, never "prod". |
 
 ### 1.2 Engineering bars (from the first commit)
@@ -214,7 +215,7 @@ One adapter, one endpoint family, two uses.
 | `pro` | Same shape in its own stack in the app account, real Stripe, warm pool sized to the active learners | Deploy on a release tag, created at launch |
 
 - API and runner are container images on ECR (pushed over GitHub OIDC); migrations run as a
-  one-off ECS task before each deploy; the site and app are synced to S3 and invalidated.
+  one-off ECS task before each deploy; the app is synced to S3 and invalidated; the marketing site deploys to Cloudflare Workers from `Web: Deploy` (ADR 0003).
 - Logs are JSON to CloudWatch with a request id that the 500 page (X2) shows. Metrics and alarms:
   request errors, machines running, exam start latency and failure rate (alarm over 2%, a kill
   trigger in the pricing research), hosted spend against revenue, Bedrock spend, SES bounces.
@@ -262,7 +263,8 @@ configuration and the adapter implementation chosen, never in the code that call
 | Piece | Production | Local stand-in | Not covered locally |
 |---|---|---|---|
 | Edge (site, `/v1/*`, WebSocket) | CloudFront, S3, ALB | Caddy in front of the web build and the API on `http://localhost:8080`, same single origin and path routing | CDN caching, TLS, the ALB-only-from-CloudFront rule |
-| Web and app | S3 static | Vite dev server for `make dev`, or the built static files served by Caddy | none |
+| Marketing site | Cloudflare Workers static assets | The built static files served by Caddy | Worker routing, `_headers` |
+| App | S3 static | Vite dev server for `make dev`, or the built static files served by Caddy | none |
 | API | ECS Fargate | The same container image | Fargate limits |
 | Operator service | ECS Fargate in a private subnet, desired count 0, reached by SSM port-forward | The same image as a compose service published only on `127.0.0.1:8090`, not behind Caddy, with its own fake-GitHub OAuth client | SSM, IAM and MFA, scaling to 0 |
 | Database | RDS Postgres | Postgres in a container, same major version, migrations run by a one-off service | RDS backups, failover |
@@ -4487,8 +4489,7 @@ Still open:
    `pass_review_required` is switched off.
 2. **Appeal window:** 7 days after publication is proposed; confirm, and who reviews when the operator
    is the one who confirmed the grade.
-3. **`stackdojo.dev`:** registered, replacing the earlier `kyoten.dev` plan. Needed for the domain step in M0b; until then M0b
-   runs on the CloudFront default domain.
+3. **`stackdojo.dev`:** registered, replacing the earlier `kyoten.dev` plan. The marketing site has been served there from Cloudflare Workers since 2026-12-11 (ADR 0003); the app and API domain step stays in M0b.
 4. **Tax before the first charge:** Stripe Tax, a merchant of record or a gestor, and the
    self-employment timing (pricing research, section 7).
 5. **Legal text (LG1) and the GDPR review** for learners aged 14 to 17 whose check output, and from M4
@@ -4514,11 +4515,11 @@ parallel (section 5).
   page, the API with `/v1/health`, Postgres and the migrations job; RustFS, Mailpit and the runner
   skeleton can follow in later PRs), `make dev`, a first `test:integration` and CI (`Web: Tests`,
   `API: Tests`). Needs no AWS account.
-- **M0b: Public "coming soon".** The AWS Organization with the app account and the machines
-  account, OpenTofu with `Infra: Plan`, GitHub OIDC, and S3 plus CloudFront serving a "coming soon"
-  Astro page on a public URL: the CloudFront default domain until `stackdojo.dev` is wired.
-  When it is, the domain step adds DNS and an ACM certificate in `us-east-1` (CloudFront needs it
-  there). Checks Bedrock and SES availability in `eu-south-2`. The ECS API, RDS, deploy to `pre`
+- **M0b: AWS foundation.** The "coming soon" Astro page is already public at `stackdojo.dev` on
+  Cloudflare Workers with "Coming soon" calls to action (ADR 0003, decided 2026-12-11), and the AWS
+  Activate application uses it. M0b adds the AWS Organization with the app account and the machines
+  account, OpenTofu with `Infra: Plan`, GitHub OIDC, and S3 plus CloudFront for the app and API;
+  their domain step adds an ACM certificate in `us-east-1` (CloudFront needs it there). Checks Bedrock and SES availability in `eu-south-2`. The ECS API, RDS, deploy to `pre`
   on merge, the operator service (private subnet, count 0, SSM port-forward only, nightly scale
   to 0, and one live probe of GitHub's `two_factor_authentication` field with the real admin OAuth
   App before it first runs) and the CLI release to S3 with the installer follow as the next small PRs of this

@@ -1,0 +1,141 @@
+name: 'Web: Deploy'
+
+on:
+  push:
+    branches:
+      - 'main'
+    paths:
+      - 'web/**'
+      - '.github/workflows/web-deploy.yml'
+  workflow_dispatch:
+
+# A deploy is never canceled halfway: the next run waits its turn.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  web-deploy:
+    if: github.repository == 'kibanyadev/dojo' && github.ref == 'refs/heads/main'
+    name: Deploy to Cloudflare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The Cloudflare secrets live in this environment, which only deploys from main.
+    environment: pro
+    permissions:
+      contents: read
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            nodejs.org:443
+            registry.npmjs.org:443
+            api.cloudflare.com:443
+            stackdojo.dev:443
+            www.stackdojo.dev:443
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: web/.nvmrc
+
+      # Corepack installs the pnpm pinned (with its hash) in web/package.json; wrangler is a pinned devDependency.
+      - name: Install dependencies
+        working-directory: web
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      # The public flag stays closed until the app is announced: flip PUBLIC_APP_OPEN here, in its own PR.
+      - name: Build
+        working-directory: web
+        env:
+          PUBLIC_APP_OPEN: 'false'
+          PUBLIC_ORIGIN: https://stackdojo.dev
+          ASTRO_TELEMETRY_DISABLED: '1'
+        run: pnpm build
+
+      # The closed build must not link to the app. grep exits 0 on a match, 1 on none, 2 on a tool error.
+      - name: Check the closed build has no app links
+        working-directory: web
+        run: |
+          rc=0
+          grep -rlF --include='*.html' 'href="/app' dist || rc=$?
+          case "$rc" in
+            1) echo "no /app links in the closed build" ;;
+            0) echo "the closed build links to /app" >&2; exit 1 ;;
+            *) echo "grep failed with exit code $rc" >&2; exit 1 ;;
+          esac
+
+      - name: Stamp the build
+        working-directory: web
+        run: printf '%s\n' "$GITHUB_SHA" > dist/version.txt
+
+      # Wrangler overwrites an existing DNS record or another Worker's custom domain without asking when it runs in CI.
+      - name: Check the hostnames are free or ours
+        working-directory: web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: >
+          scripts/cf-domain-preflight.sh stackdojo.dev
+          stackdojo.dev=dojo-web
+          www.stackdojo.dev=dojo-web-www-redirect
+
+      - name: Deploy the site
+        working-directory: web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: pnpm exec wrangler deploy
+
+      - name: Deploy the www redirect
+        working-directory: web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: pnpm exec wrangler deploy --config wrangler.www.jsonc
+
+      # A new custom domain can take a minute to get its certificate, hence the retries.
+      - name: Smoke test
+        run: |
+          curl_opts=(--silent --connect-timeout 10 --max-time 20)
+          ok=0
+          for i in $(seq 1 8); do
+            body=$(curl "${curl_opts[@]}" --fail --header 'Cache-Control: no-cache' "https://stackdojo.dev/version.txt?sha=${GITHUB_SHA}") || body=''
+            [ "$body" = "$GITHUB_SHA" ] && { ok=1; break; }
+            echo "apex: version '${body}', want '${GITHUB_SHA}', attempt $i of 8"
+            sleep 15
+          done
+          [ "$ok" = 1 ] || { echo "apex does not serve this build" >&2; exit 1; }
+          curl "${curl_opts[@]}" --fail --output /dev/null https://stackdojo.dev/ || { echo "apex root did not return 2xx" >&2; exit 1; }
+          for i in $(seq 1 8); do
+            if curl "${curl_opts[@]}" --dump-header headers.txt --output /dev/null 'https://www.stackdojo.dev/x?y=1'; then
+              code=$(awk 'NR==1 {print $2}' headers.txt)
+              location=$(tr -d '\r' < headers.txt | awk 'tolower($1)=="location:" {print $2}')
+              [ "$code" = "301" ] && [ "$location" = "https://stackdojo.dev/x?y=1" ] && exit 0
+              echo "www: got '$code' to '$location', attempt $i of 8"
+            else
+              echo "www: curl failed, attempt $i of 8"
+            fi
+            sleep 15
+          done
+          echo "www did not return 301 to https://stackdojo.dev/x?y=1" >&2
+          exit 1
