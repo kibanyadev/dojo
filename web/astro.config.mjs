@@ -18,6 +18,8 @@ export default defineConfig({
     schema: {
       // The public host is configuration, never page code (technical design 1.1).
       PUBLIC_ORIGIN: envField.string({ context: 'client', access: 'public', default: 'http://localhost:8080' }),
+      // Build-time switch: false swaps every app call to action for a "Coming soon" label.
+      PUBLIC_APP_OPEN: envField.boolean({ context: 'client', access: 'public', default: true }),
     },
   },
 });
