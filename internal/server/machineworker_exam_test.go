@@ -30,7 +30,7 @@ func examTestBundle(t *testing.T) ([]byte, repo.ExamBundleRef) {
 	var raw bytes.Buffer
 	gz := gzip.NewWriter(&raw)
 	tw := tar.NewWriter(gz)
-	for _, f := range []struct{ name, body string }{{"setup.sh", "#!/bin/sh\necho EXAM\n"}, {"checks/a.sh", "#!/bin/sh\n"}} {
+	for _, f := range []struct{ name, body string }{{"setup.sh", "#!/bin/sh\necho EXAM\n"}, {"checks/checks.yaml", "checks: []\n"}} {
 		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o755, Size: int64(len(f.body)), Typeflag: tar.TypeReg}); err != nil {
 			t.Fatal(err)
 		}

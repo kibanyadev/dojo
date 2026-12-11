@@ -16,6 +16,7 @@
 !cmd/dojo-catalog-load
 !internal/catalog
 !internal/exam/limits
+!internal/exam/checks
 !internal/exam/eligibility
 !internal/exam/score
 !internal/catalogload

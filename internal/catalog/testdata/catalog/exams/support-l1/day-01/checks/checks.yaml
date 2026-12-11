@@ -1,0 +1,12 @@
+watch: [/etc/exam-fixture/printer.conf]
+checks:
+  - id: queue-ready
+    item: fixes
+    label: "The printer queue is no longer stuck"
+    path: /etc/exam-fixture/printer.conf
+    text: {has_line: "queue=ready"}
+  - id: conf-perms
+    item: fixes
+    label: "printer.conf kept its owner and mode"
+    path: /etc/exam-fixture/printer.conf
+    is: {type: file, owner: root, group: root, mode: "0644"}

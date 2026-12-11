@@ -9,7 +9,7 @@ import (
 )
 
 // BuildExamBundle validates the exam variant <role>/<variant> in the tree and builds its bundle:
-// setup.sh and the optional checks/ tree, nothing else (variant.yaml holds the rubrics and the
+// setup.sh and checks/ (checks.yaml and baseline.json), nothing else (variant.yaml holds the rubrics and the
 // learner-facing text, and stays out). The rules are those of BuildBundle: reproducible bytes,
 // LF line endings for setup.sh, links and devices refused, the same caps. Its key is under exams/.
 func BuildExamBundle(tree fs.FS, id string) (*Bundle, error) {

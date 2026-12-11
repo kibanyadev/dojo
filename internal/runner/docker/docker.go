@@ -15,6 +15,8 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -65,7 +67,13 @@ const (
 	maxNanoCPUs = 4_000_000_000
 	scopeLabel  = "dojo.scope"
 	machineNet  = "10.213.0.0/16"
+	// StopGrace is how long a stop waits for a clean shutdown before the daemon kills the container.
+	StopGrace   = 30 * time.Second
+	stopTimeout = StopGrace + 15*time.Second
 )
+
+// StatePaths are the machine paths kept on named volumes, in mount order (R70).
+var StatePaths = []string{"/etc", "/var", "/srv", "/home", "/root", "/opt", "/usr/local"}
 
 func validImage(ref string) error {
 	ok := imageRE.MatchString(ref) && !strings.Contains(ref, "..")
@@ -98,27 +106,30 @@ func within(v, max int64) bool { return v > 0 && v <= max }
 type call struct {
 	method, path string
 	re           *regexp.Regexp
+	timeout      time.Duration // zero means Client.Timeout
 }
 
 var (
-	imageInspect  = call{"GET", "/images/%s/json", imageRE}
-	netCreate     = call{"POST", "/networks/create", nil}
-	netList       = call{"GET", "/networks", nil}
-	netInspect    = call{"GET", "/networks/%s", machineRE}
-	netConnect    = call{"POST", "/networks/%s/connect", machineRE}
-	netDisconnect = call{"POST", "/networks/%s/disconnect", machineRE}
-	netRemove     = call{"DELETE", "/networks/%s", machineRE}
-	volCreate     = call{"POST", "/volumes/create", nil}
-	volRemove     = call{"DELETE", "/volumes/%s", machineRE}
-	volList       = call{"GET", "/volumes", nil}
-	ctrCreate     = call{"POST", "/containers/create", nil}
-	ctrStart      = call{"POST", "/containers/%s/start", nameRE}
-	ctrInspect    = call{"GET", "/containers/%s/json", nameRE}
-	ctrUpdate     = call{"POST", "/containers/%s/update", nameRE}
-	ctrArchive    = call{"PUT", "/containers/%s/archive", nameRE}
-	ctrRemove     = call{"DELETE", "/containers/%s", nameRE}
-	ctrList       = call{"GET", "/containers/json", nil}
-	allowed       = []call{imageInspect, netCreate, netList, netInspect, netConnect, netDisconnect, netRemove,
+	imageInspect  = call{"GET", "/images/%s/json", imageRE, 0}
+	netCreate     = call{"POST", "/networks/create", nil, 0}
+	netList       = call{"GET", "/networks", nil, 0}
+	netInspect    = call{"GET", "/networks/%s", machineRE, 0}
+	netConnect    = call{"POST", "/networks/%s/connect", machineRE, 0}
+	netDisconnect = call{"POST", "/networks/%s/disconnect", machineRE, 0}
+	netRemove     = call{"DELETE", "/networks/%s", machineRE, 0}
+	volCreate     = call{"POST", "/volumes/create", nil, 0}
+	volRemove     = call{"DELETE", "/volumes/%s", machineRE, 0}
+	volList       = call{"GET", "/volumes", nil, 0}
+	volInspect    = call{"GET", "/volumes/%s", machineRE, 0}
+	ctrCreate     = call{"POST", "/containers/create", nil, 0}
+	ctrStart      = call{"POST", "/containers/%s/start", nameRE, 0}
+	ctrInspect    = call{"GET", "/containers/%s/json", nameRE, 0}
+	ctrUpdate     = call{"POST", "/containers/%s/update", nameRE, 0}
+	ctrArchive    = call{"PUT", "/containers/%s/archive", nameRE, 0}
+	ctrRemove     = call{"DELETE", "/containers/%s", nameRE, 0}
+	ctrList       = call{"GET", "/containers/json", nil, 0}
+	ctrStop       = call{"POST", "/containers/%s/stop", nameRE, stopTimeout}
+	allowed       = []call{ctrStop, volInspect, imageInspect, netCreate, netList, netInspect, netConnect, netDisconnect, netRemove,
 		volCreate, volRemove, volList, ctrCreate, ctrStart, ctrInspect, ctrUpdate, ctrArchive, ctrRemove, ctrList}
 )
 
@@ -155,7 +166,11 @@ func (c *Client) do(ctx context.Context, k call, id string, q url.Values, body i
 		}
 		path = fmt.Sprintf(k.path, id)
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
+	to := c.Timeout
+	if k.timeout > to {
+		to = k.timeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()
 	u := "http://docker/" + apiVersion + path
 	if len(q) > 0 {
@@ -297,8 +312,14 @@ func (c *Client) VolumeCreate(ctx context.Context, name string, labels map[strin
 
 // Volume is a row of the volume list.
 type Volume struct {
-	Name   string
-	Labels map[string]string
+	Name      string
+	Labels    map[string]string
+	CreatedAt string
+}
+
+// VolumeInspect returns one volume.
+func (c *Client) VolumeInspect(ctx context.Context, name string) (v Volume, err error) {
+	return v, c.do(ctx, volInspect, name, nil, nil, &v)
 }
 
 // VolumeList lists the volumes carrying every given label filter; at least one is required.
@@ -317,14 +338,17 @@ func (c *Client) VolumeRemove(ctx context.Context, name string) error {
 	return c.do(ctx, volRemove, name, nil, nil, nil)
 }
 
+// VolumeMount mounts the named volume Name (dojo-m-*) at Path, one of StatePaths.
+type VolumeMount struct{ Name, Path string }
+
 // MachineSpec is everything a caller may choose about a machine container. The client builds the
 // whole host config itself from 3.11's constants: no field here reaches privileges, capabilities,
 // security options, mounts, ports, host entries or the network mode.
 type MachineSpec struct {
-	Name, Image string // Name matches dojo-*
-	Network     string // the machine's own network, matches dojo-m-*
-	Volume      string // the /etc state volume, matches dojo-m-*
-	Memory      int64  // bytes, swap is set equal
+	Name, Image string        // Name matches dojo-*
+	Network     string        // the machine's own network, matches dojo-m-*
+	Volumes     []VolumeMount // the state volumes, one per StatePaths entry at most
+	Memory      int64         // bytes, swap is set equal
 	PidsLimit   int64
 	NanoCPUs    int64
 	Labels      map[string]string // must carry dojo.scope
@@ -334,18 +358,31 @@ type MachineSpec struct {
 var machineCaps = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETPCAP",
 	"NET_BIND_SERVICE", "SYS_CHROOT", "AUDIT_WRITE", "SETFCAP"}
 
+type vm struct{ Type, Source, Target string }
+
 // ContainerCreate creates (does not start) a machine container and returns its id.
 func (c *Client) ContainerCreate(ctx context.Context, m MachineSpec) (string, error) {
 	for _, e := range []error{validName(machineRE, "name", m.Name), validName(machineRE, "network", m.Network),
-		validName(machineRE, "volume", m.Volume), validImage(m.Image), needScope(m.Labels)} {
+		validImage(m.Image), needScope(m.Labels)} {
 		if e != nil {
 			return "", e
 		}
 	}
+	mounts := make([]vm, 0, len(m.Volumes))
+	seen := map[string]bool{}
+	for _, v := range m.Volumes {
+		if err := validName(machineRE, "volume", v.Name); err != nil {
+			return "", err
+		}
+		if !slices.Contains(StatePaths, v.Path) || seen[v.Path] {
+			return "", fmt.Errorf("%w: mount path %q", ErrInvalid, v.Path)
+		}
+		seen[v.Path] = true
+		mounts = append(mounts, vm{"volume", v.Name, v.Path})
+	}
 	if !within(m.Memory, maxMemory) || !within(m.PidsLimit, maxPids) || !within(m.NanoCPUs, maxNanoCPUs) {
 		return "", fmt.Errorf("%w: limits out of range", ErrInvalid)
 	}
-	type vm struct{ Type, Source, Target string }
 	type host struct {
 		NetworkMode          string
 		CapDrop, CapAdd      []string
@@ -367,7 +404,7 @@ func (c *Client) ContainerCreate(ctx context.Context, m MachineSpec) (string, er
 		NetworkMode: m.Network, CapDrop: []string{"ALL"}, CapAdd: machineCaps, CgroupnsMode: "private",
 		SecurityOpt: []string{"writable-cgroups=true"},
 		Tmpfs:       map[string]string{"/run": "rw,nosuid,nodev,noexec", "/run/lock": "rw,nosuid,nodev,noexec", "/tmp": "rw,nosuid,nodev"},
-		Mounts:      []vm{{"volume", m.Volume, "/etc"}},
+		Mounts:      mounts,
 		PidsLimit:   m.PidsLimit, Memory: m.Memory, MemorySwap: m.Memory, NanoCpus: m.NanoCPUs}}
 	var r struct{ Id string }
 	err := c.do(ctx, ctrCreate, "", url.Values{"name": {m.Name}}, js(b), &r)
@@ -427,6 +464,15 @@ func (c *Client) ContainerArchive(ctx context.Context, id, dir string, tar io.Re
 		return fmt.Errorf("%w: path %q", ErrInvalid, dir)
 	}
 	return c.do(ctx, ctrArchive, id, url.Values{"path": {dir}}, tar, nil)
+}
+
+// ContainerStop stops a container, forced off after StopGrace; already stopped is success.
+func (c *Client) ContainerStop(ctx context.Context, id string) error {
+	err := c.do(ctx, ctrStop, id, url.Values{"t": {strconv.Itoa(int(StopGrace / time.Second))}}, nil, nil)
+	if e := (*APIError)(nil); errors.As(err, &e) && e.Status == http.StatusNotModified {
+		return nil
+	}
+	return err
 }
 
 // ContainerRemove force-removes a container; its anonymous volumes and named ones stay.

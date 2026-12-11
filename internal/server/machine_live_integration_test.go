@@ -117,6 +117,15 @@ func scopeObjects(t *testing.T, kind string) []string {
 	return strings.Fields(string(out))
 }
 
+// machineIDOfObject returns the runner id in a machine object's name: dojo-m-<uuid>, with a volume's suffix after it.
+func machineIDOfObject(name string) (string, bool) {
+	id, ok := strings.CutPrefix(name, "dojo-m-")
+	if !ok || len(id) < 36 {
+		return "", false
+	}
+	return id[:36], true
+}
+
 func dockerExec(t *testing.T, name string, cmd ...string) string {
 	t.Helper()
 	out, err := exec.Command("docker", append([]string{"exec", name}, cmd...)...).CombinedOutput()
