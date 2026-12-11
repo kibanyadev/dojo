@@ -40,6 +40,14 @@ defend:
   - Three?
 `
 
+const validChecks = `checks:
+  - id: conf-gone
+    item: fixes
+    label: The stuck job file is gone
+    path: /var/spool/stuck
+    absent: true
+`
+
 func TestParseExam(t *testing.T) {
 	e, err := catalog.ParseExam("exams/support-l1/exam.yaml", []byte(validExam))
 	if err != nil {
@@ -203,6 +211,7 @@ func examTree() fstest.MapFS {
 	m["exams/support-l1/exam.yaml"] = &fstest.MapFile{Data: []byte(validExam)}
 	m["exams/support-l1/day-01/variant.yaml"] = &fstest.MapFile{Data: []byte(validVariant)}
 	m["exams/support-l1/day-01/setup.sh"] = &fstest.MapFile{Data: []byte("#!/bin/sh\n")}
+	m["exams/support-l1/day-01/checks/checks.yaml"] = &fstest.MapFile{Data: []byte(validChecks)}
 	return m
 }
 
@@ -223,6 +232,7 @@ func TestLoadAllowsARoleWithAnExamAndNoVariant(t *testing.T) {
 	m := examTree()
 	delete(m, "exams/support-l1/day-01/variant.yaml")
 	delete(m, "exams/support-l1/day-01/setup.sh")
+	delete(m, "exams/support-l1/day-01/checks/checks.yaml")
 	c, err := catalog.Load(m)
 	if err != nil {
 		t.Fatal(err)
