@@ -102,7 +102,7 @@ test-integration:
 # server proxies /v1 to the edge and /app to Vite, so page, API and SPA share one origin as behind
 # Caddy. With a terminal, leaving Astro also stops Vite; without one, `make down` does.
 dev:
-	@node --version 2>/dev/null | grep -qx 'v$(NODE_VERSION)' || \
+	@node --version 2>/dev/null | grep -q '^v$(NODE_VERSION)\.' || \
 		{ echo "make dev needs Node $(NODE_VERSION) (web/.nvmrc); with fnm: fnm install && fnm use"; exit 1; }
 	$(DEV_COMPOSE) up -d --build --wait
 	cd web && corepack pnpm install --frozen-lockfile

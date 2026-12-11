@@ -1,4 +1,4 @@
-// Apex site: static assets from the Astro build. The account id comes from CLOUDFLARE_ACCOUNT_ID, never from this file.
+// Apex site: static assets from the Astro build, deployed by Workers Builds (ADR 0003). No account id here: Workers Builds knows it.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "dojo-web",

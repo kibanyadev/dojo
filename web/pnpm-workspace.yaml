@@ -1,6 +1,6 @@
 # Dependency install scripts stay off: nothing here needs one. Add an entry only with a reason.
 strictDepBuilds: true
-# wrangler (deploy only) pulls esbuild and workerd, whose install scripts only verify or optimize the platform binary that ships as an optional package: left off.
+# wrangler (Workers Builds deploy only) pulls esbuild and workerd, whose install scripts only verify or optimize the platform binary that ships as an optional package: left off.
 allowBuilds:
   esbuild: false
   workerd: false

@@ -215,7 +215,7 @@ One adapter, one endpoint family, two uses.
 | `pro` | Same shape in its own stack in the app account, real Stripe, warm pool sized to the active learners | Deploy on a release tag, created at launch |
 
 - API and runner are container images on ECR (pushed over GitHub OIDC); migrations run as a
-  one-off ECS task before each deploy; the app is synced to S3 and invalidated; the marketing site deploys to Cloudflare Workers from `Web: Deploy` (ADR 0003).
+  one-off ECS task before each deploy; the app is synced to S3 and invalidated; the marketing site is built and deployed by Cloudflare Workers Builds on a push to `main` (ADR 0003).
 - Logs are JSON to CloudWatch with a request id that the 500 page (X2) shows. Metrics and alarms:
   request errors, machines running, exam start latency and failure rate (alarm over 2%, a kill
   trigger in the pricing research), hosted spend against revenue, Bedrock spend, SES bounces.
