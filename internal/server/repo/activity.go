@@ -33,11 +33,20 @@ func (s *Store) OpenHostedSession(ctx context.Context, runnerID string, first, l
 		return false, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// Lock order (3.13): the learner before the machine, as delete_learner takes them. The learner is read without a
+	// lock, locked KEY SHARE, and the row is then locked and checked against that learner.
 	var id, org, learner pgtype.UUID
 	var started time.Time
-	err = tx.QueryRow(ctx, `SELECT m.id, m.org_id, m.learner_id, least(greatest($2::timestamptz, coalesce(m.ready_at, clock_timestamp())), clock_timestamp())
-FROM machines m WHERE m.runner_id = $1::uuid AND m.kind = 'lab' AND m.state = 'ready' AND m.learner_id IS NOT NULL
-FOR UPDATE OF m`, runnerID, first).Scan(&id, &org, &learner, &started)
+	err = tx.QueryRow(ctx, `SELECT learner_id FROM machines WHERE runner_id = $1::uuid AND kind = 'lab' AND state = 'ready' AND learner_id IS NOT NULL`, runnerID).Scan(&learner)
+	if err == nil {
+		var one int
+		err = tx.QueryRow(ctx, `SELECT 1 FROM learners WHERE id = $1 FOR KEY SHARE`, learner).Scan(&one)
+	}
+	if err == nil {
+		err = tx.QueryRow(ctx, `SELECT m.id, m.org_id, least(greatest($2::timestamptz, coalesce(m.ready_at, clock_timestamp())), clock_timestamp())
+FROM machines m WHERE m.runner_id = $1::uuid AND m.kind = 'lab' AND m.state = 'ready' AND m.learner_id = $3
+FOR UPDATE OF m`, runnerID, first, learner).Scan(&id, &org, &started)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Free this connection first: the exam path opens its own transaction.
 		_ = tx.Rollback(context.WithoutCancel(ctx))
