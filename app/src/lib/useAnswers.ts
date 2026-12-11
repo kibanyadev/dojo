@@ -12,6 +12,8 @@ export interface AnswerOptions {
   onSignedOut: () => void;
   /** The request that saves one box; the exam answers by default, or the defend answers. */
   save?: (code: string, body: string, keepalive: boolean) => Promise<SaveResult>;
+  /** A box whose UTF-8 length passes this is never sent; `tooLong` says so. */
+  maxBytes?: number;
 }
 
 export const DEBOUNCE_MS = 2000;
@@ -30,7 +32,7 @@ const KEEPALIVE_BUDGET = 60000;
  * The server's text only seeds a box that has no draft yet.
  * A 409 `exam_not_running` holds the drafts and calls `onStopped`; it clears when a pause ends, and the drafts are sent again.
  */
-export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSignedOut, save }: AnswerOptions) {
+export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSignedOut, save, maxBytes }: AnswerOptions) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<Record<string, string>>({});
   const [states, setStates] = useState<Record<string, SaveState>>({});
@@ -52,10 +54,13 @@ export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSi
   const blockedRef = useRef(false);
   const signedOut = useRef(false);
   const gone = useRef(false);
+  const maxRef = useRef(maxBytes);
+  const over = useCallback((text: string | undefined) => maxRef.current !== undefined && text !== undefined && new TextEncoder().encode(text).length > maxRef.current, []);
 
   useEffect(() => {
     seedRef.current = seed;
     hooks.current = { onStopped, onSignedOut, save };
+    maxRef.current = maxBytes;
   });
 
   const again = useRef<(code: string, mode: 'timed' | 'now' | 'unload') => Promise<void>>(async () => {});
@@ -71,7 +76,7 @@ export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSi
 
   const run = useCallback(async (code: string, mode: 'timed' | 'now' | 'unload'): Promise<void> => {
     clearTimeout(timers.current[code]);
-    if (halted() || rejected.current.has(code) || !dirty(code)) return;
+    if (halted() || rejected.current.has(code) || !dirty(code) || over(latest.current[code])) return;
     const pending = flying.current.get(code);
     if (pending) {
       if (mode === 'now') {
@@ -132,7 +137,7 @@ export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSi
     inflight.current[code] = body;
     flying.current.set(code, request);
     return request;
-  }, [dirty, halted, tokenWait]);
+  }, [dirty, halted, tokenWait, over]);
 
   useEffect(() => {
     again.current = run;
@@ -193,5 +198,5 @@ export function useAnswers(seed: Record<string, Seed>, { paused, onStopped, onSi
     .at(-1);
   // After a flush, a box still differing from what the server holds, or one the server refused, did not save.
   const unsaved = useCallback(() => Object.keys(latest.current).some((c) => rejected.current.has(c) || dirty(c)), [dirty]);
-  return { value: (code: string) => drafts[code] ?? seed[code]?.body ?? '', change, flush, flushAll, unsaved, state: (code: string) => states[code], savedAt, lastSaved, stopped: blocked };
+  return { value: (code: string) => drafts[code] ?? seed[code]?.body ?? '', change, flush, flushAll, unsaved, state: (code: string) => states[code], tooLong: (code: string) => over(drafts[code]), savedAt, lastSaved, stopped: blocked };
 }
