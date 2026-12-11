@@ -36,7 +36,7 @@ the order, the target dates and the status. Tracked on the [kibanyadev GitHub Pr
 | M6b | Checker spike, outside-the-guest checks, rubric, passes pending review, operator A1 review queue, appeals | 2027-02-28 | |
 | M7 | AI hint button on the local AI stand-in, caps and output guard | 2027-03-07 | |
 | M8 | Stripe in test mode (live keys after the tax decision and the GDPR review); operator comps | 2027-03-14 | |
-| M0b | AWS: Organization with two accounts, OpenTofu, OIDC, CloudFront, ECS, RDS, `pre`, the private operator service, CLI installer, Packer AMI, EC2 backend and isolation test (out of M5a), Bedrock and SES region checks, the Bedrock review adapter (moved from M4), spend alarms; first publish the site, then apply for AWS Activate Founders (one application for Kibanya) before creating the accounts | 2027-03-21 | |
+| M0b | AWS: Organization with two accounts, OpenTofu, OIDC, CloudFront for the app and API, ECS, RDS, `pre`, the private operator service, CLI installer, Packer AMI, EC2 backend and isolation test (out of M5a), Bedrock and SES region checks, the Bedrock review adapter (moved from M4), spend alarms; the site is published first on Cloudflare Workers at stackdojo.dev with "Coming soon" calls to action (ADR 0003), then apply for AWS Activate Founders (one application for Kibanya) before creating the accounts | 2027-03-21 | |
 | M9 | Launch: `pro`, domain, SES production access, legal text, live Stripe, a11y and UX fixes, first school | 2027-03-28 | |
 
 ## Content track (in parallel)

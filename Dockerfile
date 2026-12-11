@@ -145,7 +145,7 @@ ENTRYPOINT ["/goose"]
 CMD ["up"]
 
 FROM ${NODE_IMAGE} AS build-web
-# Same pnpm as web/package.json (corepack checks its hash); keep both Node pins in step with web/.nvmrc and app/.nvmrc.
+# Same pnpm as web/package.json (corepack checks its hash); keep both Node pins in step with app/.nvmrc and on the web/.nvmrc major.
 ENV ASTRO_TELEMETRY_DISABLED=1
 ARG PUBLIC_ORIGIN=http://localhost:8080
 ENV PUBLIC_ORIGIN=${PUBLIC_ORIGIN}
