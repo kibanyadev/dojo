@@ -551,6 +551,20 @@ type SystemFlag struct {
 	UpdatedAt pgtype.Timestamptz
 }
 
+type TeardownJob struct {
+	ID         pgtype.UUID
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
+	Kind       string
+	ResourceID string
+	AttemptID  pgtype.UUID
+	DetachedAt pgtype.Timestamptz
+	Tries      int32
+	NextAt     pgtype.Timestamptz
+	LastError  pgtype.Text
+	DoneAt     pgtype.Timestamptz
+}
+
 type TelemetryEvent struct {
 	ID         pgtype.UUID
 	OrgID      pgtype.UUID
