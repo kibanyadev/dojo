@@ -64,6 +64,7 @@ type Config struct {
 	Log              *slog.Logger
 	HandshakeTimeout time.Duration // default 10 s
 	KeepAlive        time.Duration // default 30 s
+	StartTimeout     time.Duration // reply wait for a forwarded request; default 15 s
 	Limits           Limits        // R42; zero fields take the contract values
 	Now              func() time.Time
 }
@@ -91,6 +92,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.HandshakeTimeout <= 0 {
 		cfg.HandshakeTimeout = 10 * time.Second
+	}
+	if cfg.StartTimeout <= 0 {
+		cfg.StartTimeout = 15 * time.Second
 	}
 	if cfg.KeepAlive <= 0 {
 		cfg.KeepAlive = keepAliveEvery
@@ -234,7 +238,7 @@ func (s *Server) session(ctx context.Context, sc *ssh.ServerConn, chans <-chan s
 			go func() {
 				defer wg.Done()
 				s.cfg.Tracker.Input(id, 1)
-				proxyChannel(nch, onward, s.cfg.Tracker, id, func() { open.Add(-1) })
+				proxyChannel(nch, onward, s.cfg.Tracker, id, s.cfg.StartTimeout, func() { open.Add(-1) })
 			}()
 		}
 	}

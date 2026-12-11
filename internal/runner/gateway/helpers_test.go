@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +41,8 @@ type fakeMachine struct {
 	reqs        []string
 	pty         ptyReq
 	conn        []ssh.Conn
-	rejectStart bool // refuse shell and exec
+	rejectStart bool          // refuse shell and exec
+	got         chan struct{} // one send per silent start received
 }
 
 func (m *fakeMachine) seen(typ string) int {
@@ -65,7 +67,7 @@ func (m *fakeMachine) dropConnections() {
 
 func startMachine(t *testing.T) *fakeMachine {
 	t.Helper()
-	m := &fakeMachine{}
+	m := &fakeMachine{got: make(chan struct{}, 64)}
 	cfg := &ssh.ServerConfig{NoClientAuth: true}
 	cfg.AddHostKey(newSigner(t))
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -123,9 +125,16 @@ func (m *fakeMachine) serve(ch ssh.Channel, reqs <-chan *ssh.Request) {
 				m.shell(ch, r)
 				continue
 			}
-			_ = r.Reply(true, nil)
 			var s oneString
 			_ = ssh.Unmarshal(r.Payload, &s)
+			if s.S == "silent" { // a wedged sshd: the channel is accepted and the start is never answered
+				select {
+				case m.got <- struct{}{}:
+				default:
+				}
+				continue
+			}
+			_ = r.Reply(true, nil)
 			if s.S == "hang" { // like sshd with a command and no pty: the channel stays open after the learner's close
 				continue
 			}
@@ -147,6 +156,7 @@ type fakeControl struct {
 	err     error
 	reads   int
 	machine *fakeMachine
+	wrap    func(net.Conn) net.Conn // wraps the onward connection when set
 }
 
 func (c *fakeControl) ReadFile(_ context.Context, _, _, path string) ([]byte, error) {
@@ -160,7 +170,49 @@ func (c *fakeControl) ReadFile(_ context.Context, _, _, path string) ([]byte, er
 }
 
 func (c *fakeControl) Dial(_ context.Context, _, _ string) (*ssh.Client, error) {
-	return ssh.Dial("tcp", c.machine.addr, &ssh.ClientConfig{User: "root", HostKeyCallback: ssh.InsecureIgnoreHostKey()}) //nolint:gosec // in-process test machine
+	cfg := &ssh.ClientConfig{User: "root", HostKeyCallback: ssh.InsecureIgnoreHostKey()} //nolint:gosec // in-process test machine
+	if c.wrap == nil {
+		return ssh.Dial("tcp", c.machine.addr, cfg)
+	}
+	nc, err := net.Dial("tcp", c.machine.addr)
+	if err != nil {
+		return nil, err
+	}
+	sc, chans, reqs, err := ssh.NewClientConn(c.wrap(nc), c.machine.addr, cfg)
+	if err != nil {
+		_ = nc.Close()
+		return nil, err
+	}
+	return ssh.NewClient(sc, chans, reqs), nil
+}
+
+// freezable is an onward connection that can stop delivering what the machine sends, as a machine that never answers
+// does: the gateway sees no reply and no acknowledgment of a channel close. x/crypto's fake always acks, so this is
+// the only way to reproduce one.
+type freezable struct {
+	net.Conn
+	frozen atomic.Bool
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newFreezable(c net.Conn) *freezable { return &freezable{Conn: c, closed: make(chan struct{})} }
+
+func (f *freezable) Read(p []byte) (int, error) {
+	n, err := f.Conn.Read(p)
+	for f.frozen.Load() {
+		select {
+		case <-f.closed:
+			return 0, io.EOF
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	return n, err
+}
+
+func (f *freezable) Close() error {
+	f.once.Do(func() { close(f.closed) })
+	return f.Conn.Close()
 }
 
 func (c *fakeControl) readCount() int { c.mu.Lock(); defer c.mu.Unlock(); return c.reads }

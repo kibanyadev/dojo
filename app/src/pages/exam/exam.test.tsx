@@ -665,6 +665,21 @@ describe('R3 before the clock starts', () => {
     expect(text()).not.toContain('clock not started');
   });
 
+  it('keeps the same terminal across the clock start when the machine item has another code', async () => {
+    currentAttempt = notStarted();
+    await mount('/exam/support-l1/day');
+    await until(() => FakeES.all.length > 0);
+    const mounts = term.mounts;
+    const first = container.querySelector('[data-testid=terminal]');
+    const parts = [{ ...dayParts[0]!, items: [{ code: 'shell', kind: 'machine', title: 'The shell' }, ...dayParts[0]!.items.filter((i) => i.kind === 'rubric')] }, dayParts[1]!];
+    currentAttempt = running(3600, { parts: parts as ExamAttempt['parts'] });
+    act(() => FakeES.all[0]!.emit('exam'));
+    await until(() => timer() !== '', 400);
+    expect(text()).toContain('The shell');
+    expect(container.querySelector('[data-testid=terminal]')).toBe(first);
+    expect(term.mounts).toBe(mounts);
+  });
+
   it('polls while the machine is ready and the clock is not started', () => {
     expect(examPollInterval(notStarted())).toBe(3000);
     expect(examPollInterval(notStarted('preparing'))).toBe(false);
