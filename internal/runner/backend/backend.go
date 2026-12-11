@@ -10,8 +10,17 @@ import (
 	"github.com/google/uuid"
 )
 
-// ErrNotSupported is returned by calls a backend does not implement yet (Stop, DetachDisk, CheckDisk until M6b).
+// ErrNotSupported is returned by calls a backend does not implement yet (CheckDisk until M6b PR 6).
 var ErrNotSupported = errors.New("backend: not supported")
+
+var (
+	ErrNotStopped = errors.New("backend: the instance is still running")
+	ErrInUse      = errors.New("backend: the disk's instance still exists")
+	ErrNotFound   = errors.New("backend: no such instance or disk")
+)
+
+// StopGrace is how long Stop waits for a clean shutdown before it forces the instance off.
+const StopGrace = 30 * time.Second
 
 // ErrKindMismatch is returned by Create when a machine already runs under the id with another kind.
 var ErrKindMismatch = errors.New("backend: a machine of another kind exists under this id")
@@ -61,9 +70,14 @@ type ExecResult struct {
 	Duration time.Duration
 }
 
-// Disk, CheckRequest and CheckResult are placeholders for the M6b exam checker; later milestones add fields.
+// Disk is a detached exam disk: ID is the machine's runner_id on every backend (R72).
+type Disk struct {
+	ID         string
+	DetachedAt time.Time
+}
+
+// CheckRequest and CheckResult are placeholders for the M6b checker (PR 6).
 type (
-	Disk         struct{ ID string }
 	CheckRequest struct{}
 	CheckResult  struct{}
 )
@@ -78,9 +92,18 @@ type Backend interface {
 	Assign(ctx context.Context, inst Instance, owner Owner) error
 	// Exec runs a script as root over the control SSH and returns its exit code and output tail.
 	Exec(ctx context.Context, inst Instance, req ExecRequest) (ExecResult, error)
-	Stop(ctx context.Context, inst Instance) error                                // M6b; ErrNotSupported until then
-	DetachDisk(ctx context.Context, inst Instance) (Disk, error)                  // M6b
-	CheckDisk(ctx context.Context, d Disk, req CheckRequest) (CheckResult, error) // M6b
+	// Stop shuts the instance down, forced off after StopGrace; nil when it is already stopped.
+	// ErrNotFound when the instance is gone.
+	Stop(ctx context.Context, inst Instance) error
+	// DetachDisk takes a stopped exam instance's state out of its lifetime, so Destroy leaves it;
+	// idempotent. ErrNotStopped while it runs, ErrKindMismatch for a lab, ErrNotFound when gone.
+	DetachDisk(ctx context.Context, inst Instance) (Disk, error)
+	CheckDisk(ctx context.Context, d Disk, req CheckRequest) (CheckResult, error) // M6b PR 6
+	// DeleteDisk removes a machine's disk, detached or not; nil when nothing is left, ErrInUse while its
+	// instance exists.
+	DeleteDisk(ctx context.Context, d Disk) error
+	// ListDisks returns every detached disk of this runner's scope.
+	ListDisks(ctx context.Context) ([]Disk, error)
 	// Destroy removes the instance and everything made for it; nil when nothing is left.
 	Destroy(ctx context.Context, inst Instance) error
 	// List returns every instance of this runner's scope, for the reconciler and the reaper.

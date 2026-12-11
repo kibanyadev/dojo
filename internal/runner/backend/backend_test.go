@@ -16,10 +16,12 @@ func (stub) Assign(context.Context, Instance, Owner) error  { return nil }
 func (stub) Exec(context.Context, Instance, ExecRequest) (ExecResult, error) {
 	return ExecResult{}, nil
 }
-func (stub) Stop(context.Context, Instance) error { return ErrNotSupported }
+func (stub) Stop(context.Context, Instance) error { return nil }
 func (stub) DetachDisk(context.Context, Instance) (Disk, error) {
-	return Disk{}, ErrNotSupported
+	return Disk{}, nil
 }
+func (stub) DeleteDisk(context.Context, Disk) error    { return ErrInUse }
+func (stub) ListDisks(context.Context) ([]Disk, error) { return nil, nil }
 func (stub) CheckDisk(context.Context, Disk, CheckRequest) (CheckResult, error) {
 	return CheckResult{}, ErrNotSupported
 }
@@ -31,14 +33,11 @@ var _ Backend = stub{}
 func TestErrNotSupported(t *testing.T) {
 	ctx := context.Background()
 	b := stub{}
-	_, derr := b.DetachDisk(ctx, Instance{})
 	_, cerr := b.CheckDisk(ctx, Disk{}, CheckRequest{})
 	tests := []struct {
 		name string
 		err  error
 	}{
-		{"stop", b.Stop(ctx, Instance{})},
-		{"detach", derr},
 		{"check", cerr},
 		{"wrapped", fmt.Errorf("container: %w", ErrNotSupported)},
 	}

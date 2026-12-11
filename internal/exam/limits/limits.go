@@ -31,7 +31,7 @@ const Backstop = 9*time.Hour + 15*time.Minute
 // Bounds on one answer box (exam_artifacts.body): characters, and bytes of the saved text.
 const (
 	MaxAnswerChars = 20000
-	MaxAnswerBytes = 80 << 10
+	MaxAnswerBytes = 24576
 )
 
 // Bounds on one defend answer (exam_defense.answer): characters, and bytes of the saved text.

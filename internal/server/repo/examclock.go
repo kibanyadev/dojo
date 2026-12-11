@@ -55,10 +55,10 @@ WHERE attempt_id = $1 AND state IN ('ready', 'running')`, attempt); err != nil {
 
 // openExamSession is OpenHostedSession for a ready exam machine (R54, R55): the session counts as exam with no quota,
 // the machine goes to running, and an attempt still preparing starts its clock at the session's started_at, all in
-// one transaction. The attempt is locked before the machine, the order of every exam transaction.
+// one transaction. The learner, the attempt and the machine are locked in that order, as in every exam transaction.
 func (s *Store) openExamSession(ctx context.Context, runnerID string, first, last time.Time) (bool, error) {
-	var attempt pgtype.UUID
-	err := s.pool.QueryRow(ctx, `SELECT attempt_id FROM machines WHERE runner_id = $1::uuid AND kind = 'exam' AND state = 'ready' AND attempt_id IS NOT NULL`, runnerID).Scan(&attempt)
+	var attempt, owner pgtype.UUID
+	err := s.pool.QueryRow(ctx, `SELECT attempt_id, learner_id FROM machines WHERE runner_id = $1::uuid AND kind = 'exam' AND state = 'ready' AND attempt_id IS NOT NULL AND learner_id IS NOT NULL`, runnerID).Scan(&attempt, &owner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -70,9 +70,9 @@ func (s *Store) openExamSession(ctx context.Context, runnerID string, first, las
 		return false, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	var state string
-	if err := tx.QueryRow(ctx, `SELECT state FROM exam_attempts WHERE id = $1 FOR UPDATE`, attempt).Scan(&state); err != nil {
-		return false, fmt.Errorf("lock attempt: %w", err)
+	state, ok, err := lockExamAttempt(ctx, tx, owner, attempt)
+	if err != nil || !ok {
+		return false, err
 	}
 	if state != "preparing" && state != "running" && state != "paused" {
 		return false, nil
@@ -80,8 +80,8 @@ func (s *Store) openExamSession(ctx context.Context, runnerID string, first, las
 	var id, org, learner pgtype.UUID
 	var started time.Time
 	err = tx.QueryRow(ctx, `SELECT id, org_id, learner_id, least(greatest($2::timestamptz, coalesce(ready_at, clock_timestamp())), clock_timestamp())
-FROM machines WHERE runner_id = $1::uuid AND kind = 'exam' AND state = 'ready' AND attempt_id = $3 AND learner_id IS NOT NULL FOR UPDATE`,
-		runnerID, first, attempt).Scan(&id, &org, &learner, &started)
+FROM machines WHERE runner_id = $1::uuid AND kind = 'exam' AND state = 'ready' AND attempt_id = $3 AND learner_id = $4 FOR UPDATE`,
+		runnerID, first, attempt, owner).Scan(&id, &org, &learner, &started)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

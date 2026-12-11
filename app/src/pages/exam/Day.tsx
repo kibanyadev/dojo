@@ -5,7 +5,7 @@ import { ExamDialog } from '../../components/ExamDialog';
 import { ExamFrame, ExamMark, type PartState } from '../../components/ExamFrame';
 import { LazyTerminal } from '../../components/LazyTerminal';
 import { Mentor } from '../../components/Mentor';
-import { clockText, EXAM_CURRENT_KEY, EXAM_KEY, EXAM_MESSAGES, examNotStarted, LOST_MESSAGE, pauseAttempt, resumeAttempt, submitAttempt, useExam, type ExamAttempt, type ExamPart, type ExamResult } from '../../lib/exam';
+import { clockText, EXAM_ANSWER_MAX_BYTES, EXAM_CURRENT_KEY, EXAM_KEY, EXAM_MESSAGES, examNotStarted, LOST_MESSAGE, pauseAttempt, resumeAttempt, submitAttempt, useExam, type ExamAttempt, type ExamPart, type ExamResult } from '../../lib/exam';
 import { examLeft, hhmm, hoursMinutes, minutesSeconds, pauseLeft, warningFor } from '../../lib/examClock';
 import { ME_KEY } from '../../lib/me';
 import { useMobile } from '../../lib/phone';
@@ -28,7 +28,8 @@ function Answer({ code, title, answers, readOnly }: { code: string; title: strin
   const id = useId();
   const at = answers.savedAt(code);
   const state = answers.state(code);
-  const status = state === 'saving' ? 'Saving...' : state === 'rejected' ? 'This box cannot be saved. Reload the page.' : state === 'failed' ? 'Not saved yet. Trying again.' : at ? `Saved ${hhmm(at)}` : 'Saves as you type';
+  const long = answers.tooLong(code);
+  const status = long ? 'This answer is too long to save. Shorten it.' : state === 'saving' ? 'Saving...' : state === 'rejected' ? 'This box cannot be saved. Reload the page.' : state === 'failed' ? 'Not saved yet. Trying again.' : at ? `Saved ${hhmm(at)}` : 'Saves as you type';
   return (
     <div className={card}>
       <label htmlFor={id} className="text-base font-extrabold">
@@ -44,7 +45,7 @@ function Answer({ code, title, answers, readOnly }: { code: string; title: strin
         onBlur={() => void answers.flush(code)}
         className="w-full resize-y rounded-[10px] border border-line bg-bg p-3 text-[15px] leading-[1.55] text-fg read-only:bg-surface2"
       />
-      <span role="status" className={`${mono} ${state === 'failed' || state === 'rejected' ? '!text-bad' : ''}`}>
+      <span role="status" className={`${mono} ${long || state === 'failed' || state === 'rejected' ? '!text-bad' : ''}`}>
         {status}
       </span>
     </div>
@@ -130,6 +131,7 @@ function Day({ role, attempt, receivedAt, extra, titles, fullClock }: { role: st
     paused,
     onStopped: () => void client.invalidateQueries({ queryKey: EXAM_KEY }),
     onSignedOut: () => client.setQueryData(ME_KEY, null),
+    maxBytes: EXAM_ANSWER_MAX_BYTES,
   });
   const locked = paused || expired || answers.stopped || lost;
 
