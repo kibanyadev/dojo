@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -728,5 +729,115 @@ func TestHangingChannelsReleaseTheirGoroutines(t *testing.T) {
 			t.Fatalf("sessions %d, goroutines %d (base %d)", sessionsOf(h), runtime.NumGoroutine(), base)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// newSessionEventually opens a session, retrying while the gateway still holds the channel slots of closed channels.
+func newSessionEventually(t *testing.T, c *ssh.Client) *ssh.Session {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		s, err := c.NewSession()
+		if err == nil {
+			return s
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the slot was not freed: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A machine that accepts the channel and never answers the start request must fail fast for the learner past the
+// deadline, and its slot frees once the machine side drains, on a connection that stays open.
+func TestUnansweredStartFailsFast(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.StartTimeout = 300 * time.Millisecond })
+	c := h.connect(t)
+	for i := 0; i < maxChannels+1; i++ { // more than the connection's channel slots
+		s := newSessionEventually(t, c)
+		begin := time.Now()
+		if err := s.Start("silent"); err == nil {
+			t.Fatalf("attempt %d: the start of a silent machine succeeded", i)
+		}
+		if d := time.Since(begin); d > 3*time.Second {
+			t.Fatalf("attempt %d: the learner waited %v", i, d)
+		}
+		_ = s.Close()
+	}
+	s := newSessionEventually(t, c)
+	if _, err := s.Output("ok"); err != nil {
+		var ee *ssh.ExitError
+		if !errors.As(err, &ee) { // the fake exits with status 3 after its output
+			t.Fatalf("the connection broke: %v", err)
+		}
+	}
+}
+
+// The learner closing its channel while a start waits ends the wait at once, long before any deadline.
+func TestLearnerLeavingDuringStartEndsTheWait(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.StartTimeout = time.Hour })
+	c := h.connect(t)
+	for i := 0; i < maxChannels+1; i++ {
+		s := newSessionEventually(t, c)
+		started := make(chan error, 1)
+		go func() { started <- s.Start("silent") }()
+		select {
+		case <-h.machine.got: // the request is in flight
+		case <-time.After(3 * time.Second):
+			t.Fatalf("attempt %d: the machine never saw the start", i)
+		}
+		_ = s.Close()
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("attempt %d: Start did not return after the learner closed", i)
+		}
+	}
+}
+
+// A machine that never acknowledges the close keeps the abandoned channels' slots held: the learner still fails fast,
+// the channel beyond maxChannels is rejected rather than leaked, and nothing outlives the connection.
+func TestSilentMachineThatNeverAcksIsBounded(t *testing.T) {
+	var cur atomic.Pointer[freezable]
+	h := newHarness(t, func(c *Config) { c.StartTimeout = 300 * time.Millisecond })
+	h.ctl.wrap = func(nc net.Conn) net.Conn { f := newFreezable(nc); cur.Store(f); return f }
+	base := runtime.NumGoroutine()
+	for loop := 0; loop < 3; loop++ {
+		c, err := h.dial(testID, h.learner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions := make([]*ssh.Session, maxChannels)
+		for i := range sessions {
+			if sessions[i], err = c.NewSession(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cur.Load().frozen.Store(true) // from here the machine's answers, and its acks of a close, never arrive
+		errs := make(chan error, maxChannels)
+		for _, s := range sessions {
+			go func() { errs <- s.Start("silent") }()
+		}
+		for range sessions {
+			select {
+			case err := <-errs:
+				if err == nil {
+					t.Fatal("the start of a silent machine succeeded")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("the learner was not failed fast")
+			}
+		}
+		if _, err := c.NewSession(); err == nil {
+			t.Fatal("a channel beyond maxChannels was accepted while the abandoned ones are held")
+		}
+		_ = c.Close()
+		deadline := time.Now().Add(closeGrace + 5*time.Second)
+		for sessionsOf(h) != 0 || runtime.NumGoroutine() > base+8 {
+			if time.Now().After(deadline) {
+				t.Fatalf("loop %d: sessions %d, goroutines %d (base %d)", loop, sessionsOf(h), runtime.NumGoroutine(), base)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 }
