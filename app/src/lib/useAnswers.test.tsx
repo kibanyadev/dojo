@@ -44,6 +44,22 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+describe('maxBytes', () => {
+  it('never sends a box over the bound and sends it again once it fits', async () => {
+    opts = { ...opts, maxBytes: 6 };
+    await render();
+    await type('a', '世世世');
+    expect(api.tooLong('a')).toBe(true);
+    await tick(15000);
+    await act(async () => void (await api.flush('a')));
+    expect(save).not.toHaveBeenCalled();
+    await type('a', '世世');
+    expect(api.tooLong('a')).toBe(false);
+    await tick(2000);
+    expect(bodies('a')).toEqual(['世世']);
+  });
+});
+
 describe('pause', () => {
   it('flushes a pending draft before the pause and takes edits again after resume', async () => {
     await render();

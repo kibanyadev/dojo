@@ -78,7 +78,7 @@ func TestRealDaemon(t *testing.T) {
 		t.Fatalf("volume list = %+v, %v", vols, err)
 	}
 
-	spec := MachineSpec{Name: name, Image: "alpine:3.24", Cmd: []string{"sleep", "300"}, Network: nname, Volume: vname,
+	spec := MachineSpec{Name: name, Image: "alpine:3.24", Cmd: []string{"sleep", "300"}, Network: nname, Volumes: []VolumeMount{{vname, "/etc"}},
 		Memory: 64 << 20, PidsLimit: 128, NanoCPUs: 5e8, Labels: labels}
 	id, err := c.ContainerCreate(ctx, spec)
 	if err != nil {

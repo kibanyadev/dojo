@@ -148,11 +148,12 @@ func TestInsideRunner(t *testing.T) {
 	id := uuid.New()
 	inst := backend.Instance{MachineID: id}
 	t.Cleanup(func() { _ = be.Destroy(context.Background(), inst) })
+	started := time.Now()
 	inst, err = be.Create(ctx, backend.Spec{ID: id, Kind: backend.KindLab})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	t.Logf("machine %s at %s", inst.InstanceID[:12], inst.PrivateIP)
+	t.Logf("machine %s at %s, boot %s", inst.InstanceID[:12], inst.PrivateIP, time.Since(started).Round(time.Millisecond))
 
 	script := `set -e
 echo "state=$(systemctl is-system-running)"
