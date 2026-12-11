@@ -25,6 +25,8 @@ type fakeEngine struct {
 	calls     []string
 	nets      []docker.Network
 	vols      map[string]bool
+	volLabels map[string]map[string]string
+	stopErr   error
 	ctrs      map[string]*docker.ContainerInfo
 	specs     []docker.MachineSpec
 	archives  map[string][]byte
@@ -51,7 +53,7 @@ func (f *fakeEngine) ContainerUpdate(_ context.Context, id string, u docker.Upda
 }
 
 func newFake() *fakeEngine {
-	return &fakeEngine{vols: map[string]bool{}, ctrs: map[string]*docker.ContainerInfo{}, archives: map[string][]byte{}, removeErr: map[string]error{}}
+	return &fakeEngine{vols: map[string]bool{}, volLabels: map[string]map[string]string{}, ctrs: map[string]*docker.ContainerInfo{}, archives: map[string][]byte{}, removeErr: map[string]error{}}
 }
 
 func (f *fakeEngine) log(s string, a ...any) { f.calls = append(f.calls, fmt.Sprintf(s, a...)) }
@@ -112,11 +114,55 @@ func (f *fakeEngine) NetworkRemove(ctx context.Context, n string) error {
 	return &docker.APIError{Status: http.StatusNotFound}
 }
 
-func (f *fakeEngine) VolumeCreate(_ context.Context, n string, _ map[string]string) error {
+func (f *fakeEngine) VolumeCreate(_ context.Context, n string, l map[string]string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log("vol create %s", n)
 	f.vols[n] = true
+	f.volLabels[n] = l
+	return nil
+}
+
+func (f *fakeEngine) VolumeInspect(_ context.Context, n string) (docker.Volume, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log("vol inspect %s", n)
+	if !f.vols[n] {
+		return docker.Volume{}, &docker.APIError{Status: http.StatusNotFound}
+	}
+	return docker.Volume{Name: n, Labels: f.volLabels[n], CreatedAt: "2026-12-11T09:00:00Z"}, nil
+}
+
+func (f *fakeEngine) VolumeList(_ context.Context, labels ...string) ([]docker.Volume, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log("vol list %s", strings.Join(labels, ","))
+	var out []docker.Volume
+	for n, l := range f.volLabels {
+		match := f.vols[n]
+		for _, want := range labels {
+			k, v, _ := strings.Cut(want, "=")
+			match = match && l[k] == v
+		}
+		if match {
+			out = append(out, docker.Volume{Name: n, Labels: l, CreatedAt: "2026-12-11T09:00:00Z"})
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeEngine) ContainerStop(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log("ctr stop %s", id)
+	if f.stopErr != nil {
+		return f.stopErr
+	}
+	c, ok := f.ctrs[id]
+	if !ok {
+		return &docker.APIError{Status: http.StatusNotFound}
+	}
+	c.State.Running, c.State.Status = false, "exited"
 	return nil
 }
 
@@ -131,6 +177,7 @@ func (f *fakeEngine) VolumeRemove(ctx context.Context, n string) error {
 		return &docker.APIError{Status: http.StatusNotFound}
 	}
 	delete(f.vols, n)
+	delete(f.volLabels, n)
 	return nil
 }
 

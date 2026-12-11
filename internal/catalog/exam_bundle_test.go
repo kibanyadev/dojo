@@ -44,8 +44,8 @@ func TestBuildExamBundle(t *testing.T) {
 			t.Errorf("%s: type %q", h.Name, h.Typeflag)
 		}
 	}
-	if got := strings.Join(names, " "); got != "setup.sh" {
-		t.Errorf("entries = %s, want setup.sh only (no variant.yaml, which holds the rubrics)", got)
+	if got := strings.Join(names, " "); got != "checks/ checks/baseline.json checks/checks.yaml setup.sh" {
+		t.Errorf("entries = %s, want setup.sh and checks/ only (no variant.yaml, which holds the rubrics)", got)
 	}
 }
 
@@ -75,10 +75,10 @@ func TestBuildExamBundleIsReproducible(t *testing.T) {
 
 func TestBuildExamBundleWithChecks(t *testing.T) {
 	m := examTree()
-	m["exams/support-l1/day-01/checks/a.sh"] = &fstest.MapFile{Data: []byte("a")}
-	m["exams/support-l1/day-01/checks/sub/b.txt"] = &fstest.MapFile{Data: []byte("b")}
-	// checks/ never reaches a learner, so a name a ticket's files/ refuses is fine here.
-	m["exams/support-l1/day-01/checks/wrong-fix.sh"] = &fstest.MapFile{Data: []byte("w")}
+	m["exams/support-l1/day-01/checks/baseline.json"] = &fstest.MapFile{Data: []byte("{}")}
+	// The harness files stay beside the variant and never enter the bundle.
+	m["exams/support-l1/day-01/solution.sh"] = &fstest.MapFile{Data: []byte("s")}
+	m["exams/support-l1/day-01/wrong-fix.sh"] = &fstest.MapFile{Data: []byte("w")}
 	b, err := catalog.BuildExamBundle(m, fixtureVariantID)
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +87,7 @@ func TestBuildExamBundleWithChecks(t *testing.T) {
 	for _, h := range listTar(t, b.Data) {
 		names = append(names, h.Name)
 	}
-	if got, want := strings.Join(names, " "), "checks/ checks/a.sh checks/sub/ checks/sub/b.txt checks/wrong-fix.sh setup.sh"; got != want {
+	if got, want := strings.Join(names, " "), "checks/ checks/baseline.json checks/checks.yaml setup.sh"; got != want {
 		t.Errorf("entries = %s, want %s", got, want)
 	}
 }
@@ -105,16 +105,18 @@ func TestBuildExamBundleErrors(t *testing.T) {
 		{"broken variant", fixtureVariantID, func(m fstest.MapFS) {
 			m["exams/support-l1/day-01/variant.yaml"] = &fstest.MapFile{Data: []byte("nope: 1\n")}
 		}, "variant.yaml"},
-		{"colliding names", fixtureVariantID, func(m fstest.MapFS) {
-			m["exams/support-l1/day-01/checks/A.sh"] = &fstest.MapFile{Data: []byte("a")}
-			m["exams/support-l1/day-01/checks/a.sh"] = &fstest.MapFile{Data: []byte("a")}
-		}, "letter case"},
 		{"checks is a file", fixtureVariantID, func(m fstest.MapFS) {
 			m["exams/support-l1/day-01/checks"] = &fstest.MapFile{Data: []byte("a")}
 		}, "directory"},
-		{"too large", fixtureVariantID, func(m fstest.MapFS) {
-			m["exams/support-l1/day-01/checks/big"] = &fstest.MapFile{Data: make([]byte, catalog.MaxUnpackedBytes+1)}
-		}, "more than"},
+		{"other file in the variant", fixtureVariantID, func(m fstest.MapFS) {
+			m["exams/support-l1/day-01/notes.md"] = &fstest.MapFile{Data: []byte("n")}
+		}, "notes.md"},
+		{"other file in checks", fixtureVariantID, func(m fstest.MapFS) {
+			m["exams/support-l1/day-01/checks/a.sh"] = &fstest.MapFile{Data: []byte("a")}
+		}, "checks/a.sh"},
+		{"no checks", fixtureVariantID, func(m fstest.MapFS) {
+			delete(m, "exams/support-l1/day-01/checks/checks.yaml")
+		}, "checks"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -230,7 +232,8 @@ func TestReadExamBundleKeepsChecksAndRefusesTicketShapes(t *testing.T) {
 		files map[string]string
 		ok    bool
 	}{
-		{"setup and checks, a solution-like name under checks", map[string]string{"setup.sh": "#!/bin/sh\n", "checks/solution.sh": "x"}, true},
+		{"setup and both check files", map[string]string{"setup.sh": "#!/bin/sh\n", "checks/checks.yaml": "x", "checks/baseline.json": "{}"}, true},
+		{"a loose file under checks", map[string]string{"setup.sh": "#!/bin/sh\n", "checks/solution.sh": "x"}, false},
 		{"setup only", map[string]string{"setup.sh": "#!/bin/sh\n"}, true},
 		{"no setup", map[string]string{"checks/a.sh": "x"}, false},
 		{"a ticket file", map[string]string{"setup.sh": "x", "check.sh": "x"}, false},

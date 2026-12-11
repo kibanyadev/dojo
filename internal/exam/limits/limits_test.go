@@ -35,12 +35,12 @@ func TestBoundsAreOrdered(t *testing.T) {
 }
 
 // An answer box holds at most MaxAnswerChars characters (the column's CHECK, migration 00038), and its body at most
-// MaxAnswerBytes: four bytes a character fits the byte bound.
+// MaxAnswerBytes: the byte bound is the binding one for text with many multi-byte characters (R80).
 func TestAnswerBoundsFit(t *testing.T) {
 	if limits.MaxAnswerChars != 20000 {
 		t.Errorf("MaxAnswerChars = %d, the exam_artifacts CHECK is 20000", limits.MaxAnswerChars)
 	}
-	if limits.MaxAnswerBytes != 80<<10 || limits.MaxAnswerBytes < limits.MaxAnswerChars*4 {
+	if limits.MaxAnswerBytes != 24576 || limits.MaxAnswerBytes >= limits.MaxAnswerChars*4 {
 		t.Errorf("MaxAnswerBytes = %d", limits.MaxAnswerBytes)
 	}
 }
