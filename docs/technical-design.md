@@ -3223,6 +3223,11 @@ after M0b.
   come back. `pty-req` terms `xterm`, `xterm-256color`, `screen`, `screen-256color`, `tmux`,
   `tmux-256color`, `vt100` and `linux` pass; any other becomes `xterm-256color`. Columns are 10 to
   500, rows 5 to 200, an `exec` command at most 64 KiB, at most 4 channels per connection.
+  A forwarded request the machine does not answer within 15 s fails for the learner at once and
+  closes the upstream channel, and a learner closing its channel while one waits does the same. The
+  channel slot stays held until the machine side drains, so a machine that never acknowledges the
+  close strands at most 4 channels per connection and further ones are refused; the connection
+  stays open.
 - **Liveness.** A keepalive every 30 s; a connection with 3 unanswered is closed. When the machine is
   destroyed the onward connection breaks and the gateway closes the learner's.
 - **Logs.** Connection id, `runner_id`, client IP, outcome, duration. Never key material, commands or
