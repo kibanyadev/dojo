@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,11 +45,14 @@ type Engine interface {
 	NetworkRemove(ctx context.Context, name string) error
 	VolumeCreate(ctx context.Context, name string, labels map[string]string) error
 	VolumeRemove(ctx context.Context, name string) error
+	VolumeInspect(ctx context.Context, name string) (docker.Volume, error)
+	VolumeList(ctx context.Context, labels ...string) ([]docker.Volume, error)
 	ContainerCreate(ctx context.Context, m docker.MachineSpec) (string, error)
 	ContainerArchive(ctx context.Context, id, dir string, tar io.Reader) error
 	ContainerStart(ctx context.Context, id string) error
 	ContainerInspect(ctx context.Context, id string) (docker.ContainerInfo, error)
 	ContainerRemove(ctx context.Context, id string) error
+	ContainerStop(ctx context.Context, id string) error
 	ContainerList(ctx context.Context, labels ...string) ([]docker.ListedContainer, error)
 	ContainerUpdate(ctx context.Context, id string, u docker.Update) error
 }
@@ -185,7 +190,7 @@ func (b *Backend) build(ctx context.Context, spec backend.Spec, name string, tar
 	return inst, nil
 }
 
-// provision makes the network, joins the runner to it, makes the /etc volume and creates (does not start)
+// provision makes the network, joins the runner to it, makes the state volumes (R70) and creates (does not start)
 // the container, uploading tarball first when there is one. cmd is set only for the cgroup probe.
 func (b *Backend) provision(ctx context.Context, name string, labels map[string]string, cmd []string, tarball []byte) (string, error) {
 	if err := b.network(ctx, name, labels); err != nil {
@@ -194,11 +199,15 @@ func (b *Backend) provision(ctx context.Context, name string, labels map[string]
 	if err := b.eng.NetworkConnect(ctx, name, b.cfg.Self); err != nil {
 		return "", err
 	}
-	vol := name + "-state"
-	if err := b.eng.VolumeCreate(ctx, vol, labels); err != nil {
-		return "", err
+	vols := make([]docker.VolumeMount, 0, len(docker.StatePaths))
+	for _, p := range docker.StatePaths {
+		vol := volumeName(name, p)
+		if err := b.eng.VolumeCreate(ctx, vol, withPath(labels, p)); err != nil {
+			return "", err
+		}
+		vols = append(vols, docker.VolumeMount{Name: vol, Path: p})
 	}
-	id, err := b.eng.ContainerCreate(ctx, docker.MachineSpec{Name: name, Image: b.cfg.Image, Network: name, Volume: vol,
+	id, err := b.eng.ContainerCreate(ctx, docker.MachineSpec{Name: name, Image: b.cfg.Image, Network: name, Volumes: vols,
 		Memory: machineMemory, PidsLimit: machinePids, NanoCPUs: 1_000_000_000, Labels: labels, Cmd: cmd})
 	if err != nil {
 		return "", err
@@ -278,11 +287,105 @@ func (b *Backend) ReapplyLimits(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// Stop, DetachDisk and CheckDisk arrive with the exam milestones (M6b).
-func (*Backend) Stop(context.Context, backend.Instance) error { return backend.ErrNotSupported }
+// Stop shuts the machine down, forced off after backend.StopGrace; a stopped machine is success.
+func (b *Backend) Stop(ctx context.Context, inst backend.Instance) error {
+	defer b.lock(inst.MachineID)()
+	name := machineName(inst.MachineID)
+	if _, err := b.inspectOwn(ctx, name); err != nil {
+		return err
+	}
+	return mapMissing(b.eng.ContainerStop(ctx, name))
+}
 
-func (*Backend) DetachDisk(context.Context, backend.Instance) (backend.Disk, error) {
-	return backend.Disk{}, backend.ErrNotSupported
+// inspectOwn inspects a machine container of this scope; a missing one is backend.ErrNotFound.
+func (b *Backend) inspectOwn(ctx context.Context, name string) (docker.ContainerInfo, error) {
+	ci, err := b.eng.ContainerInspect(ctx, name)
+	switch {
+	case err != nil:
+		return ci, mapMissing(err)
+	case ci.Config.Labels["dojo.scope"] != b.cfg.Scope:
+		return ci, errForeign(name)
+	}
+	return ci, nil
+}
+
+func mapMissing(err error) error {
+	if errors.Is(err, docker.ErrNotFound) {
+		return backend.ErrNotFound
+	}
+	return err
+}
+
+// DetachDisk records the detach of a stopped exam machine as the marker volume (R72), so Destroy keeps the
+// state volumes. A second call returns the same disk.
+func (b *Backend) DetachDisk(ctx context.Context, inst backend.Instance) (backend.Disk, error) {
+	defer b.lock(inst.MachineID)()
+	name := machineName(inst.MachineID)
+	ci, err := b.inspectOwn(ctx, name)
+	switch {
+	case err != nil:
+		return backend.Disk{}, err
+	case ci.Config.Labels["dojo.kind"] != backend.KindExam:
+		return backend.Disk{}, fmt.Errorf("container: %s is not an exam machine: %w", name, backend.ErrKindMismatch)
+	case ci.State.Running:
+		return backend.Disk{}, backend.ErrNotStopped
+	}
+	m, err := b.eng.VolumeInspect(ctx, markerName(name))
+	if errors.Is(err, docker.ErrNotFound) {
+		l := b.labels(inst.MachineID.String(), backend.KindExam)
+		delete(l, "dojo.kind")
+		l["dojo.disk"] = "detached"
+		if err = b.eng.VolumeCreate(ctx, markerName(name), l); err == nil {
+			m, err = b.eng.VolumeInspect(ctx, markerName(name))
+		}
+	}
+	if err != nil {
+		return backend.Disk{}, err
+	}
+	return diskOf(inst.MachineID.String(), m), nil
+}
+
+func diskOf(id string, m docker.Volume) backend.Disk {
+	t, _ := time.Parse(time.RFC3339Nano, m.CreatedAt)
+	return backend.Disk{ID: id, DetachedAt: t}
+}
+
+// DeleteDisk removes the machine's state volumes and then its marker; it refuses while the container exists.
+func (b *Backend) DeleteDisk(ctx context.Context, d backend.Disk) error {
+	id, err := uuid.Parse(d.ID)
+	if err != nil {
+		return fmt.Errorf("container: disk id %q: %w", d.ID, backend.ErrNotFound)
+	}
+	defer b.lock(id)()
+	name := machineName(id)
+	switch _, err := b.inspectOwn(ctx, name); {
+	case err == nil:
+		return backend.ErrInUse
+	case !errors.Is(err, backend.ErrNotFound):
+		return err
+	}
+	if err := b.removeVolumes(ctx, name); err != nil {
+		if errors.Is(err, docker.ErrConflict) {
+			return backend.ErrInUse
+		}
+		return err
+	}
+	return ignoreMissing(b.eng.VolumeRemove(ctx, markerName(name)))
+}
+
+// ListDisks returns the detached disks of this scope, from their marker volumes.
+func (b *Backend) ListDisks(ctx context.Context) ([]backend.Disk, error) {
+	l, err := b.eng.VolumeList(ctx, "dojo.scope="+b.cfg.Scope, "dojo.disk=detached")
+	if err != nil {
+		return nil, err
+	}
+	var out []backend.Disk
+	for _, m := range l {
+		if id, perr := uuid.Parse(m.Labels["dojo.machine"]); perr == nil {
+			out = append(out, diskOf(id.String(), m))
+		}
+	}
+	return out, nil
 }
 
 func (*Backend) CheckDisk(context.Context, backend.Disk, backend.CheckRequest) (backend.CheckResult, error) {
@@ -312,8 +415,43 @@ func (b *Backend) remove(ctx context.Context, name string) error {
 	return errors.Join(
 		ignoreMissing(b.eng.ContainerRemove(ctx, name)),
 		ignoreMissing(b.eng.NetworkRemove(ctx, name)),
-		ignoreMissing(b.eng.VolumeRemove(ctx, name+"-state")),
+		b.keepOrRemoveVolumes(ctx, name),
 	)
+}
+
+// keepOrRemoveVolumes removes the state volumes unless the machine's disk is detached (R72).
+func (b *Backend) keepOrRemoveVolumes(ctx context.Context, name string) error {
+	switch m, err := b.eng.VolumeInspect(ctx, markerName(name)); {
+	case err == nil && m.Labels["dojo.scope"] != b.cfg.Scope:
+		return errForeign(markerName(name))
+	case err == nil:
+		return nil
+	case !errors.Is(err, docker.ErrNotFound):
+		return err
+	}
+	return b.removeVolumes(ctx, name)
+}
+
+// removeVolumes removes the seven state volumes and the M5a single one, each missing one counting as done.
+func (b *Backend) removeVolumes(ctx context.Context, name string) error {
+	errs := []error{ignoreMissing(b.eng.VolumeRemove(ctx, name+"-state"))}
+	for _, p := range docker.StatePaths {
+		errs = append(errs, ignoreMissing(b.eng.VolumeRemove(ctx, volumeName(name, p))))
+	}
+	return errors.Join(errs...)
+}
+
+// volumeName is dojo-m-<id>-<suffix>: etc, var, srv, home, root, opt, usr-local (R70).
+func volumeName(machine, path string) string {
+	return machine + "-" + strings.ReplaceAll(strings.TrimPrefix(path, "/"), "/", "-")
+}
+
+func markerName(machine string) string { return machine + "-disk" }
+
+func withPath(labels map[string]string, path string) map[string]string {
+	l := maps.Clone(labels)
+	l["dojo.path"] = path
+	return l
 }
 
 func errForeign(name string) error {
