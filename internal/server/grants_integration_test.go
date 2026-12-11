@@ -762,6 +762,31 @@ var grantCases = []struct {
 	{"dojo_admin", "SELECT publish_attempt(gen_random_uuid())", false},
 	{"dojo_api", "SELECT exam_attempts_guard()", false},
 	{"dojo_api", "SELECT value FROM system_flags WHERE key = 'pass_review_required'", true},
+	// teardown_jobs (migration 00045, design 3.14, R82): the API reads, inserts the identity of a row and updates
+	// the worker's columns; it never deletes. dojo_admin reads only. prune_teardown_jobs() is owner-only.
+	{"dojo_api", "SELECT id, created_at, updated_at, kind, resource_id, attempt_id, detached_at, tries, next_at, last_error, done_at FROM teardown_jobs", true},
+	{"dojo_api", "INSERT INTO teardown_jobs (kind, resource_id, attempt_id) SELECT 'disk', 'x', NULL WHERE false", true},
+	{"dojo_api", "INSERT INTO teardown_jobs (kind, resource_id, detached_at) SELECT 'disk', 'x', now() WHERE false", false},
+	{"dojo_api", "INSERT INTO teardown_jobs (kind, resource_id, tries) SELECT 'disk', 'x', 1 WHERE false", false},
+	{"dojo_api", "INSERT INTO teardown_jobs (kind, resource_id, next_at) SELECT 'disk', 'x', now() WHERE false", false},
+	{"dojo_api", "INSERT INTO teardown_jobs (kind, resource_id, done_at) SELECT 'disk', 'x', now() WHERE false", false},
+	{"dojo_api", "INSERT INTO teardown_jobs (id, kind, resource_id) SELECT gen_random_uuid(), 'disk', 'x' WHERE false", false},
+	{"dojo_api", "INSERT INTO teardown_jobs (created_at, kind, resource_id) SELECT now(), 'disk', 'x' WHERE false", false},
+	{"dojo_api", "UPDATE teardown_jobs SET detached_at = now(), tries = 1, next_at = now(), last_error = 'x', done_at = NULL, updated_at = now() WHERE false", true},
+	{"dojo_api", "UPDATE teardown_jobs SET id = id WHERE false", false},
+	{"dojo_api", "UPDATE teardown_jobs SET kind = 'disk' WHERE false", false},
+	{"dojo_api", "UPDATE teardown_jobs SET resource_id = 'y' WHERE false", false},
+	{"dojo_api", "UPDATE teardown_jobs SET attempt_id = NULL WHERE false", false},
+	{"dojo_api", "UPDATE teardown_jobs SET created_at = now() WHERE false", false},
+	{"dojo_api", "DELETE FROM teardown_jobs WHERE false", false},
+	{"dojo_api", "TRUNCATE teardown_jobs", false},
+	{"dojo_admin", "SELECT id, kind, resource_id, attempt_id, detached_at, tries, next_at, last_error, done_at FROM teardown_jobs", true},
+	{"dojo_admin", "INSERT INTO teardown_jobs (kind, resource_id) SELECT 'disk', 'x' WHERE false", false},
+	{"dojo_admin", "UPDATE teardown_jobs SET done_at = now() WHERE false", false},
+	{"dojo_admin", "DELETE FROM teardown_jobs WHERE false", false},
+	{"dojo_admin", "TRUNCATE teardown_jobs", false},
+	{"dojo_api", "SELECT prune_teardown_jobs()", false},
+	{"dojo_admin", "SELECT prune_teardown_jobs()", false},
 }
 
 // Connects by the container address: the image trusts loopback, other addresses use scram.
