@@ -79,8 +79,8 @@ function Warnings({ seen, current, onRead }: { seen: Record<number, { at: string
   );
 }
 
-// Before the clock (3.13: no `parts` while `preparing`) the day is the terminal alone, laid out as the running day's machine item so the terminal survives the switch.
-const START_PART: ExamPart = { code: 'start', title: 'Your work day', from: null, body: '', items: [{ code: 'fixes', kind: 'machine', title: 'Your work machine' }] };
+// Before the clock (3.13: no `parts` while `preparing`) the day is the terminal alone.
+const START_PART: ExamPart = { code: 'start', title: 'Your work day', from: null, body: '', items: [] };
 
 function Day({ role, attempt, receivedAt, extra, titles, fullClock }: { role: string; attempt: ExamAttempt; receivedAt: number; extra: string; titles: string[]; fullClock: string }) {
   const client = useQueryClient();
@@ -139,6 +139,7 @@ function Day({ role, attempt, receivedAt, extra, titles, fullClock }: { role: st
   if (first === null && fallback !== undefined) setFirst(fallback);
   const open = picked ?? first ?? fallback;
   const part = starting ? START_PART : parts.find((p) => p.code === open);
+  const machine = part?.items.find((i) => i.kind === 'machine');
   const states: PartState[] = parts.map((p) => (partDone(p) ? 'done' : p.code === open ? 'current' : 'todo'));
 
   async function change(call: () => Promise<ExamResult>, then?: () => void) {
@@ -263,36 +264,33 @@ function Day({ role, attempt, receivedAt, extra, titles, fullClock }: { role: st
                 {message && <b className="text-sm">{message}</b>}
                 <p className="m-0 text-[15px] leading-[1.55] whitespace-pre-line">{part.body}</p>
               </div>
-              {part.items.map((item) =>
-                item.kind === 'rubric' ? (
-                  <Answer key={item.code} code={item.code} title={item.title} answers={answers} readOnly={locked} />
-                ) : (
-                  <div key={item.code} className={card}>
-                    <b className="text-base">{item.title}</b>
-                    {phone ? (
-                      <p className="m-0 text-sm leading-[1.55] text-fg2">
-                        {starting ? 'The work day needs a computer. Open this page on one. Your clock has not started.' : 'The terminal needs a keyboard. Your clock is running. Open this page on a computer to work on the machine.'}
+              {(starting || machine) && (
+                <div className={card}>
+                  <b className="text-base">{machine?.title ?? 'Your work machine'}</b>
+                  {phone ? (
+                    <p className="m-0 text-sm leading-[1.55] text-fg2">
+                      {starting ? 'The work day needs a computer. Open this page on one. Your clock has not started.' : 'The terminal needs a keyboard. Your clock is running. Open this page on a computer to work on the machine.'}
+                    </p>
+                  ) : (
+                    <>
+                      {!locked && (
+                        <Suspense fallback={<p role="status" className="m-0 text-muted">Loading the terminal...</p>}>
+                          <LazyTerminal
+                            path={EXAM_TERMINAL_PATH}
+                            label="Exam machine, no internet"
+                            onLeave={() => submitBtn.current?.focus()}
+                            onStatus={(s) => s.kind === 'ended' && void client.invalidateQueries({ queryKey: EXAM_KEY })}
+                          />
+                        </Suspense>
+                      )}
+                      <p className="m-0 text-[13px] leading-[1.55] text-muted">
+                        {starting ? 'Connecting starts the clock. ' : 'Fixes are checked when you submit, not while you work. '}Prefer your own terminal? <code className="font-mono text-xs">dojo exam</code> connects to this same machine.
                       </p>
-                    ) : (
-                      <>
-                        {!locked && (
-                          <Suspense fallback={<p role="status" className="m-0 text-muted">Loading the terminal...</p>}>
-                            <LazyTerminal
-                              path={EXAM_TERMINAL_PATH}
-                              label="Exam machine, no internet"
-                              onLeave={() => submitBtn.current?.focus()}
-                              onStatus={(s) => s.kind === 'ended' && void client.invalidateQueries({ queryKey: EXAM_KEY })}
-                            />
-                          </Suspense>
-                        )}
-                        <p className="m-0 text-[13px] leading-[1.55] text-muted">
-                          {starting ? 'Connecting starts the clock. ' : 'Fixes are checked when you submit, not while you work. '}Prefer your own terminal? <code className="font-mono text-xs">dojo exam</code> connects to this same machine.
-                        </p>
-                      </>
-                    )}
-                  </div>
-                ),
+                    </>
+                  )}
+                </div>
               )}
+              {part.items.map((item) => item.kind === 'rubric' && <Answer key={item.code} code={item.code} title={item.title} answers={answers} readOnly={locked} />)}
             </div>
             {!starting && (
             <div className="flex flex-col gap-4">
