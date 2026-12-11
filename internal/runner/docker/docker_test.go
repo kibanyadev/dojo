@@ -43,21 +43,31 @@ func fake(t *testing.T, status int, reply string) (*Client, *[]seen) {
 	return New(l.Addr().String()), &got
 }
 
+func sevenVolumes(name string) []VolumeMount {
+	var v []VolumeMount
+	for _, p := range StatePaths {
+		v = append(v, VolumeMount{name + "-" + strings.ReplaceAll(p[1:], "/", "-"), p})
+	}
+	return v
+}
+
 var scoped = map[string]string{"dojo.scope": "s"}
 
 func goodSpec() MachineSpec {
-	return MachineSpec{Name: "dojo-m-1", Image: "lab:1", Network: "dojo-m-1", Volume: "dojo-m-1-state",
+	return MachineSpec{Name: "dojo-m-1", Image: "lab:1", Network: "dojo-m-1", Volumes: sevenVolumes("dojo-m-1"),
 		Memory: 1 << 30, PidsLimit: 512, NanoCPUs: 1e9, Labels: map[string]string{"dojo.scope": "s"}}
 }
 
 // goldenBody is 3.11's container: cap-drop ALL plus the twelve capabilities, writable-cgroups only,
-// private cgroup namespace, tmpfs on /run, /run/lock and /tmp, one volume on /etc, 1 GiB with equal
+// private cgroup namespace, tmpfs on /run, /run/lock and /tmp, seven state volumes (R70), 1 GiB with equal
 // swap, 512 pids, 1 CPU, container=docker, StopSignal SIGRTMIN+3. Nothing else.
 const goldenBody = `{"Image":"lab:1","Env":["container=docker"],"Labels":{"dojo.scope":"s"},"StopSignal":"SIGRTMIN+3",
 "HostConfig":{"NetworkMode":"dojo-m-1","CapDrop":["ALL"],
 "CapAdd":["CHOWN","DAC_OVERRIDE","FOWNER","FSETID","KILL","SETGID","SETUID","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","AUDIT_WRITE","SETFCAP"],
 "CgroupnsMode":"private","SecurityOpt":["writable-cgroups=true"],"Tmpfs":{"/run":"rw,nosuid,nodev,noexec","/run/lock":"rw,nosuid,nodev,noexec","/tmp":"rw,nosuid,nodev"},
-"Mounts":[{"Type":"volume","Source":"dojo-m-1-state","Target":"/etc"}],
+"Mounts":[{"Type":"volume","Source":"dojo-m-1-etc","Target":"/etc"},{"Type":"volume","Source":"dojo-m-1-var","Target":"/var"},
+{"Type":"volume","Source":"dojo-m-1-srv","Target":"/srv"},{"Type":"volume","Source":"dojo-m-1-home","Target":"/home"},{"Type":"volume","Source":"dojo-m-1-root","Target":"/root"},
+{"Type":"volume","Source":"dojo-m-1-opt","Target":"/opt"},{"Type":"volume","Source":"dojo-m-1-usr-local","Target":"/usr/local"}],
 "PidsLimit":512,"Memory":1073741824,"MemorySwap":1073741824,"NanoCpus":1000000000}}`
 
 func TestRequestShapes(t *testing.T) {
@@ -113,6 +123,16 @@ func TestRequestShapes(t *testing.T) {
 				}
 				return err
 			}},
+		{"volume inspect", "GET", "/v1.44/volumes/dojo-m-v", "", `{"Name":"dojo-m-v","CreatedAt":"2026-12-11T09:00:00Z"}`,
+			func(c *Client) error {
+				v, err := c.VolumeInspect(ctx, "dojo-m-v")
+				if err == nil && v.CreatedAt != "2026-12-11T09:00:00Z" {
+					t.Errorf("volume = %+v", v)
+				}
+				return err
+			}},
+		{"container stop", "POST", "/v1.44/containers/c1/stop?t=30", "", ``,
+			func(c *Client) error { return c.ContainerStop(ctx, "c1") }},
 		{"container start", "POST", "/v1.44/containers/c1/start", "", ``,
 			func(c *Client) error { return c.ContainerStart(ctx, "c1") }},
 		{"container inspect", "GET", "/v1.44/containers/c1/json", "", `{"Id":"c1","State":{"Running":true},"NetworkSettings":{"Networks":{"n":{"IPAddress":"10.213.0.3"}}}}`,
@@ -194,9 +214,12 @@ func TestRefusesBadNamesAndUnlistedCalls(t *testing.T) {
 		"net none":       func(m *MachineSpec) { m.Network = "none" },
 		"net container":  func(m *MachineSpec) { m.Network = "container:x" },
 		"net compose":    func(m *MachineSpec) { m.Network = "dojo-it-api" },
-		"volume compose": func(m *MachineSpec) { m.Volume = "dojo-it-db-data" },
-		"volume bind":    func(m *MachineSpec) { m.Volume = "/etc" },
-		"volume plain":   func(m *MachineSpec) { m.Volume = "data" },
+		"volume compose": func(m *MachineSpec) { m.Volumes[0].Name = "dojo-it-db-data" },
+		"volume bind":    func(m *MachineSpec) { m.Volumes[0].Name = "/etc" },
+		"volume plain":   func(m *MachineSpec) { m.Volumes[0].Name = "data" },
+		"path outside":   func(m *MachineSpec) { m.Volumes[0].Path = "/proc" },
+		"path hosts":     func(m *MachineSpec) { m.Volumes[0].Path = "/etc/hosts" },
+		"path twice":     func(m *MachineSpec) { m.Volumes[1].Path = "/etc" },
 		"no scope":       func(m *MachineSpec) { delete(m.Labels, "dojo.scope") },
 		"memory zero":    func(m *MachineSpec) { m.Memory = 0 },
 		"memory huge":    func(m *MachineSpec) { m.Memory = maxMemory + 1 },
@@ -246,11 +269,22 @@ func TestRefusesBadNamesAndUnlistedCalls(t *testing.T) {
 	if _, err := c.ContainerList(ctx); !errors.Is(err, ErrInvalid) {
 		t.Errorf("unscoped list = %v", err)
 	}
-	if err := c.do(ctx, call{"GET", "/info", nil}, "", nil, nil, nil); !errors.Is(err, ErrNotAllowed) {
+	if err := c.do(ctx, call{"GET", "/info", nil, 0}, "", nil, nil, nil); !errors.Is(err, ErrNotAllowed) {
 		t.Errorf("unlisted call = %v", err)
 	}
 	if len(*got) != 0 {
 		t.Errorf("%d requests reached the daemon", len(*got))
+	}
+}
+
+func TestContainerStopTreatsNotModifiedAsDone(t *testing.T) {
+	c, _ := fake(t, http.StatusNotModified, ``)
+	if err := c.ContainerStop(context.Background(), "c1"); err != nil {
+		t.Fatalf("stop of a stopped container = %v", err)
+	}
+	c, _ = fake(t, http.StatusNotFound, `{"message":"no such container"}`)
+	if err := c.ContainerStop(context.Background(), "c1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stop of a missing container = %v", err)
 	}
 }
 
