@@ -444,6 +444,17 @@ describe('R3 work day', () => {
     await until(() => /Saved \d\d:\d\d/.test(container.querySelector('textarea + [role=status]')?.textContent ?? ''));
   });
 
+  it('says an answer is too long past 24,576 bytes and does not save it', async () => {
+    currentAttempt = running(3600);
+    await mount('/exam/support-l1/day');
+    await act(async () => type(textareas()[0]!, '世'.repeat(8193)));
+    expect(container.querySelector('textarea + [role=status]')?.textContent).toBe('This answer is too long to save. Shorten it.');
+    await act(async () => textareas()[0]!.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    expect(posts('/v1/exams/current/answers/reply')).toHaveLength(0);
+    await act(async () => type(textareas()[0]!, '世'.repeat(8192)));
+    expect(container.querySelector('textarea + [role=status]')?.textContent).not.toContain('too long');
+  });
+
   it('saves once, two seconds after typing stops', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

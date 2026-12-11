@@ -203,7 +203,10 @@ export const closeDefend = (skipped: boolean) => call('/v1/exams/current/defend/
 
 export type SaveResult = { ok: true; saved_at: string } | { ok: false; reason: 'not_running' | 'not_found' | 'signed_out' | 'rate_limited' | 'failed' };
 
-/** PUT /v1/exams/current/answers/{item}: one answer box, at most 20,000 characters. */
+/** The UTF-8 bound of one answer box (limits.MaxAnswerBytes). */
+export const EXAM_ANSWER_MAX_BYTES = 24576;
+
+/** PUT /v1/exams/current/answers/{item}: one answer box, at most 20,000 characters and 24,576 bytes. */
 export async function saveAnswer(item: string, body: string, keepalive = false): Promise<SaveResult> {
   let res: Response;
   try {
