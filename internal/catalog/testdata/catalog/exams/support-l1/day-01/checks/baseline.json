@@ -1,0 +1,11 @@
+{
+  "/etc/exam-fixture/printer.conf": {
+    "type": "file",
+    "mode": "0644",
+    "uid": 0,
+    "gid": 0,
+    "size": 23,
+    "sha256": "474aa9c06efb8919bdb2f1c2b42e29a67a9a93009c248805aac87df0433e5acf",
+    "lines": ["queue=stuck", "driver=old"]
+  }
+}

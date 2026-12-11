@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/kibanyadev/dojo/internal/exam/checks"
 	"github.com/kibanyadev/dojo/internal/exam/limits"
 )
 
@@ -93,6 +94,10 @@ type Variant struct {
 	// Setup is read by Load, LoadExam and BuildExamBundle (CRLF turned into LF); ParseVariant
 	// leaves it empty.
 	Setup []byte `yaml:"-"`
+
+	// Read by Load, LoadExam and BuildExamBundle from checks/; Baseline is empty when watch is.
+	Checks   *checks.File    `yaml:"-"`
+	Baseline checks.Baseline `yaml:"-"`
 }
 
 // ParseExam decodes and validates the bytes of an exam.yaml; file names it in errors. It does not
@@ -321,6 +326,9 @@ func readVariant(tree fs.FS, exam *Exam, id string) (*Variant, error) {
 		return nil, fmt.Errorf("%s: %w", dir, err)
 	}
 	v.Setup = bytes.ReplaceAll(setup, []byte("\r\n"), []byte("\n"))
+	if err := readChecks(tree, exam, v, dir); err != nil {
+		return nil, err
+	}
 	return v, nil
 }
 

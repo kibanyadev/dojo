@@ -383,9 +383,9 @@ func ReadBundle(data []byte, wantSHA string) (*Opened, error) {
 	return &Opened{Ticket: t, entries: entries}, nil
 }
 
-// ReadExamBundle is ReadBundle for an exam bundle (section 3.13): setup.sh and an optional checks/ tree,
-// the same size, hash, entry and name checks, held in memory. Ticket is nil. Nothing under checks/ is
-// held to the solution-name rule of a ticket's files/: the rule is a build rule and checks/ never ships.
+// ReadExamBundle is ReadBundle for an exam bundle (section 3.13): setup.sh and an optional checks/
+// with checks.yaml and baseline.json (section 3.14, R77), the same size, hash, entry and name checks,
+// held in memory. Ticket is nil.
 func ReadExamBundle(data []byte, wantSHA string) (*Opened, error) {
 	entries, err := readEntries(data, wantSHA, inExamBundle)
 	if err != nil {
@@ -408,7 +408,7 @@ func ReadExamBundle(data []byte, wantSHA string) (*Opened, error) {
 	return &Opened{entries: entries}, nil
 }
 
-// inExamBundle reports whether a name may appear at the root of an exam bundle: setup.sh or checks/.
+// inExamBundle reports whether a name may appear in an exam bundle: setup.sh, checks/ and the two files in it.
 func inExamBundle(name string, dir bool) bool {
 	switch name {
 	case "setup.sh":
@@ -416,7 +416,7 @@ func inExamBundle(name string, dir bool) bool {
 	case "checks":
 		return dir
 	}
-	return strings.HasPrefix(name, "checks/")
+	return name == "checks/checks.yaml" || name == "checks/baseline.json"
 }
 
 // ExtractBundle is ReadBundle followed by writing the files into dst, which must not exist or be
