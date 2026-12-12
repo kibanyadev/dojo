@@ -19,6 +19,8 @@ const (
 	// machineWriteTimeout bounds a result write made after the context ended: the runner call already
 	// happened, so the row must still learn it.
 	machineWriteTimeout = 10 * time.Second
+	// detachTimeout bounds the runner's stop and detach, under the 3 minute lease.
+	detachTimeout = 2 * time.Minute
 )
 
 // MachineStore is the worker's storage: a lease, guarded step writes and the reads a step needs.
@@ -26,6 +28,7 @@ type MachineStore interface {
 	LeaseMachines(ctx context.Context, n int) ([]repo.MachineLease, error)
 	AdvanceMachine(ctx context.Context, m repo.MachineMove) (bool, error)
 	EndMachine(ctx context.Context, l repo.MachineLease) (repo.MachineEnd, error)
+	DetachExam(ctx context.Context, l repo.MachineLease) (bool, error)
 	ItemBundle(ctx context.Context, org pgtype.UUID, item string) (repo.MachineBundle, error)
 	ExamBundle(ctx context.Context, attempt pgtype.UUID) (repo.ExamBundleRef, error)
 	LearnerKey(ctx context.Context, learner pgtype.UUID) (string, error)
@@ -135,6 +138,8 @@ func (w *MachineWorker) step(ctx context.Context, l repo.MachineLease) (bool, er
 			return false, runnerFailure{err}
 		}
 		return w.Store.AdvanceMachine(wctx, repo.MachineMove{Lease: l, State: "warm", InstanceID: inst.InstanceID, PrivateIP: inst.PrivateIP})
+	case l.State == "checking":
+		return w.detach(ctx, wctx, l, rid)
 	case l.State == "stopping":
 		return w.stop(ctx, wctx, l, rid)
 	case l.State != "preparing":
@@ -270,4 +275,23 @@ func (w *MachineWorker) stop(ctx, wctx context.Context, l repo.MachineLease, rid
 		}
 	}
 	return true, nil
+}
+
+// detach is the evidence step of a submitted exam machine (R71): the runner stops it and detaches its disk, then one
+// transaction records it. The teardown row predates the call (the submit inserted it), so a failure here strands
+// nothing. A machine the runner no longer has is left to the reconciler (R78); any other failure retries when the lease runs out.
+func (w *MachineWorker) detach(ctx, wctx context.Context, l repo.MachineLease, rid string) (bool, error) {
+	if !l.RunnerID.Valid {
+		return false, nil
+	}
+	dctx, cancel := context.WithTimeout(ctx, detachTimeout)
+	defer cancel()
+	if _, err := w.Runner.Detach(dctx, rid); err != nil {
+		if errors.Is(err, runnerapi.ErrNotFound) {
+			slog.Warn("exam machine to detach is gone", "machine", uuidText(l.ID))
+			return false, nil
+		}
+		return false, err
+	}
+	return w.Store.DetachExam(wctx, l)
 }

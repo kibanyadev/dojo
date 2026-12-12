@@ -77,6 +77,14 @@ func (c curlRunner) Destroy(_ context.Context, id string) error {
 	return nil
 }
 
+// DeleteDisk is DELETE /v1/disks/{id}: the runner removes a detached disk's volumes and its marker (R82).
+func (c curlRunner) DeleteDisk(_ context.Context, id string) error {
+	if code, body := c.call("DELETE", "/v1/disks/"+id, ""); code != 204 {
+		return fmt.Errorf("delete disk: %d %s", code, body)
+	}
+	return nil
+}
+
 func (c curlRunner) listed(id string) bool {
 	c.t.Helper()
 	ms, err := c.List(context.Background())

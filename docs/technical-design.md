@@ -5101,6 +5101,26 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   a loss); A3 (`/flags`) adds a "Kept evidence" section with the open rows of 5 or more tries and the open rows detached
   over 21 days ago that are not due. `server.Runner` gained `DeleteDisk` and `ListDisks`. The ITs run the worker in
   the test process and keep the compose API's out with a trigger on `teardown_jobs` for application name `dojo-api`.
+- **Built in PR 10 (2026-12-12), submit to checking.** `submitExam` (`repo/examsweep.go`) inserts the teardown row
+  first (`INSERT ... SELECT 'disk', runner_id, attempt_id FROM machines` for the attempt's `ready`, `running` or `paused`
+  machine, `ON CONFLICT DO NOTHING`) and then moves that machine to `checking` (`end_reason` null, lease freed), in the
+  submit transaction the learner's route and the deadline step share. The order inside the transaction does not matter
+  for atomicity; what matters is that the row exists before the machine worker can call the runner, and an IT
+  (`TestTheTeardownRowExistsBeforeTheRunnerDetaches`) reads the row from inside the fake runner's `Detach`. The lease
+  takes `checking` rows; `MachineWorker.detach` calls the new `Runner.Detach` under a 2 minute bound (the client's own
+  100 s is shorter than the 3 minute lease) and then `Store.DetachExam` (`repo/examdetach.go`): learner (KEY SHARE),
+  attempt (FOR UPDATE), then `detached_at` on the row guarded on null (also when the learner, attempt or machine is
+  gone, so a void or `delete_learner` in between strands nothing) and the machine's move to `stopping` with `submitted`,
+  guarded on `checking` and the runner id. `ErrNotFound` leaves the row and the lease to the reconciler and R78; any
+  other runner error keeps the lease, so the step retries every 3 minutes. The scoring lease (`LeaseExamScores`)
+  claims only an attempt whose row has `detached_at`. `LoseExamDue`, `loseExam` and the step 7 pick accept a
+  `submitted` attempt whose newest machine ended `lost` or `expired` and that has no row with `detached_at`;
+  `paused_s` gains 0 for it. The timers needed no change: expiry and suspension select `ready`, `running` and
+  `paused` only, and a test pins that a `checking` row survives both while a `ready` row of the same age does not.
+  `CheckDisk` has no caller in this PR (the defend step of PR 12 and the scorer of PR 14 are its first), so
+  `server.Runner` gained `Detach` only. The M6a ITs that read the machine after submit now expect `checking`
+  with no end reason, `TestSweeperMarksALostMachineOnce` expects the late attempt to be lost on the next pass, and
+  `scoreSeed` gives its attempt a detached row.
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.

@@ -101,6 +101,9 @@ type ExamSweepWork struct {
 const newestMachineLost = `EXISTS (SELECT 1 FROM (SELECT state, end_reason FROM machines WHERE attempt_id = a.id
     ORDER BY created_at DESC, id DESC LIMIT 1) m WHERE m.state IN ('stopping', 'failed', 'destroyed') AND m.end_reason IN ('lost', 'expired'))`
 
+// diskNotDetached is R78's other half for a submitted attempt a: no teardown row has its disk detached.
+const diskNotDetached = `NOT EXISTS (SELECT 1 FROM teardown_jobs tj WHERE tj.attempt_id = a.id AND tj.detached_at IS NOT NULL)`
+
 const (
 	dueStartSQL = `SELECT a.id, a.learner_id, m.ready_at FROM exam_attempts a
 JOIN machines m ON m.attempt_id = a.id AND m.kind = 'exam' AND m.state = 'ready'
@@ -121,7 +124,8 @@ ORDER BY submitted_at, id LIMIT $1`
 	duePublishSQL = `SELECT id, learner_id FROM exam_attempts
 WHERE state = 'submitted' AND provisional_result IS NOT NULL AND defend_closed_at IS NOT NULL ORDER BY submitted_at, id LIMIT $1`
 	dueLostSQL = `SELECT id, learner_id FROM exam_attempts a
-WHERE (a.state = 'paused' OR (a.state = 'running' AND a.deadline > clock_timestamp())) AND ` + newestMachineLost + ` ORDER BY a.id LIMIT $1`
+WHERE (a.state = 'paused' OR (a.state = 'running' AND a.deadline > clock_timestamp()) OR (a.state = 'submitted' AND ` + diskNotDetached + `))
+  AND ` + newestMachineLost + ` ORDER BY a.id LIMIT $1`
 )
 
 // PickExamSweep reads, under pg_try_advisory_xact_lock(7, 0), what is due in each step of the sweeper and releases the
@@ -404,7 +408,7 @@ func (s *Store) SubmitExam(ctx context.Context, learner pgtype.UUID) error {
 // learner and attempt locks and state is what the attempt row said. A deadline submit needs the deadline reached. A
 // learner's submit before the deadline of an attempt whose machine is lost moves it to lost instead (lost true): its
 // answers were never final. Otherwise the attempt moves to submitted, the three defend rows are written from the
-// snapshot, and the machine, if live, goes to stopping with submitted, which closes its session (R46).
+// snapshot, and the machine, if live, goes to checking with its teardown_jobs row, which closes its session (R71).
 func submitExam(ctx context.Context, tx pgx.Tx, attempt pgtype.UUID, state, reason string) (lost bool, err error) {
 	if state != "running" {
 		return false, ErrExamNotRunning
@@ -447,9 +451,16 @@ FROM exam_attempts a, generate_series(1, 3) n WHERE a.id = $1 ON CONFLICT (attem
 WHERE id = $1 AND state = 'running'`, attempt, reason); err != nil {
 		return false, fmt.Errorf("submit: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE machines SET state = 'stopping', end_reason = 'submitted', lease_until = NULL, updated_at = now()
+	// R71: the disk's teardown row is written before the machine moves, so no detach can ever precede it.
+	if _, err := tx.Exec(ctx, `INSERT INTO teardown_jobs (kind, resource_id, attempt_id)
+SELECT 'disk', runner_id::text, attempt_id FROM machines
+WHERE attempt_id = $1 AND kind = 'exam' AND state IN ('ready', 'running', 'paused') AND runner_id IS NOT NULL
+ON CONFLICT DO NOTHING`, attempt); err != nil {
+		return false, fmt.Errorf("teardown row: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE machines SET state = 'checking', lease_until = NULL, updated_at = now()
 WHERE attempt_id = $1 AND kind = 'exam' AND state IN ('ready', 'running', 'paused')`, attempt); err != nil {
-		return false, fmt.Errorf("stop machine: %w", err)
+		return false, fmt.Errorf("check machine: %w", err)
 	}
 	return false, notifyExam(ctx, tx, learner, attempt, "submitted")
 }
@@ -460,13 +471,13 @@ func isPastDeadline(err error) bool {
 	return errors.As(err, &pe) && pe.Code == "23514" && strings.Contains(pe.Message, "past its deadline")
 }
 
-// loseExam moves a running or paused attempt to lost (R68) inside tx: lost_at, access closed, the time paused added to
+// loseExam moves a running, paused or submitted attempt to lost (R68, R78) inside tx: lost_at, access closed, the time paused added to
 // paused_s, and one exam inbox item (push by the exam pref, no email). The guard trigger checks the machine itself.
 func loseExam(ctx context.Context, tx pgx.Tx, attempt, learner pgtype.UUID) error {
 	var org pgtype.UUID
 	var slug string
-	err := tx.QueryRow(ctx, `WITH d AS (SELECT id, CASE WHEN paused_at IS NULL THEN 0 ELSE round(extract(epoch FROM clock_timestamp() - paused_at))::int END AS s
-  FROM exam_attempts WHERE id = $1 AND state IN ('running', 'paused'))
+	err := tx.QueryRow(ctx, `WITH d AS (SELECT id, CASE WHEN state <> 'paused' OR paused_at IS NULL THEN 0 ELSE round(extract(epoch FROM clock_timestamp() - paused_at))::int END AS s
+  FROM exam_attempts WHERE id = $1 AND state IN ('running', 'paused', 'submitted'))
 UPDATE exam_attempts a SET state = 'lost', lost_at = clock_timestamp(), access = 'closed', paused_s = a.paused_s + d.s, paused_at = NULL, updated_at = now()
 FROM d WHERE a.id = d.id RETURNING a.org_id, (SELECT slug FROM roles WHERE id = a.role_id)`, attempt).Scan(&org, &slug)
 	if err != nil {
@@ -483,7 +494,7 @@ ON CONFLICT (learner_id, kind, ref) DO NOTHING`, org, learner, attempt, slug); e
 	return notifyExam(ctx, tx, learner, attempt, "lost")
 }
 
-// LoseExamDue is step 7: an attempt, paused or running before its deadline, whose machine is lost (R68). It reports
+// LoseExamDue is step 7: an attempt, paused or running before its deadline or submitted with no detached disk, whose machine is lost (R68, R78). It reports
 // false when the attempt was no longer in that case.
 func (s *Store) LoseExamDue(ctx context.Context, d ExamDue) (bool, error) {
 	tx, err := s.beginExamTx(ctx)
@@ -492,11 +503,11 @@ func (s *Store) LoseExamDue(ctx context.Context, d ExamDue) (bool, error) {
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	state, ok, err := lockExamAttempt(ctx, tx, d.Learner, d.Attempt)
-	if err != nil || !ok || (state != "running" && state != "paused") {
+	if err != nil || !ok || (state != "running" && state != "paused" && state != "submitted") {
 		return false, err
 	}
 	var due bool
-	if err := tx.QueryRow(ctx, `SELECT (a.state = 'paused' OR a.deadline > clock_timestamp()) AND `+newestMachineLost+` FROM exam_attempts a WHERE a.id = $1`, d.Attempt).Scan(&due); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT (a.state IN ('paused', 'submitted') OR a.deadline > clock_timestamp()) AND (a.state <> 'submitted' OR `+diskNotDetached+`) AND `+newestMachineLost+` FROM exam_attempts a WHERE a.id = $1`, d.Attempt).Scan(&due); err != nil {
 		return false, fmt.Errorf("read attempt: %w", err)
 	}
 	if !due {

@@ -43,7 +43,7 @@ type ExamScoreLease struct {
 	Tries            int16
 }
 
-// LeaseExamScores claims up to n submitted attempts with no provisional result and a due score_next_at (null is due),
+// LeaseExamScores claims up to n submitted attempts with a detached disk (R79), no provisional result and a due score_next_at (null is due),
 // moving score_next_at 5 minutes on in one short transaction that holds no other lock; rows another task holds are
 // skipped. Nothing is called while a row lock is held.
 func (s *Store) LeaseExamScores(ctx context.Context, n int) ([]ExamScoreLease, error) {
@@ -55,6 +55,7 @@ func (s *Store) LeaseExamScores(ctx context.Context, n int) ([]ExamScoreLease, e
 	rows, err := tx.Query(ctx, `UPDATE exam_attempts SET score_next_at = now() + interval '5 minutes'
 WHERE id IN (SELECT id FROM exam_attempts
     WHERE state = 'submitted' AND provisional_result IS NULL AND score_tries < $2
+      AND EXISTS (SELECT 1 FROM teardown_jobs tj WHERE tj.attempt_id = exam_attempts.id AND tj.detached_at IS NOT NULL)
       AND (score_next_at IS NULL OR score_next_at <= now())
     ORDER BY submitted_at, id LIMIT $1 FOR UPDATE SKIP LOCKED)
 RETURNING id, learner_id, score_tries`, n, MaxScoreTries)

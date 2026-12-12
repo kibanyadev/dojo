@@ -31,6 +31,7 @@ func scoreSeed(t *testing.T, l string, answers map[string]string) string {
 		asOwner(t, "INSERT INTO exam_artifacts (org_id, attempt_id, item_code, body) SELECT org_id, id, '"+code+"', '"+body+"' FROM exam_attempts WHERE id = '"+id+"'")
 	}
 	asOwner(t, "UPDATE exam_attempts SET state = 'submitted', submitted_at = now(), submit_reason = 'learner' WHERE id = '"+id+"'")
+	detachedDisk(t, id)
 	return id
 }
 

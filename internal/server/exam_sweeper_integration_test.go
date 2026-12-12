@@ -152,7 +152,7 @@ func TestSweeperSubmitsAtTheDeadline(t *testing.T) {
 	if got := dbq(t, "SELECT state||'|'||submit_reason||'|'||(submitted_at IS NOT NULL)||'|'||(SELECT string_agg(position||question, ',' ORDER BY position) FROM exam_defense WHERE attempt_id = a.id) FROM exam_attempts a WHERE id = '"+attempt+"'"); got != "submitted|deadline|true|1a,2b,3c" {
 		t.Fatalf("attempt: %s", got)
 	}
-	if got := dbq(t, "SELECT state||'|'||end_reason FROM machines WHERE id = '"+machine+"'"); got != "stopping|submitted" {
+	if got := dbq(t, "SELECT state||'|'||coalesce(end_reason, '-') FROM machines WHERE id = '"+machine+"'"); got != "checking|-" {
 		t.Fatalf("machine: %s", got)
 	}
 	if res := sweep(t, s); res.Submitted != 0 {
@@ -195,7 +195,7 @@ func TestSubmitExamByTheLearnerAndALostMachine(t *testing.T) {
 	if got := dbq(t, "SELECT state||'|'||submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id) FROM exam_attempts a WHERE id = '"+adaA+"'"); got != "submitted|learner|3" {
 		t.Fatalf("ada: %s", got)
 	}
-	if got := dbq(t, "SELECT state||'|'||end_reason FROM machines WHERE id = '"+adaM+"'"); got != "stopping|submitted" {
+	if got := dbq(t, "SELECT state||'|'||coalesce(end_reason, '-') FROM machines WHERE id = '"+adaM+"'"); got != "checking|-" {
 		t.Fatalf("ada machine: %s", got)
 	}
 	if err := store.SubmitExam(ctx, learner("1001")); !errors.Is(err, repo.ErrExamNotRunning) {
@@ -287,10 +287,17 @@ func TestSweeperMarksALostMachineOnce(t *testing.T) {
 	if got := dbq(t, "SELECT count(*)||'|'||min(push_state) FROM inbox_items WHERE kind = 'exam' AND ref LIKE '%:lost'"); got != "2|pending" {
 		t.Fatalf("inbox: %s", got)
 	}
+	// R78: the attempt submitted past its deadline with no machine left and no disk is lost on the next pass.
+	if res := sweep(t, s); res.Lost != 1 {
+		t.Fatalf("second pass: %+v", res)
+	}
+	if got := dbq(t, "SELECT state||'|'||(submitted_at IS NOT NULL) FROM exam_attempts WHERE id = '"+lateA+"'"); got != "lost|true" {
+		t.Fatalf("late: %s", got)
+	}
 	if res := sweep(t, s); res.Lost != 0 {
 		t.Fatalf("lost twice: %+v", res)
 	}
-	if got := dbq(t, "SELECT count(*) FROM inbox_items WHERE kind = 'exam' AND ref LIKE '%:lost'"); got != "2" {
+	if got := dbq(t, "SELECT count(*) FROM inbox_items WHERE kind = 'exam' AND ref LIKE '%:lost'"); got != "3" {
 		t.Fatalf("inbox after second pass: %s", got)
 	}
 }

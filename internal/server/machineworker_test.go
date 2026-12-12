@@ -21,19 +21,21 @@ type machineLog struct{ calls []string }
 func (m *machineLog) add(s string) { m.calls = append(m.calls, s) }
 
 type fakeMachineStore struct {
-	log      *machineLog
-	leases   []repo.MachineLease
-	moves    []repo.MachineMove
-	advance  bool // what AdvanceMachine reports
-	end      repo.MachineEnd
-	key      string
-	events   []string
-	leaseNs  []int
-	logLease bool
-	sha      string // overrides the bundle hash ItemBundle reports
-	examRef  repo.ExamBundleRef
-	examErr  error
-	failRec  // failure writes, see machinefail_test.go
+	log       *machineLog
+	leases    []repo.MachineLease
+	moves     []repo.MachineMove
+	advance   bool // what AdvanceMachine reports
+	end       repo.MachineEnd
+	key       string
+	events    []string
+	leaseNs   []int
+	logLease  bool
+	sha       string // overrides the bundle hash ItemBundle reports
+	examRef   repo.ExamBundleRef
+	examErr   error
+	detach    bool // what DetachExam reports
+	detachErr error
+	failRec   // failure writes, see machinefail_test.go
 }
 
 func (f *fakeMachineStore) LeaseMachines(_ context.Context, n int) ([]repo.MachineLease, error) {
@@ -54,6 +56,10 @@ func (f *fakeMachineStore) AdvanceMachine(_ context.Context, m repo.MachineMove)
 func (f *fakeMachineStore) EndMachine(context.Context, repo.MachineLease) (repo.MachineEnd, error) {
 	f.log.add("end")
 	return f.end, nil
+}
+func (f *fakeMachineStore) DetachExam(context.Context, repo.MachineLease) (bool, error) {
+	f.log.add("detached")
+	return f.detach, f.detachErr
 }
 func (f *fakeMachineStore) ItemBundle(context.Context, pgtype.UUID, string) (repo.MachineBundle, error) {
 	if f.sha != "" {
@@ -76,6 +82,7 @@ type fakeMachineRunner struct {
 	log      *machineLog
 	exit     int
 	destroy  error
+	detach   error
 	keysSent [][]string
 	kinds    []string
 }
@@ -109,6 +116,10 @@ func (f *fakeMachineRunner) Terminal(context.Context, string, int, int) (*websoc
 func (f *fakeMachineRunner) Destroy(context.Context, string) error {
 	f.log.add("destroy")
 	return f.destroy
+}
+func (f *fakeMachineRunner) Detach(context.Context, string) (runnerapi.Disk, error) {
+	f.log.add("detach")
+	return runnerapi.Disk{}, f.detach
 }
 func (f *fakeMachineRunner) Disconnect(context.Context, string) error {
 	f.log.add("disconnect")
@@ -305,5 +316,41 @@ func TestMachineWorkerLeasesOneRowPerStep(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("leased %d at once: %v", n, st.leaseNs)
 		}
+	}
+}
+
+// The evidence step (R71): the runner detaches, then one write records it; a gone machine and a failure write nothing.
+func TestMachineWorkerCheckingDetachesThenRecords(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		want    []string
+		moved   int
+		wantErr bool
+	}{
+		{"detached", nil, []string{"detach", "detached"}, 1, false},
+		{"gone", runnerapi.ErrNotFound, []string{"detach"}, 0, false},
+		{"runner down", runnerapi.ErrUnavailable, []string{"detach"}, 0, true},
+	} {
+		w, st, rn, log, _ := newExamWorker(t, examLease("checking", ""))
+		st.detach, rn.detach = true, tc.err
+		n, err := w.Tick(context.Background())
+		if err != nil || n != tc.moved {
+			t.Fatalf("%s: %d %v", tc.name, n, err)
+		}
+		if !reflect.DeepEqual(log.calls, tc.want) {
+			t.Fatalf("%s: calls %q, want %q", tc.name, log.calls, tc.want)
+		}
+	}
+}
+
+func TestMachineWorkerCheckingWriteFailureKeepsTheLease(t *testing.T) {
+	w, st, _, log, _ := newExamWorker(t, examLease("checking", ""))
+	st.detachErr = errors.New("db down")
+	if n, err := w.Tick(context.Background()); err != nil || n != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if !reflect.DeepEqual(log.calls, []string{"detach", "detached"}) {
+		t.Fatalf("calls %q", log.calls)
 	}
 }

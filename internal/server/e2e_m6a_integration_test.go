@@ -212,8 +212,17 @@ func m6aMailBody(t *testing.T, addr, subjectPart string) (subject, text string) 
 // track record show it. Bob tests out, never submits: the sweeper submits at the deadline, he skips defend and gets a
 // Not yet with one retry date and E3. Time moves by owner updates; the waits are bounded polls on the workers.
 func TestE2EM6aTheWorkDay(t *testing.T) {
-	// Registered first so it runs last, after every other cleanup: nothing of this test may outlive it.
+	// Registered first so it runs last, after every other cleanup: nothing of this test may outlive it. The detached
+	// disks of the submitted attempts are the one thing that does (R72, R82): the teardown worker deletes them 7 days
+	// after publish, so the test removes them itself through the runner, and anything else still there is a leak.
+	var evidence []string // runner ids whose detached disk the stage below proved is owed
 	t.Cleanup(func() {
+		for _, id := range evidence {
+			if err := (curlRunner{t: t}).DeleteDisk(context.Background(), id); err != nil {
+				t.Errorf("delete the detached disk of %s: %v", id, err)
+			}
+			asOwner(t, "DELETE FROM teardown_jobs WHERE kind = 'disk' AND resource_id = '"+id+"'")
+		}
 		for _, c := range scopeObjects(t, "container") {
 			t.Errorf("container left behind: %s", c)
 			_ = exec.Command("docker", "rm", "-f", c).Run()
@@ -532,11 +541,41 @@ func TestE2EM6aTheWorkDay(t *testing.T) {
 		}
 	})
 
-	stage("nothing is left behind", func(t *testing.T) {
+	stage("nothing is left behind but the detached disks", func(t *testing.T) {
 		if got := dbq(t, "SELECT count(*) FROM machines WHERE state NOT IN ('destroyed')"); got != "0" {
 			t.Fatalf("live machines: %s", dbq(t, "SELECT string_agg(id||':'||state, ',') FROM machines"))
 		}
 		eventually(t, 30*time.Second, "the containers gone", func() bool { return len(scopeObjects(t, "container")) == 0 })
+		// R72, R82: each submitted attempt keeps one detached disk as evidence, owned by an open teardown row.
+		rows := strings.Fields(dbq(t, "SELECT resource_id||'/'||(detached_at IS NOT NULL) FROM teardown_jobs WHERE kind = 'disk' AND done_at IS NULL AND attempt_id IN ('"+adaAt+"', '"+bobAt+"') ORDER BY resource_id"))
+		owned := map[string]bool{}
+		for _, r := range rows {
+			id, detached, _ := strings.Cut(r, "/")
+			if detached != "true" {
+				t.Errorf("teardown row of %s is not detached: %s", id, r)
+			}
+			owned[id], evidence = true, append(evidence, id)
+		}
+		if len(owned) != 2 || !owned[adaRunner] || !owned[bobRunner] {
+			t.Fatalf("open teardown rows %v, want the disks of %s and %s", rows, adaRunner, bobRunner)
+		}
+		if nets := scopeObjects(t, "network"); len(nets) != 0 {
+			t.Errorf("networks left behind: %v", nets)
+		}
+		markers := map[string]bool{}
+		for _, v := range scopeObjects(t, "volume") {
+			id, ok := machineIDOfObject(v)
+			if !ok || !owned[id] {
+				t.Errorf("volume left behind that is no detached disk of this test: %s", v)
+				continue
+			}
+			markers[id] = markers[id] || v == "dojo-m-"+id+"-disk"
+		}
+		for id := range owned {
+			if !markers[id] {
+				t.Errorf("the detached disk of %s has no marker volume", id)
+			}
+		}
 	})
 }
 
