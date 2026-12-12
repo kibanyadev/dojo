@@ -90,11 +90,14 @@ type Backend struct {
 	// the first is still building (one runner owns a scope). An entry lives only while someone holds or waits for it.
 	lockMu sync.Mutex
 	locks  map[uuid.UUID]*idLock
+	// liveCheckers are the checkers this process is running, by name; the reaper never removes one.
+	liveMu       sync.Mutex
+	liveCheckers map[string]struct{}
 }
 
 type idLock struct {
-	mu   sync.Mutex
-	refs int // holders and waiters; the entry is deleted at zero
+	sem  chan struct{} // holds one token while the lock is taken
+	refs int           // holders and waiters; the entry is deleted at zero
 }
 
 var _ backend.Backend = (*Backend)(nil)
@@ -115,7 +118,7 @@ func New(e Engine, c Controller, cfg Config) (*Backend, error) {
 			*p = d
 		}
 	}
-	return &Backend{eng: e, ctl: c, cfg: cfg, pub: cfg.ControlKey.PublicKey(), locks: map[uuid.UUID]*idLock{}}, nil
+	return &Backend{eng: e, ctl: c, cfg: cfg, pub: cfg.ControlKey.PublicKey(), locks: map[uuid.UUID]*idLock{}, liveCheckers: map[string]struct{}{}}, nil
 }
 
 // NewDocker returns a Backend on a Docker client, with a control client built from the same keys.
@@ -142,7 +145,11 @@ func (b *Backend) Create(ctx context.Context, spec backend.Spec) (backend.Instan
 	if !backend.ValidKind(spec.Kind) || spec.ID == uuid.Nil {
 		return backend.Instance{}, fmt.Errorf("container: cannot create a %q machine with id %s", spec.Kind, spec.ID)
 	}
-	defer b.lock(spec.ID)()
+	unlock, err := b.lockCtx(ctx, spec.ID)
+	if err != nil {
+		return backend.Instance{}, err
+	}
+	defer unlock()
 	name := machineName(spec.ID)
 	ci, err := b.eng.ContainerInspect(ctx, name)
 	switch {
@@ -305,7 +312,11 @@ func (b *Backend) ReapplyLimits(ctx context.Context) error {
 
 // Stop shuts the machine down, forced off after backend.StopGrace; a stopped machine is success.
 func (b *Backend) Stop(ctx context.Context, inst backend.Instance) error {
-	defer b.lock(inst.MachineID)()
+	unlock, err := b.lockCtx(ctx, inst.MachineID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	name := machineName(inst.MachineID)
 	if _, err := b.inspectOwn(ctx, name); err != nil {
 		return err
@@ -335,7 +346,11 @@ func mapMissing(err error) error {
 // DetachDisk records the detach of a stopped exam machine as the marker volume (R72), so Destroy keeps the
 // state volumes. A second call returns the same disk.
 func (b *Backend) DetachDisk(ctx context.Context, inst backend.Instance) (backend.Disk, error) {
-	defer b.lock(inst.MachineID)()
+	unlock, err := b.lockCtx(ctx, inst.MachineID)
+	if err != nil {
+		return backend.Disk{}, err
+	}
+	defer unlock()
 	name := machineName(inst.MachineID)
 	ci, err := b.inspectOwn(ctx, name)
 	switch {
@@ -372,7 +387,11 @@ func (b *Backend) DeleteDisk(ctx context.Context, d backend.Disk) error {
 	if err != nil {
 		return fmt.Errorf("container: disk id %q: %w", d.ID, backend.ErrNotFound)
 	}
-	defer b.lock(id)()
+	unlock, err := b.lockCtx(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	name := machineName(id)
 	switch _, err := b.inspectOwn(ctx, name); {
 	case err == nil:
@@ -412,7 +431,11 @@ func (b *Backend) ListDisks(ctx context.Context) ([]backend.Disk, error) {
 
 // Destroy removes the machine's container, volume and network, whatever of them is left.
 func (b *Backend) Destroy(ctx context.Context, inst backend.Instance) error {
-	defer b.lock(inst.MachineID)()
+	unlock, err := b.lockCtx(ctx, inst.MachineID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return b.remove(ctx, machineName(inst.MachineID))
 }
 
@@ -499,24 +522,41 @@ func errForeign(name string) error {
 	return fmt.Errorf("container: %s belongs to another scope: %w", name, ErrForeign)
 }
 
-func (b *Backend) lock(id uuid.UUID) (unlock func()) {
+// lockCtx takes id's lock, or returns ctx's error if ctx ends while it waits.
+func (b *Backend) lockCtx(ctx context.Context, id uuid.UUID) (unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	b.lockMu.Lock()
 	l := b.locks[id]
 	if l == nil {
-		l = &idLock{}
+		l = &idLock{sem: make(chan struct{}, 1)}
 		b.locks[id] = l
 	}
 	l.refs++ // counted before waiting, so the entry cannot be deleted under a waiter
 	b.lockMu.Unlock()
-	l.mu.Lock()
-	return func() {
-		l.mu.Unlock()
+	drop := func() {
 		b.lockMu.Lock()
 		if l.refs--; l.refs == 0 {
 			delete(b.locks, id)
 		}
 		b.lockMu.Unlock()
 	}
+	select {
+	case l.sem <- struct{}{}:
+	case <-ctx.Done():
+		drop()
+		return nil, ctx.Err()
+	}
+	unlock = func() {
+		<-l.sem
+		drop()
+	}
+	if err := ctx.Err(); err != nil { // select picks at random when both were ready
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
 }
 
 func ignoreMissing(err error) error {

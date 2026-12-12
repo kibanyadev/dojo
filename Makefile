@@ -1,4 +1,4 @@
-.PHONY: build verify lint test test-dojo-check test-checker-image test-integration e2e vuln tools sqlc sqlc-check dev down prune flag admin-bootstrap catalog-load
+.PHONY: build verify lint test test-dojo-check test-checker-image test-exam-variant test-integration e2e vuln tools sqlc sqlc-check dev down prune flag admin-bootstrap catalog-load
 
 # Pinned tool versions, installed into the repo (never a shared bin) so the local gate and CI
 # run exactly the same ones. They are built for this machine; GOOS only changes what they check.
@@ -87,6 +87,25 @@ test-dojo-check:
 test-checker-image:
 	docker build -f images/checker/Dockerfile -t dojo-checker:local .
 	go test -tags integration -count=1 -v ./images/checker/
+
+# Needs Docker. The content harness (R90) on one exam variant: a throwaway container holds the socket and runs
+# `dojo-runner exam-test` against the real container backend and the checker image. EXAM_ARGS=-write-baseline
+# rewrites the variant's checks/baseline.json. It needs no compose stack, so it runs beside the integration lanes.
+EXAM_VARIANT := internal/catalog/testdata/catalog/exams/support-l1/day-01
+EXAM_ARGS :=
+EXAM_SCOPE := dojo-exam-test
+test-exam-variant:
+	docker build -t dojo-lab:local images/lab
+	docker build -f images/checker/Dockerfile -t dojo-checker:local .
+	@set -e; mkdir -p .tmp; name=$(EXAM_SCOPE)-$$$$; \
+	arch=$$(docker info --format '{{.Architecture}}' | sed 's/x86_64/amd64/; s/aarch64/arm64/'); \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -o .tmp/dojo-runner-exam ./cmd/dojo-runner; \
+	trap '$(call REAP,$(EXAM_SCOPE))' EXIT; trap 'exit 130' INT TERM; \
+	docker create --name $$name --label dojo.scope=$(EXAM_SCOPE) --entrypoint /dojo-runner -e DOJO_ENV=local -e DOJO_SCOPE=$(EXAM_SCOPE) \
+		-v /var/run/docker.sock:/var/run/docker.sock dojo-lab:local exam-test -variant /variant $(EXAM_ARGS) >/dev/null; \
+	docker cp .tmp/dojo-runner-exam $$name:/dojo-runner; docker cp $(EXAM_VARIANT)/. $$name:/variant; \
+	docker start -a $$name; \
+	case "$(EXAM_ARGS)" in *-write-baseline*) docker cp $$name:/variant/checks/baseline.json $(EXAM_VARIANT)/checks/baseline.json;; esac
 
 # Needs Docker. Starts the stack from a clean state, tests it, and always tears it down.
 # -p 1: the packages share one database (the operators table is global), so they run one at a time.

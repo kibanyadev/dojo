@@ -882,3 +882,9 @@ func TestReapplyLimitsSkipsAVanishedMachineAndTriesTheRest(t *testing.T) {
 		t.Fatalf("updates = %d, want all 3 attempted", len(e.updates))
 	}
 }
+
+// lock takes id's lock without a context.
+func (b *Backend) lock(id uuid.UUID) (unlock func()) {
+	unlock, _ = b.lockCtx(context.Background(), id)
+	return unlock
+}

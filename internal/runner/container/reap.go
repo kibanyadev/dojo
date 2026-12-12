@@ -50,6 +50,11 @@ func (b *Backend) ReapCheckers(ctx context.Context, before time.Time) ([]string,
 		name, ok := b.checkerName(n.Labels)
 		leftover(name, ok && n.Name == name, n.Created)
 	}
+	b.liveMu.Lock()
+	for name := range b.liveCheckers {
+		delete(due, name)
+	}
+	b.liveMu.Unlock()
 	var removed []string
 	var errs []error
 	for _, name := range slices.Sorted(func(yield func(string) bool) {
