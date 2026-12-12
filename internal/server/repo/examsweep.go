@@ -69,6 +69,20 @@ func lockExamAttempt(ctx context.Context, tx pgx.Tx, learner, attempt pgtype.UUI
 	return state, true, nil
 }
 
+// lockLearnersShared takes the given learners FOR KEY SHARE in id order, the first lock of a batch that then locks
+// attempts, and returns the ones that still exist.
+func lockLearnersShared(ctx context.Context, tx pgx.Tx, ids []pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := tx.Query(ctx, `SELECT id FROM learners WHERE id = ANY($1::uuid[]) ORDER BY id FOR KEY SHARE`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("lock learners: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowTo[pgtype.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("lock learners: %w", err)
+	}
+	return out, nil
+}
+
 // ExamDue is one attempt a sweep step found due. ReadyAt is set for a clock start; RunnerID, State and Access for the
 // access step.
 type ExamDue struct {
