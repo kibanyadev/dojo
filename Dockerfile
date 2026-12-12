@@ -80,6 +80,7 @@ COPY internal/runner ./internal/runner
 COPY internal/runnerapi ./internal/runnerapi
 COPY internal/sshkey ./internal/sshkey
 COPY internal/exam/limits ./internal/exam/limits
+COPY internal/exam/checks ./internal/exam/checks
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/dojo-runner ./cmd/dojo-runner
 
 FROM ${GO_IMAGE} AS build-goose

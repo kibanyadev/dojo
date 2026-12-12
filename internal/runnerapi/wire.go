@@ -49,3 +49,14 @@ type ExecResult struct {
 	Output     string `json:"output"`
 	DurationMS int64  `json:"duration_ms"`
 }
+
+// Disk is a detached exam disk (3.14, R72): ID is the machine's runner_id.
+type Disk struct {
+	ID         string    `json:"id"`
+	DetachedAt time.Time `json:"detached_at"`
+}
+
+// Detached is the answer of POST /v1/machines/{id}/detach.
+type Detached struct {
+	Disk Disk `json:"disk"`
+}

@@ -4497,7 +4497,7 @@ seven of R70). Names keep the `dojo-m-*` rule: a checker is `dojo-m-<checker uui
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /v1/machines/{id}/detach` | | `200 {"disk": {"id", "detached_at"}}` after `Stop` and `DetachDisk`, also when already detached; `404 not_found` (no such instance); `409 not_exam`; `504 timeout` (90 s). |
+| `POST /v1/machines/{id}/detach` | | `200 {"disk": {"id", "detached_at"}}` after `Stop` and `DetachDisk`, also when already detached; `404 not_found` (no such instance); `409 kind_mismatch` (a lab, which is never stopped); `504 timeout` (90 s). |
 | `POST /v1/disks/{id}/check` | the request below, at most 256 KiB | `200` the answer below, as `dojo-check` printed it; `400 bad_request` (fails validation in `internal/exam/checks`); `404 not_found` (no such disk); `502 checker_failed`; `504 timeout` (120 s). |
 | `DELETE /v1/disks/{id}` | | `204`, also when nothing was left; `409 in_use`. |
 | `GET /v1/disks` | | `200 {"disks": [{"id", "detached_at"}]}`, from `ListDisks`, for the API's hourly orphan sweep (R82). |
@@ -5047,6 +5047,36 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   exists for the id, and with `ErrForeign` when the marker is another scope's or machine's, before it sweeps or
   makes anything. The probe's `dojo.machine` label is now its own name instead of `probe`, so its cleanup passes the
   same check.
+- **Built in PR 7 (2026-12-12), the disk routes.** `POST /v1/machines/{id}/detach`, `POST /v1/disks/{id}/check`,
+  `DELETE /v1/disks/{id}` and `GET /v1/disks` (`internal/runner/routes/disks.go`), with `runnerapi.Disk` and
+  `Detached` and the client's `Detach`, `CheckDisk`, `DeleteDisk` and `ListDisks`; no API worker calls them yet (PR 10).
+  Detach looks the machine up first and answers `409 kind_mismatch` for a lab before anything is stopped (the
+  table's `not_exam` is that code, so the client's one conflict mapping holds), then `Stop`, `DetachDisk`, and ends the
+  machine's activity entry as destroy does. Check takes `application/json` of at most `backend.MaxCheckSpec` (an
+  endless body is cut there), validates it with `checks.ParseRequest` (`400 bad_request`), passes the bytes on
+  unchanged with `backend.CheckTimeout`, and answers dojo-check's bytes as printed; an answer over 16 KiB, empty or not
+  JSON is `502 checker_failed`, as is any other failure, and the client refuses a longer answer too
+  (`ErrResponseTooLarge`). Typed backend errors map in one table, `refusals` in `routes.go`: `ErrKindMismatch` 409
+  `kind_mismatch`, `ErrNotFound` 404 `not_found`, `ErrInUse` 409 `in_use`; a new typed error (PR #452's) is one more
+  line, and the client reads the 409 code (`ErrKindMismatch`, new `ErrInUse`, else `ErrFull`). Route limits 90, 120, 50
+  and 10 s, client deadlines 100, 130, 60 and 15 s. The disk id is a canonical UUID like a machine's. Live test
+  `TestDiskRoutesOverMutualTLS` calls the four routes on the real runner over mTLS (the disk calls on a real detached disk are PR 5 and 6's tests).
+- **Built in PR 11 (2026-12-12), the harness.** `dojo-runner exam-test -variant DIR [-write-baseline]`
+  (`cmd/dojo-runner/examtest.go`, the snapshot in `examtest_snapshot.go`) refuses anything but `DOJO_ENV=local`, makes its own control key and host seed in
+  memory, and drives the container backend directly. It runs a scenario for setup alone and one per script (three for the fixture), each on a fresh exam
+  machine: setup alone
+  (at least one check must fail, and the diff against the baseline must be empty, which proves the baseline in the
+  checker's own format), `solution.sh` (every check passes and the diff names a change) and each `wrong-*.sh` (at least
+  one check fails). Setup runs on every machine and its snapshot must equal the reference, so "setup twice" is checked
+  once per scenario. The reference is `checks/baseline.json`, or, with `-write-baseline`, the first machine's snapshot,
+  written only after every scenario passed. The snapshot is read over the control SSH (`find -printf` plus `sha256sum`
+  and `readlink -n`, files of at most 64 KiB read in 8 KiB base64 chunks for `lines`); a symlink's `sha256` is the digest
+  of its target text (PR 3d's decision), a directory's own `size` is stored as 0 because the diff never compares it, and a
+  watched directory is limited to what one 16 KiB exec tail holds (the listing is bracketed by `BEGIN` and `END`, so a
+  cut one is an error). The machine, its disk and the checker are always removed. The variant needs `solution.sh` and
+  at least one `wrong-*.sh`. `make test-exam-variant` (`EXAM_VARIANT`, `EXAM_ARGS=-write-baseline`) builds both images
+  and runs it in a throwaway container that holds the socket; it needs no compose stack. No CI job: R90 leaves that to
+  the catalog repo.
 - **Built in fix #451 (2026-12-12), checker teardown without the reaper.** `removeChecker` retries a transient
   `ContainerInspect` (three tries) and removes nothing until the container's scope and `dojo.kind=checker` labels
   were read or the container is gone; a persistent error is returned for the reaper. Each step has its own bounded
@@ -5055,7 +5085,6 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   Stop, DetachDisk, DeleteDisk and Destroy use the same wait. The backend keeps the names of the checkers it runs
   (registered before the network is made, forgotten after teardown) and `ReapCheckers` skips them at any age,
   so a wall-clock jump cannot reap a live check; a checker leaked by a crashed runner is not registered and still goes.
-||||||| a94f19c
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.
