@@ -120,7 +120,7 @@ func TestCheckDiskRunsAOneUseChecker(t *testing.T) {
 	}
 	want := []string{"vol inspect " + disk + "-disk", "vol inspect " + disk + "-etc", "net create " + s.Name, "net connect " + s.Name + " runnerself",
 		"vol create " + s.Name + "-keys", "checker create " + s.Name, "ctr archive cid-" + s.Name + " /usr/local/lib/dojo", "ctr start cid-" + s.Name,
-		"net disconnect " + s.Name + " runnerself", "ctr remove " + s.Name, "net remove " + s.Name, "vol remove " + s.Name + "-keys"}
+		"ctr remove " + s.Name, "net disconnect " + s.Name + " runnerself", "net remove " + s.Name, "vol remove " + s.Name + "-keys"}
 	prev := -1
 	for _, w := range want {
 		i := e.index(w)
@@ -373,4 +373,117 @@ func TestCheckDiskReadsTheEvidenceUnderTheLock(t *testing.T) {
 		t.Fatalf("CheckDisk = %v, want the relabeled volume refused", err)
 	}
 	noChecker(t, e, c)
+}
+
+var errTransient = &docker.APIError{Status: http.StatusInternalServerError, Message: "daemon busy"}
+
+func TestRemoveCheckerRetriesATransientInspect(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	name := plant(e, "dojo-it", "cnv", time.Hour)
+	e.inspectErrs = []error{errTransient, errTransient}
+	if err := b.removeChecker(context.Background(), name); err != nil {
+		t.Fatal(err)
+	}
+	if l := leftovers(e); len(l) != 0 {
+		t.Fatalf("left behind: %v", l)
+	}
+}
+
+func TestRemoveCheckerReturnsAnInspectThatKeepsFailingAndRemovesNothing(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	name := plant(e, "dojo-it", "cnv", time.Hour)
+	e.inspectErrs = []error{errTransient, errTransient, errTransient, errTransient, errTransient}
+	err := b.removeChecker(context.Background(), name)
+	if !errors.Is(err, errTransient) {
+		t.Fatalf("removeChecker = %v", err)
+	}
+	if l := leftovers(e); len(l) != 3 || e.has("ctr remove") || e.has("net remove") || e.has("vol remove") {
+		t.Fatalf("removed something unconfirmed: %v %v", l, e.calls)
+	}
+}
+
+func TestRemoveCheckerStalledDisconnectDoesNotStarveTheRemovals(t *testing.T) {
+	old := disconnectTimeout
+	disconnectTimeout = 50 * time.Millisecond
+	defer func() { disconnectTimeout = old }()
+	e := newFake()
+	e.stallDisconnect = true
+	b := newTestBackend(t, e, okCtl())
+	name := plant(e, "dojo-it", "cnv", time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := b.removeChecker(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	if l := leftovers(e); len(l) != 0 {
+		t.Fatalf("left behind: %v", l)
+	}
+}
+
+func TestCheckDiskCanceledWhileWaitingForTheLockMakesNothing(t *testing.T) {
+	e, c := newFake(), okCtl()
+	b := newTestBackend(t, e, c)
+	d, _ := detachedDisk(t, e, b)
+	diskID := uuid.MustParse(d.ID)
+	unlock, err := b.lockCtx(context.Background(), diskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.CheckDisk(ctx, d, backend.CheckRequest{Spec: spec})
+		done <- err
+	}()
+	waiters(t, b, diskID, 2)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("CheckDisk = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("CheckDisk still waits for the lock after its context ended")
+	}
+	waiters(t, b, diskID, 1)
+	unlock()
+	noChecker(t, e, c)
+}
+
+func TestLockCtxCanceledBeforeTheWaitTakesNothing(t *testing.T) {
+	b := newTestBackend(t, newFake(), okCtl())
+	id := uuid.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := b.lockCtx(ctx, id); !errors.Is(err, context.Canceled) {
+		t.Fatalf("lockCtx = %v", err)
+	}
+	b.lockMu.Lock()
+	defer b.lockMu.Unlock()
+	if len(b.locks) != 0 {
+		t.Fatalf("%d lock entries left", len(b.locks))
+	}
+}
+
+func TestCheckDiskRegistersItsCheckerUntilTeardownEnds(t *testing.T) {
+	e, c := newFake(), okCtl()
+	b := newTestBackend(t, e, c)
+	d, _ := detachedDisk(t, e, b)
+	seen := -1
+	c.check = func(execCall) (control.CheckResult, error) {
+		b.liveMu.Lock()
+		seen = len(b.liveCheckers)
+		b.liveMu.Unlock()
+		return control.CheckResult{Answer: []byte("{}")}, nil
+	}
+	if _, err := b.CheckDisk(context.Background(), d, backend.CheckRequest{Spec: spec}); err != nil {
+		t.Fatal(err)
+	}
+	b.liveMu.Lock()
+	defer b.liveMu.Unlock()
+	if seen != 1 || len(b.liveCheckers) != 0 {
+		t.Fatalf("registered during the check: %d, after: %d", seen, len(b.liveCheckers))
+	}
 }

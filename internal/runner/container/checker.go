@@ -20,7 +20,14 @@ const (
 	kindChecker = "checker"
 	checkerWait = 30 * time.Second // the control SSH of a new checker, polled every checkerPoll
 	checkerPoll = 250 * time.Millisecond
+
+	inspectTries   = 3
+	inspectTimeout = 10 * time.Second
+	inspectBackoff = 200 * time.Millisecond
 )
+
+// disconnectTimeout bounds the runner's disconnect from a checker's network, apart from the removals.
+var disconnectTimeout = 5 * time.Second
 
 // CheckDisk reads a detached disk on a one-use checker (R73): its own network shared only with the runner,
 // the disk's seven volumes read-only under /evidence, and the runner's key forced to dojo-check. The checker,
@@ -41,7 +48,11 @@ func (b *Backend) CheckDisk(ctx context.Context, d backend.Disk, req backend.Che
 	timeout = min(timeout, backend.MaxCheckTimeout)
 	// The disk's lock is held from reading the evidence until the checker container exists, so a DeleteDisk
 	// either finishes first (the evidence is then gone: ErrNotFound) or finds the volumes in use.
-	release := sync.OnceFunc(b.lock(diskID))
+	unlock, err := b.lockCtx(ctx, diskID)
+	if err != nil {
+		return res, err
+	}
+	release := sync.OnceFunc(unlock)
 	defer release()
 	evidence, err := b.evidence(ctx, diskID)
 	if err != nil {
@@ -49,10 +60,10 @@ func (b *Backend) CheckDisk(ctx context.Context, d backend.Disk, req backend.Che
 	}
 	cid := uuid.New()
 	name := machineName(cid)
+	b.setLive(name, true)
+	defer b.setLive(name, false)
 	defer func() {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
-		defer cancel()
-		if rerr := b.removeChecker(cctx, name); rerr != nil {
+		if rerr := b.removeChecker(context.WithoutCancel(ctx), name); rerr != nil {
 			res, err = backend.CheckResult{}, errors.Join(err, fmt.Errorf("container: remove checker %s: %w", name, rerr))
 		}
 	}()
@@ -168,18 +179,60 @@ func (b *Backend) waitChecker(ctx context.Context, addr, id string) error {
 	}
 }
 
-// removeChecker removes a checker's container, network and keys volume; a missing one counts as done.
+// setLive records or forgets a checker this process runs, so the reaper leaves it alone.
+func (b *Backend) setLive(name string, on bool) {
+	b.liveMu.Lock()
+	defer b.liveMu.Unlock()
+	if on {
+		b.liveCheckers[name] = struct{}{}
+		return
+	}
+	delete(b.liveCheckers, name)
+}
+
+// inspectChecker inspects the checker's container, retrying an error that is not "missing". A missing
+// container returns docker.ErrNotFound's error as is.
+func (b *Backend) inspectChecker(ctx context.Context, name string) (docker.ContainerInfo, error) {
+	var err error
+	for i := range inspectTries {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return docker.ContainerInfo{}, errors.Join(err, ctx.Err())
+			case <-time.After(inspectBackoff):
+			}
+		}
+		ictx, cancel := context.WithTimeout(ctx, inspectTimeout)
+		var ci docker.ContainerInfo
+		ci, err = b.eng.ContainerInspect(ictx, name)
+		cancel()
+		if err == nil || errors.Is(err, docker.ErrNotFound) {
+			return ci, err
+		}
+	}
+	return docker.ContainerInfo{}, err
+}
+
+// removeChecker removes a checker's container, network and keys volume; a missing one counts as done. Each
+// step has its own bounded context, so a stalled one cannot starve the next. Nothing is removed unless the
+// container's labels were read and are this scope's checker, or the container is gone.
 func (b *Backend) removeChecker(ctx context.Context, name string) error {
-	switch ci, err := b.eng.ContainerInspect(ctx, name); {
+	switch ci, err := b.inspectChecker(ctx, name); {
 	case err == nil && (ci.Config.Labels["dojo.scope"] != b.cfg.Scope || ci.Config.Labels["dojo.kind"] != kindChecker):
 		return errForeign(name)
 	case err != nil && !errors.Is(err, docker.ErrNotFound):
 		return err
 	}
-	_ = b.eng.NetworkDisconnect(ctx, name, b.cfg.Self)
-	return errors.Join(
-		ignoreMissing(b.eng.ContainerRemove(ctx, name)),
-		ignoreMissing(b.eng.NetworkRemove(ctx, name)),
-		ignoreMissing(b.eng.VolumeRemove(ctx, name+"-keys")),
+	step := func(d time.Duration, f func(context.Context) error) error {
+		sctx, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
+		return f(sctx)
+	}
+	errs := []error{step(removeTimeout, func(c context.Context) error { return ignoreMissing(b.eng.ContainerRemove(c, name)) })}
+	_ = step(disconnectTimeout, func(c context.Context) error { return b.eng.NetworkDisconnect(c, name, b.cfg.Self) })
+	errs = append(errs,
+		step(removeTimeout, func(c context.Context) error { return ignoreMissing(b.eng.NetworkRemove(c, name)) }),
+		step(removeTimeout, func(c context.Context) error { return ignoreMissing(b.eng.VolumeRemove(c, name+"-keys")) }),
 	)
+	return errors.Join(errs...)
 }
