@@ -30,6 +30,13 @@ func (s *Store) CancelLab(ctx context.Context, learner pgtype.UUID) (CancelLabRe
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := s.q.WithTx(tx)
+	// Lock order (3.13): the learner before the machine, as delete_learner takes them (#426).
+	var one int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM learners WHERE id = $1 FOR KEY SHARE`, learner).Scan(&one); errors.Is(err, pgx.ErrNoRows) {
+		return CancelLabResult{}, nil
+	} else if err != nil {
+		return CancelLabResult{}, fmt.Errorf("lock learner: %w", err)
+	}
 
 	id, changed := pgtype.UUID{}, false
 	var item pgtype.Text

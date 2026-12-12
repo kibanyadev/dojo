@@ -32,6 +32,14 @@ func (d *disk) check(c *checks.Check) string {
 }
 
 func (d *disk) assert(a *checks.Assertion) string {
+	switch {
+	case a.User != nil:
+		return d.user(a.User)
+	case a.Group != nil:
+		return d.group(a.Group)
+	case a.Unit != nil:
+		return d.unit(a.Unit)
+	}
 	n, r := d.lstat(a.Path)
 	if a.Absent != nil {
 		switch r {
@@ -60,12 +68,21 @@ func (d *disk) assert(a *checks.Assertion) string {
 
 func (d *disk) is(n *node, v *checks.Is) string {
 	perm := uint64(n.st.Mode & 0o7777)
-	switch {
-	case v.Type != "" && n.kind() != v.Type:
+	if v.Type != "" && n.kind() != v.Type {
 		return checks.ReasonWrongType
-	case v.Owner != "" && !sameID(v.Owner, n.st.Uid):
+	}
+	owner, r := matchID(v.Owner, n.st.Uid, d.uidOf)
+	if r != "" {
+		return r
+	}
+	group, r := matchID(v.Group, n.st.Gid, d.gidOf)
+	if r != "" {
+		return r
+	}
+	switch {
+	case !owner:
 		return checks.ReasonWrongOwner
-	case v.Group != "" && !sameID(v.Group, n.st.Gid):
+	case !group:
 		return checks.ReasonWrongGroup
 	case v.Mode != "" && perm != octal(v.Mode):
 		return checks.ReasonWrongMode

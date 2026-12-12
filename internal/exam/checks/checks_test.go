@@ -106,6 +106,8 @@ func TestParseErrors(t *testing.T) {
 		{"dir empty", one("    path: /etc/a\n    dir: {}\n"), "at least one"},
 		{"dir bad name", one("    path: /etc/a\n    dir: {has: [a/b]}\n"), "entry name"},
 		{"user name", one("    user: {name: \"A b\"}\n"), "user name"},
+		{"user gone with fields", one("    user: {name: ana, exists: false, shell: /bin/sh}\n"), "no other field"},
+		{"group gone with members", one("    group: {name: lp, exists: false, members: [ana]}\n"), "no other field"},
 		{"unit name", one("    unit: {name: a/b.service, enabled: true}\n"), "unit file name"},
 		{"unit empty", one("    unit: {name: a.service}\n"), "enabled or masked"},
 		{"any one alt", one("    any:\n      - {path: /etc/a, absent: true}\n"), "2 to 4"},
