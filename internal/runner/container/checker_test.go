@@ -87,7 +87,7 @@ func TestCheckDiskRunsAOneUseChecker(t *testing.T) {
 	b := newTestBackend(t, e, c)
 	d, disk := detachedDisk(t, e, b)
 	res, err := b.CheckDisk(context.Background(), d, backend.CheckRequest{Spec: spec, Timeout: 7 * time.Second})
-	if err != nil || string(res.Output) != `{"version":1,"results":[]}` || res.Duration <= 0 {
+	if err != nil || string(res.Output) != `{"version":1,"results":[]}` || res.Duration < 0 { // Windows timers can read 0 for a fake call
 		t.Fatalf("CheckDisk = %+v, %v", res, err)
 	}
 	if len(e.checkers) != 1 {
