@@ -4672,6 +4672,43 @@ All three are `SECURITY DEFINER` with `SET search_path = pg_catalog, public, pg_
 - 00048 runs `REVOKE EXECUTE ... FROM PUBLIC` on the three new functions before `GRANT EXECUTE ... TO
   dojo_admin`.
 
+Decided while building 00048 (PR 16), where the lines above are silent:
+
+- The form is compared whole: exactly the keys `state` and `items`, `items` keyed by every item row of the
+  attempt, so any difference, an extra key inside an item included, is 40001. A form that is not that shape
+  (not an object, other top-level keys, a state that is not a string, items that are not an object) is
+  `invalid_parameter_value`, as are the note, decision and operator rules below; the parameter checks run before
+  any lock. The operator (unknown or revoked) is checked after the learner and attempt locks, once the attempt or
+  appeal is known, so an unknown one stays false or null.
+- Notes (override and resolution) must not be blank and hold at most 1,000 characters; they are stored as given.
+  The operator must exist and not be revoked. `override_item` and `resolve_appeal` re-check it under
+  `FOR SHARE` on the operator row, taken after the learner and attempt locks: a revoke is an `UPDATE` of that row
+  alone and takes no learner or attempt lock, so it cannot close a cycle, and one that commits first is seen while
+  one still open makes the call wait. `admin_publish_attempt` takes no operator; the handler's `exam.publish`
+  audit row names it.
+- The form covers every `exam_item_results` row of the attempt, rows outside the snapshot included, so the
+  form builder of PR 18 and PR 19 must send them too.
+- The stale-form check compares state, result and override only, so a second operator can replace the note or
+  author at the same override value; accepted, it matches R84's form.
+- The corrected E2 ref is `<attempt id>:appeal`; the sender needs its ref branch (PR 17) before any route reaches
+  `resolve_appeal` (PR 19).
+- `override_item`: the item must be in the snapshot and have a row (false otherwise). A repeat with the same
+  form is 40001, because the override column it wrote is in the form; a call that changes nothing still writes
+  and returns true.
+- `admin_publish_attempt` keeps `publish_attempt`'s refusals as `check_violation` (defend not closed, no usable
+  snapshot, a missing item row) and writes the same mail and inbox rows; a repeat is 40001 (the state moved).
+- `resolve_appeal` takes the learner `FOR UPDATE`, as a Start does, so no attempt can start between its read of
+  the later attempts and its commit. "Later" is the same learner and role with `(created_at, id)` after the
+  appealed attempt's; they are locked by id before the appeal and each is voided by calling `void_attempt` with
+  the state it was locked in and the reason "Overturn of an earlier attempt". Both decisions keep `published_at`
+  (the appeal's `resolved_at` dates the change; R82's clock is unchanged). Inbox items, both with `ref`
+  `<attempt id>:appeal`: upheld "<role>: appeal reviewed", "We reviewed your appeal. The result stands.", to
+  `/exam/<slug>`, pushed by the `exam` preference; overturned "You passed <role>", "Changed after your appeal. N of M
+  items held, K were needed.", to `/record`, pushed by `role_passed`. A repeat is 40001 (the attempt is
+  `published` now).
+- The form is built by `exam_review_form(attempt)` and checked by `exam_review_form_valid(form)`, two invoker
+  helpers with no grant to anyone.
+
 **Grants.**
 
 | Migration | Change | `dojo_api` | `dojo_admin` |

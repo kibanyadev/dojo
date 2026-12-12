@@ -68,6 +68,7 @@ func TestParseErrors(t *testing.T) {
 		{"unknown key names the check", rep("label: \"The nightly", "bogus: 1\n    label: \"The nightly"), `check "nightly-on"`},
 		{"unknown key", "checks: []\nnope: 1\n", "nope"},
 		{"two documents", valid + "---\nchecks: []\n", "more than one"},
+		{"broken second document", valid + "---\nchecks: [\n", "more than one"},
 		{"no checks", "checks: []\n", "1 to 64"},
 		{"65 checks", many.String(), "1 to 64"},
 		{"bad id", rep("id: gone", "id: Gone"), "id"},
