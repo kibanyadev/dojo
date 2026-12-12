@@ -41,6 +41,7 @@ var dockerOwned = map[string]bool{"/etc/hosts": true, "/etc/hostname": true, "/e
 
 var (
 	idRE    = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+	itemRE  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
 	modeRE  = regexp.MustCompile(`^[0-7]{4}$`)
 	sha256R = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	ownerRE = regexp.MustCompile(`^([a-z_][a-z0-9_.-]{0,31}|[0-9]{1,10})$`)
@@ -56,75 +57,75 @@ type File struct {
 
 // Check is one assertion of a machine item, or an any of alternatives.
 type Check struct {
-	ID        string `yaml:"id"`
-	Item      string `yaml:"item"`
-	Label     string `yaml:"label"`
+	ID        string `yaml:"id" json:"id,omitempty"`
+	Item      string `yaml:"item" json:"item,omitempty"`
+	Label     string `yaml:"label" json:"-"`
 	Assertion `yaml:",inline"`
-	Any       []Assertion `yaml:"any"`
+	Any       []Assertion `yaml:"any" json:"any,omitempty"`
 }
 
 // Assertion is a path with one assertion, or a user, group or unit block (which take no path).
 type Assertion struct {
-	Path   string `yaml:"path"`
-	Is     *Is    `yaml:"is"`
-	Absent *bool  `yaml:"absent"`
-	Text   *Text  `yaml:"text"`
-	Dir    *Dir   `yaml:"dir"`
-	User   *User  `yaml:"user"`
-	Group  *Group `yaml:"group"`
-	Unit   *Unit  `yaml:"unit"`
+	Path   string `yaml:"path" json:"path,omitempty"`
+	Is     *Is    `yaml:"is" json:"is,omitempty"`
+	Absent *bool  `yaml:"absent" json:"absent,omitempty"`
+	Text   *Text  `yaml:"text" json:"text,omitempty"`
+	Dir    *Dir   `yaml:"dir" json:"dir,omitempty"`
+	User   *User  `yaml:"user" json:"user,omitempty"`
+	Group  *Group `yaml:"group" json:"group,omitempty"`
+	Unit   *Unit  `yaml:"unit" json:"unit,omitempty"`
 }
 
 // Is asserts the leaf's type, owner, mode, size, hash or symlink target; the leaf is never followed.
 type Is struct {
-	Type      string `yaml:"type"`
-	Owner     string `yaml:"owner"`
-	Group     string `yaml:"group"`
-	Mode      string `yaml:"mode"`
-	ModeClear string `yaml:"mode_clear"`
-	MinSize   *int64 `yaml:"min_size"`
-	MaxSize   *int64 `yaml:"max_size"`
-	SHA256    string `yaml:"sha256"`
-	Target    string `yaml:"target"`
+	Type      string `yaml:"type" json:"type,omitempty"`
+	Owner     string `yaml:"owner" json:"owner,omitempty"`
+	Group     string `yaml:"group" json:"group,omitempty"`
+	Mode      string `yaml:"mode" json:"mode,omitempty"`
+	ModeClear string `yaml:"mode_clear" json:"mode_clear,omitempty"`
+	MinSize   *int64 `yaml:"min_size" json:"min_size,omitempty"`
+	MaxSize   *int64 `yaml:"max_size" json:"max_size,omitempty"`
+	SHA256    string `yaml:"sha256" json:"sha256,omitempty"`
+	Target    string `yaml:"target" json:"target,omitempty"`
 }
 
 // Text asserts on the lines of a regular file.
 type Text struct {
-	HasLine    string `yaml:"has_line"`
-	LacksLine  string `yaml:"lacks_line"`
-	Matches    string `yaml:"matches"`
-	LacksMatch string `yaml:"lacks_match"`
+	HasLine    string `yaml:"has_line" json:"has_line,omitempty"`
+	LacksLine  string `yaml:"lacks_line" json:"lacks_line,omitempty"`
+	Matches    string `yaml:"matches" json:"matches,omitempty"`
+	LacksMatch string `yaml:"lacks_match" json:"lacks_match,omitempty"`
 }
 
 // Dir asserts on the entry names of a directory.
 type Dir struct {
-	Has   []string `yaml:"has"`
-	Lacks []string `yaml:"lacks"`
-	Only  []string `yaml:"only"`
+	Has   []string `yaml:"has" json:"has,omitempty"`
+	Lacks []string `yaml:"lacks" json:"lacks,omitempty"`
+	Only  []string `yaml:"only" json:"only"`
 }
 
 // User asserts on a passwd entry; Exists defaults to true.
 type User struct {
-	Name   string   `yaml:"name"`
-	Exists *bool    `yaml:"exists"`
-	Shell  string   `yaml:"shell"`
-	Home   string   `yaml:"home"`
-	Groups []string `yaml:"groups"`
-	Locked *bool    `yaml:"locked"`
+	Name   string   `yaml:"name" json:"name,omitempty"`
+	Exists *bool    `yaml:"exists" json:"exists,omitempty"`
+	Shell  string   `yaml:"shell" json:"shell,omitempty"`
+	Home   string   `yaml:"home" json:"home,omitempty"`
+	Groups []string `yaml:"groups" json:"groups,omitempty"`
+	Locked *bool    `yaml:"locked" json:"locked,omitempty"`
 }
 
 // Group asserts on a group entry; Exists defaults to true.
 type Group struct {
-	Name    string   `yaml:"name"`
-	Exists  *bool    `yaml:"exists"`
-	Members []string `yaml:"members"`
+	Name    string   `yaml:"name" json:"name,omitempty"`
+	Exists  *bool    `yaml:"exists" json:"exists,omitempty"`
+	Members []string `yaml:"members" json:"members,omitempty"`
 }
 
 // Unit asserts on how an admin configured a systemd unit.
 type Unit struct {
-	Name    string `yaml:"name"`
-	Enabled *bool  `yaml:"enabled"`
-	Masked  *bool  `yaml:"masked"`
+	Name    string `yaml:"name" json:"name,omitempty"`
+	Enabled *bool  `yaml:"enabled" json:"enabled,omitempty"`
+	Masked  *bool  `yaml:"masked" json:"masked,omitempty"`
 }
 
 // Parse decodes checks.yaml strictly and validates it against the exam's machine item codes. file
@@ -141,7 +142,7 @@ func Parse(file string, raw []byte, machineItems []string) (*File, error) {
 		return nil, fmt.Errorf("%s: more than one YAML document", file)
 	}
 	is := &issues{file: file}
-	f.validate(is, machineItems)
+	f.validate(is, machineItems, false)
 	if err := is.err(); err != nil {
 		return nil, err
 	}
