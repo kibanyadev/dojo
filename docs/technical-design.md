@@ -4497,7 +4497,7 @@ seven of R70). Names keep the `dojo-m-*` rule: a checker is `dojo-m-<checker uui
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /v1/machines/{id}/detach` | | `200 {"disk": {"id", "detached_at"}}` after `Stop` and `DetachDisk`, also when already detached; `404 not_found` (no such instance); `409 not_exam`; `504 timeout` (90 s). |
+| `POST /v1/machines/{id}/detach` | | `200 {"disk": {"id", "detached_at"}}` after `Stop` and `DetachDisk`, also when already detached; `404 not_found` (no such instance); `409 kind_mismatch` (a lab, which is never stopped); `504 timeout` (90 s). |
 | `POST /v1/disks/{id}/check` | the request below, at most 256 KiB | `200` the answer below, as `dojo-check` printed it; `400 bad_request` (fails validation in `internal/exam/checks`); `404 not_found` (no such disk); `502 checker_failed`; `504 timeout` (120 s). |
 | `DELETE /v1/disks/{id}` | | `204`, also when nothing was left; `409 in_use`. |
 | `GET /v1/disks` | | `200 {"disks": [{"id", "detached_at"}]}`, from `ListDisks`, for the API's hourly orphan sweep (R82). |
@@ -5022,6 +5022,45 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   refused. Afterwards no container, network or volume labeled `checker` is left, and the disk keeps its seven volumes
   and marker; a request `dojo-check` refuses tears down the same way. Checker create to answer took 0.8 s on Docker
   Desktop. `dojo-check`'s own drop to uid 65534 is R75's test, not repeated here.
+- **Built in PR 6b (2026-12-12), the reaper's checker backstop.** `container.Backend.ReapCheckers(ctx, before)` and
+  the reaper's `C` field: every sweep (60 s) removes checkers created more than `reaper.CheckerAge` (10 minutes)
+  ago, a bound a 60 s check never nears, and logs each removal (`checker` name) at warn level; a failure is logged
+  at error level and retried by the next sweep. It selects by labels, never by name alone: a container, network or
+  keys volume must carry this scope and `dojo.kind` `checker`, and its name must be the one its `dojo.machine` label
+  gives (`dojo-m-<uuid>`, keys volume `-keys`), so another scope's checker, an unlabeled object with a checker's
+  name, a lab, an exam machine and a disk's seven evidence volumes and marker (no kind label, other names) are never
+  candidates. The container goes first, forced, then the network and the keys volume through the same
+  `removeChecker` as `CheckDisk`'s teardown. A network or keys volume whose container is gone is reaped by its
+  own age; one whose container is still young is spared, because the network is made seconds before it. An
+  unreadable creation time is never reaped. The sweep runs even when the machine list fails. Unit tests cover the
+  age boundary (exactly 10 minutes stays), scope, labels, a leaked checker of a real detached disk going while that
+  disk's seven evidence volumes and marker stay, partial leftovers and a removal error retried; `CheckDisk` caps a
+  request's timeout at `backend.MaxCheckTimeout` (5 minutes), so a checker's whole life (30 s wait, the check, 30 s
+  teardown) stays under the cutoff, a relation a test pins; the live test (`TestReapLeakedCheckers`) leaks a started checker and a network with a keys volume, shows a
+  young one survives, then that a later cutoff removes exactly those, leaves another scope's volume and the disk's
+  seven volumes and marker, and finds nothing on a second pass.
+- **Built in fix #448 (2026-12-12), labels on delete and create.** `removeVolumes`, which `DeleteDisk`,
+  `Destroy` and the sweep in `Create` all reach, now inspects the eight names first and removes nothing unless every
+  one that exists carries this scope, the machine's id and its `dojo.path` (the M5a `-state` volume has no path); a
+  mismatch is `container.ErrForeign`, not `ErrNotFound`. `DeleteDisk` also checks the marker's scope and machine,
+  the rule `CheckDisk` uses (`ownMarker`, shared). `Create` refuses with `backend.ErrDiskDetached` when a marker
+  exists for the id, and with `ErrForeign` when the marker is another scope's or machine's, before it sweeps or
+  makes anything. The probe's `dojo.machine` label is now its own name instead of `probe`, so its cleanup passes the
+  same check.
+- **Built in PR 7 (2026-12-12), the disk routes.** `POST /v1/machines/{id}/detach`, `POST /v1/disks/{id}/check`,
+  `DELETE /v1/disks/{id}` and `GET /v1/disks` (`internal/runner/routes/disks.go`), with `runnerapi.Disk` and
+  `Detached` and the client's `Detach`, `CheckDisk`, `DeleteDisk` and `ListDisks`; no API worker calls them yet (PR 10).
+  Detach looks the machine up first and answers `409 kind_mismatch` for a lab before anything is stopped (the
+  table's `not_exam` is that code, so the client's one conflict mapping holds), then `Stop`, `DetachDisk`, and ends the
+  machine's activity entry as destroy does. Check takes `application/json` of at most `backend.MaxCheckSpec` (an
+  endless body is cut there), validates it with `checks.ParseRequest` (`400 bad_request`), passes the bytes on
+  unchanged with `backend.CheckTimeout`, and answers dojo-check's bytes as printed; an answer over 16 KiB, empty or not
+  JSON is `502 checker_failed`, as is any other failure, and the client refuses a longer answer too
+  (`ErrResponseTooLarge`). Typed backend errors map in one table, `refusals` in `routes.go`: `ErrKindMismatch` 409
+  `kind_mismatch`, `ErrNotFound` 404 `not_found`, `ErrInUse` 409 `in_use`; a new typed error (PR #452's) is one more
+  line, and the client reads the 409 code (`ErrKindMismatch`, new `ErrInUse`, else `ErrFull`). Route limits 90, 120, 50
+  and 10 s, client deadlines 100, 130, 60 and 15 s. The disk id is a canonical UUID like a machine's. Live test
+  `TestDiskRoutesOverMutualTLS` calls the four routes on the real runner over mTLS (the disk calls on a real detached disk are PR 5 and 6's tests).
 - **Built in PR 11 (2026-12-12), the harness.** `dojo-runner exam-test -variant DIR [-write-baseline]`
   (`cmd/dojo-runner/examtest.go`, the snapshot in `examtest_snapshot.go`) refuses anything but `DOJO_ENV=local`, makes its own control key and host seed in
   memory, and drives the container backend directly. It runs a scenario for setup alone and one per script (three for the fixture), each on a fresh exam

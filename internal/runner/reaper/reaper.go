@@ -27,6 +27,10 @@ const (
 // from the content bounds; the unit test sums those bounds against it.
 const ExamMaxAge = limits.Backstop
 
+// CheckerAge is how old a checker's container, network or keys volume must be before the reaper removes it
+// (R73): a check lasts at most 60 s, so anything older is a leak.
+const CheckerAge = 10 * time.Minute
+
 // Per-call limits, so a hung Docker call cannot stall a loop forever.
 const (
 	defaultListTimeout    = 15 * time.Second
@@ -42,9 +46,16 @@ type Machines interface {
 	ReapplyLimits(ctx context.Context) error
 }
 
+// Checkers is the part of the backend that removes leaked checkers; *container.Backend implements it.
+type Checkers interface {
+	// ReapCheckers removes this scope's checkers created before the cutoff and returns the names removed.
+	ReapCheckers(ctx context.Context, before time.Time) ([]string, error)
+}
+
 // Reaper sweeps every ReapEvery and re-applies limits every LimitEvery; zero values mean 60 s and 10 s.
 type Reaper struct {
 	M                     Machines
+	C                     Checkers // optional: when set, each sweep also removes leaked checkers
 	Now                   func() time.Time
 	Log                   *slog.Logger
 	ReapEvery, LimitEvery time.Duration
@@ -90,6 +101,7 @@ func maxAgeOf(kind string) (time.Duration, bool) {
 // reading it as 1970 would destroy every learner's lab at once.
 func (r *Reaper) Sweep(ctx context.Context) {
 	r.defaults()
+	defer r.sweepCheckers(ctx)
 	lctx, lcancel := context.WithTimeout(ctx, r.ListTimeout)
 	list, err := r.M.List(lctx)
 	lcancel()
@@ -122,6 +134,23 @@ func (r *Reaper) Sweep(ctx context.Context) {
 			r.OnDestroy(m.MachineID.String())
 		}
 		r.Log.Warn("reaper: destroyed a machine older than the hard cap", "machine", m.MachineID, "kind", m.Kind, "created_at", m.CreatedAt, "max_age", maxAge)
+	}
+}
+
+// sweepCheckers removes the checkers older than CheckerAge and logs each removal; a failure is logged and the
+// next sweep retries it.
+func (r *Reaper) sweepCheckers(ctx context.Context) {
+	if r.C == nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, r.DestroyTimeout)
+	defer cancel()
+	removed, err := r.C.ReapCheckers(cctx, r.Now().Add(-CheckerAge))
+	for _, name := range removed {
+		r.Log.Warn("reaper: removed a checker older than its cap", "checker", name, "max_age", CheckerAge)
+	}
+	if err != nil {
+		r.Log.Error("reaper: removing checkers failed", "error", err)
 	}
 }
 

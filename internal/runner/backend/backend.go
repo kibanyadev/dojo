@@ -25,6 +25,9 @@ const StopGrace = 30 * time.Second
 // ErrKindMismatch is returned by Create when a machine already runs under the id with another kind.
 var ErrKindMismatch = errors.New("backend: a machine of another kind exists under this id")
 
+// ErrDiskDetached is returned by Create when a detached disk exists under the id: its volumes would be mounted writable.
+var ErrDiskDetached = errors.New("backend: a detached disk exists under this id")
+
 // Kinds of machine: a lab for an item, an exam machine for an attempt (R51).
 const (
 	KindLab  = "lab"
@@ -76,10 +79,12 @@ type Disk struct {
 	DetachedAt time.Time
 }
 
-// CheckTimeout is a check's default timeout and MaxCheckSpec the largest request it carries (3.14).
+// CheckTimeout is a check's default timeout, MaxCheckTimeout its cap (kept well under the reaper's 10-minute
+// checker cutoff) and MaxCheckSpec the largest request it carries (3.14).
 const (
-	CheckTimeout = 60 * time.Second
-	MaxCheckSpec = 256 << 10
+	CheckTimeout    = 60 * time.Second
+	MaxCheckTimeout = 5 * time.Minute
+	MaxCheckSpec    = 256 << 10
 )
 
 // CheckRequest is the request JSON for dojo-check; a zero Timeout means CheckTimeout.

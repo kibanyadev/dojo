@@ -38,6 +38,7 @@ func (b *Backend) CheckDisk(ctx context.Context, d backend.Disk, req backend.Che
 	if timeout <= 0 {
 		timeout = backend.CheckTimeout
 	}
+	timeout = min(timeout, backend.MaxCheckTimeout)
 	// The disk's lock is held from reading the evidence until the checker container exists, so a DeleteDisk
 	// either finishes first (the evidence is then gone: ErrNotFound) or finds the volumes in use.
 	release := sync.OnceFunc(b.lock(diskID))
@@ -84,7 +85,7 @@ func (b *Backend) evidence(ctx context.Context, diskID uuid.UUID) ([]docker.Volu
 	switch {
 	case err != nil:
 		return nil, mapMissing(err)
-	case m.Labels["dojo.scope"] != b.cfg.Scope:
+	case !b.ownMarker(m, diskID):
 		return nil, errForeign(markerName(disk))
 	}
 	out := make([]docker.VolumeMount, 0, len(docker.StatePaths))
