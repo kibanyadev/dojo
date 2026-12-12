@@ -41,7 +41,7 @@ func TestCreateOrderAndOptions(t *testing.T) {
 	}
 	name := "dojo-m-" + id.String()
 	want := []string{"net list", "net create " + name + " 10.213.0.0/29",
-		"net connect " + name + " runnerself", "vol create " + name + "-state", "ctr create " + name, "ctr archive cid-" + name + " /usr/local/lib/dojo",
+		"net connect " + name + " runnerself", "vol create " + name + "-etc", "ctr create " + name, "ctr archive cid-" + name + " /usr/local/lib/dojo",
 		"ctr start cid-" + name}
 	prev := -1
 	for _, w := range want {
@@ -55,7 +55,7 @@ func TestCreateOrderAndOptions(t *testing.T) {
 		t.Fatalf("instance = %+v", inst)
 	}
 	s := e.specs[0]
-	if s.Name != name || s.Network != name || s.Volume != name+"-state" || s.Image != "dojo-lab:local" || s.Memory != 1<<30 || s.PidsLimit != 512 || s.NanoCPUs != 1e9 || s.Cmd != nil {
+	if s.Name != name || s.Network != name || len(s.Volumes) != 7 || s.Volumes[0] != (docker.VolumeMount{Name: name + "-etc", Path: "/etc"}) || s.Volumes[6] != (docker.VolumeMount{Name: name + "-usr-local", Path: "/usr/local"}) || s.Image != "dojo-lab:local" || s.Memory != 1<<30 || s.PidsLimit != 512 || s.NanoCPUs != 1e9 || s.Cmd != nil {
 		t.Fatalf("spec = %+v", s)
 	}
 	if s.Labels["dojo.scope"] != "dojo-it" || s.Labels["dojo.machine"] != id.String() || s.Labels["dojo.kind"] != "lab" {
@@ -302,7 +302,10 @@ func TestDestroy(t *testing.T) {
 	if err := b.Destroy(context.Background(), inst); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ctr inspect " + name, "net disconnect " + name + " runnerself", "ctr remove " + name, "net remove " + name, "vol remove " + name + "-state"}
+	want := []string{"ctr inspect " + name, "net disconnect " + name + " runnerself", "ctr remove " + name, "net remove " + name, "vol inspect " + name + "-disk", "vol remove " + name + "-state"}
+	for _, p := range []string{"etc", "var", "srv", "home", "root", "opt", "usr-local"} {
+		want = append(want, "vol remove "+name+"-"+p)
+	}
 	if strings.Join(e.calls, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls = %v", e.calls)
 	}
@@ -367,17 +370,187 @@ func TestExecGoesOverTheControlSSH(t *testing.T) {
 	}
 }
 
-func TestUnsupportedCalls(t *testing.T) {
+func TestCheckDiskIsNotSupportedYet(t *testing.T) {
 	b := newTestBackend(t, newFake(), okCtl())
 	ctx := context.Background()
-	if b.Name() != "container" || b.Assign(ctx, backend.Instance{}, backend.Owner{}) != nil || !errors.Is(b.Stop(ctx, backend.Instance{}), backend.ErrNotSupported) {
-		t.Fatal("Name, Assign or Stop wrong")
-	}
-	if _, err := b.DetachDisk(ctx, backend.Instance{}); !errors.Is(err, backend.ErrNotSupported) {
-		t.Fatalf("DetachDisk = %v", err)
+	if b.Name() != "container" || b.Assign(ctx, backend.Instance{}, backend.Owner{}) != nil {
+		t.Fatal("Name or Assign wrong")
 	}
 	if _, err := b.CheckDisk(ctx, backend.Disk{}, backend.CheckRequest{}); !errors.Is(err, backend.ErrNotSupported) {
 		t.Fatalf("CheckDisk = %v", err)
+	}
+}
+
+func examMachine(t *testing.T, e *fakeEngine, b *Backend) (backend.Instance, string) {
+	t.Helper()
+	inst, err := b.Create(context.Background(), backend.Spec{ID: uuid.New(), Kind: backend.KindExam})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inst, machineName(inst.MachineID)
+}
+
+func TestCreateMakesSevenLabeledVolumes(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	_, name := examMachine(t, e, b)
+	want := map[string]string{"etc": "/etc", "var": "/var", "srv": "/srv", "home": "/home", "root": "/root", "opt": "/opt", "usr-local": "/usr/local"}
+	if len(e.vols) != 7 {
+		t.Fatalf("volumes = %v", e.vols)
+	}
+	for suffix, path := range want {
+		l := e.volLabels[name+"-"+suffix]
+		if l["dojo.path"] != path || l["dojo.scope"] != "dojo-it" || l["dojo.kind"] != "exam" {
+			t.Errorf("%s labels = %v", suffix, l)
+		}
+	}
+}
+
+func TestStop(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	inst, name := examMachine(t, e, b)
+	ctx := context.Background()
+	if err := b.Stop(ctx, inst); err != nil || e.ctrs[name].State.Running {
+		t.Fatalf("Stop = %v, running %v", err, e.ctrs[name].State.Running)
+	}
+	if err := b.Stop(ctx, inst); err != nil {
+		t.Fatalf("second Stop = %v", err)
+	}
+	if err := b.Stop(ctx, backend.Instance{MachineID: uuid.New()}); !errors.Is(err, backend.ErrNotFound) {
+		t.Fatalf("Stop of a missing machine = %v", err)
+	}
+	e.ctrs[name].Config.Labels = map[string]string{"dojo.scope": "other"}
+	if err := b.Stop(ctx, inst); err == nil || !strings.Contains(err.Error(), "another scope") {
+		t.Fatalf("Stop of a foreign machine = %v", err)
+	}
+}
+
+func TestDetachDisk(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	ctx := context.Background()
+	inst, name := examMachine(t, e, b)
+	if _, err := b.DetachDisk(ctx, inst); !errors.Is(err, backend.ErrNotStopped) {
+		t.Fatalf("DetachDisk of a running machine = %v", err)
+	}
+	if e.vols[name+"-disk"] {
+		t.Fatal("a marker was made for a running machine")
+	}
+	if err := b.Stop(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	d, err := b.DetachDisk(ctx, inst)
+	if err != nil || d.ID != inst.MachineID.String() || d.DetachedAt.IsZero() {
+		t.Fatalf("DetachDisk = %+v, %v", d, err)
+	}
+	l := e.volLabels[name+"-disk"]
+	if l["dojo.scope"] != "dojo-it" || l["dojo.machine"] != inst.MachineID.String() || l["dojo.disk"] != "detached" {
+		t.Fatalf("marker labels = %v", l)
+	}
+	if n := e.count("vol create " + name + "-disk"); n != 1 {
+		t.Fatal("marker created", n)
+	}
+	if d2, err := b.DetachDisk(ctx, inst); err != nil || d2 != d || e.count("vol create "+name+"-disk") != 1 {
+		t.Fatalf("second DetachDisk = %+v, %v", d2, err)
+	}
+	lab, err := b.Create(ctx, backend.Spec{ID: uuid.New(), Kind: backend.KindLab})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Stop(ctx, lab); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.DetachDisk(ctx, lab); !errors.Is(err, backend.ErrKindMismatch) {
+		t.Fatalf("DetachDisk of a lab = %v", err)
+	}
+	if _, err := b.DetachDisk(ctx, backend.Instance{MachineID: uuid.New()}); !errors.Is(err, backend.ErrNotFound) {
+		t.Fatalf("DetachDisk of a missing machine = %v", err)
+	}
+}
+
+func TestDestroyKeepsADetachedDisk(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	ctx := context.Background()
+	inst, name := examMachine(t, e, b)
+	if err := b.Stop(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.DetachDisk(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	e.calls = nil
+	if err := b.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.ctrs) != 0 || len(e.nets) != 0 || len(e.vols) != 8 || !e.vols[name+"-disk"] || e.has("vol remove") {
+		t.Fatalf("after Destroy: ctrs %v nets %v vols %v calls %v", e.ctrs, e.nets, e.vols, e.calls)
+	}
+	// The sweep a second Create makes goes through remove() too, and keeps the disk as well.
+	if err := b.remove(ctx, name); err != nil || len(e.vols) != 8 {
+		t.Fatalf("remove = %v, vols %v", err, e.vols)
+	}
+}
+
+func TestDeleteDisk(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	ctx := context.Background()
+	inst, name := examMachine(t, e, b)
+	disk := backend.Disk{ID: inst.MachineID.String()}
+	if err := b.DeleteDisk(ctx, disk); !errors.Is(err, backend.ErrInUse) {
+		t.Fatalf("DeleteDisk while running = %v", err)
+	}
+	if err := b.Stop(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.DetachDisk(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DeleteDisk(ctx, disk); !errors.Is(err, backend.ErrInUse) || len(e.vols) != 8 {
+		t.Fatalf("DeleteDisk while the stopped container exists = %v, vols %v", err, e.vols)
+	}
+	if err := b.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DeleteDisk(ctx, disk); err != nil || len(e.vols) != 0 {
+		t.Fatalf("DeleteDisk = %v, vols %v", err, e.vols)
+	}
+	if err := b.DeleteDisk(ctx, disk); err != nil {
+		t.Fatalf("second DeleteDisk = %v", err)
+	}
+	if err := b.DeleteDisk(ctx, backend.Disk{ID: "nope"}); !errors.Is(err, backend.ErrNotFound) {
+		t.Fatalf("DeleteDisk of a bad id = %v", err)
+	}
+	// A machine never detached: its leftovers go once the container is gone.
+	e.vols[name+"-etc"], e.vols[name+"-state"] = true, true
+	if err := b.DeleteDisk(ctx, disk); err != nil || len(e.vols) != 0 {
+		t.Fatalf("DeleteDisk of leftovers = %v, vols %v", err, e.vols)
+	}
+}
+
+func TestListDisks(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	ctx := context.Background()
+	inst, _ := examMachine(t, e, b)
+	if d, err := b.ListDisks(ctx); err != nil || len(d) != 0 {
+		t.Fatalf("ListDisks before a detach = %+v, %v", d, err)
+	}
+	if err := b.Stop(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.DetachDisk(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	e.vols["dojo-m-x-disk"], e.volLabels["dojo-m-x-disk"] = true, map[string]string{"dojo.scope": "other", "dojo.machine": uuid.NewString(), "dojo.disk": "detached"}
+	d, err := b.ListDisks(ctx)
+	if err != nil || len(d) != 1 || d[0].ID != inst.MachineID.String() || d[0].DetachedAt.IsZero() {
+		t.Fatalf("ListDisks = %+v, %v", d, err)
+	}
+	if !e.has("vol list dojo.scope=dojo-it,dojo.disk=detached") {
+		t.Fatalf("calls = %v", e.calls)
 	}
 }
 
@@ -475,7 +648,7 @@ func TestConcurrentCreatesShareOneMachine(t *testing.T) {
 	if errs[0] != nil || errs[1] != nil || insts[0] != insts[1] {
 		t.Fatalf("results = %+v %v / %+v %v", insts[0], errs[0], insts[1], errs[1])
 	}
-	if e.count("ctr create") != 1 || len(e.ctrs) != 1 || len(e.nets) != 1 || len(e.vols) != 1 {
+	if e.count("ctr create") != 1 || len(e.ctrs) != 1 || len(e.nets) != 1 || len(e.vols) != 7 {
 		t.Fatalf("the loser disturbed the winner: creates=%d ctrs=%d nets=%d vols=%d", e.count("ctr create"), len(e.ctrs), len(e.nets), len(e.vols))
 	}
 }
