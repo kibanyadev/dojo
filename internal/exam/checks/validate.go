@@ -6,7 +6,9 @@ import (
 	"strings"
 )
 
-func (f *File) validate(is *issues, machineItems []string) {
+// validate checks f against the exam's machine items; a request (machineItems nil, request true)
+// carries no labels and is checked for item codes only.
+func (f *File) validate(is *issues, machineItems []string, request bool) {
 	if n := len(f.Watch); n > MaxWatch {
 		is.add("", "watch", "needs at most %d paths, got %d", MaxWatch, n)
 	}
@@ -40,10 +42,17 @@ func (f *File) validate(is *issues, machineItems []string) {
 			is.add(id, "id", "appears twice")
 		}
 		ids[id] = true
-		if !machine[c.Item] {
+		switch {
+		case request && !itemRE.MatchString(c.Item):
+			is.add(id, "item", "%q is not an item code", c.Item)
+		case !request && !machine[c.Item]:
 			is.add(id, "item", "%q is not a machine item of exam.yaml", c.Item)
 		}
 		covered[c.Item] = true
+		if request {
+			c.validate(is, id)
+			continue
+		}
 		if l := strings.TrimSpace(c.Label); l == "" || c.Label != l || len([]rune(c.Label)) > maxLabel || hasControl(c.Label) {
 			is.add(id, "label", "needs 1 to %d characters on one line", maxLabel)
 		}
@@ -240,6 +249,8 @@ func hasControl(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
-func entryName(n string) bool {
-	return n != "" && n != "." && n != ".." && len(n) <= 255 && !strings.Contains(n, "/") && !hasControl(n)
+func entryName(n string) bool { return entryShape(n) && !hasControl(n) }
+
+func entryShape(n string) bool {
+	return n != "" && n != "." && n != ".." && len(n) <= 255 && !strings.Contains(n, "/")
 }

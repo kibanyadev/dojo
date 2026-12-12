@@ -122,6 +122,12 @@ func (s *Store) ExamTerminal(ctx context.Context, learner pgtype.UUID) (ExamTerm
 		return ExamTerminalTarget{}, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var one int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM learners WHERE id = $1 FOR KEY SHARE`, learner).Scan(&one); errors.Is(err, pgx.ErrNoRows) {
+		return ExamTerminalTarget{}, ErrExamTerminalNone
+	} else if err != nil {
+		return ExamTerminalTarget{}, fmt.Errorf("lock learner: %w", err)
+	}
 	a, err := s.q.WithTx(tx).LockOpenExamAttempt(ctx, learner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ExamTerminalTarget{}, ErrExamTerminalNone

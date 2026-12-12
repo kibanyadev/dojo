@@ -84,15 +84,19 @@ WHERE state IN ('creating', 'warm', 'preparing', 'ready', 'running', 'paused', '
 
 // loseMachinesSQL is the whole rule in one statement, so the checks and the write cannot drift apart. The instance
 // is already gone, so the row goes straight to failed with the ids cleared (R20). An exam row is taken only when its
-// attempt is in $4, the attempts LoseMachines locked first (lock order: attempt, then machine).
+// attempt is in $4, the attempts LoseMachines locked first (lock order: learner, attempt, machine).
 const loseMachinesSQL = `
 UPDATE machines SET state = 'failed', end_reason = 'lost', ended_at = clock_timestamp(), failure_detail = 'instance_missing',
     runner_id = NULL, instance_id = NULL, private_ip = NULL, lease_until = NULL, updated_at = now()` + loseWhere + `
   AND (attempt_id IS NULL OR attempt_id = ANY($4::uuid[]))
 RETURNING id, learner_id, coalesce(item_id, ''), attempt_id, kind`
 
-// lockLostAttemptsSQL locks, in id order, the attempts of the exam rows loseMachinesSQL would take.
-const lockLostAttemptsSQL = `SELECT id, state FROM exam_attempts WHERE id IN (SELECT attempt_id FROM machines` + loseWhere + ` AND attempt_id IS NOT NULL) ORDER BY id FOR UPDATE`
+// lockLostLearnersSQL names the learners of the exam rows loseMachinesSQL would take; they are locked first (#422).
+const lockLostLearnersSQL = `SELECT DISTINCT learner_id FROM machines` + loseWhere + ` AND attempt_id IS NOT NULL AND learner_id IS NOT NULL`
+
+// lockLostAttemptsSQL locks, in id order, the attempts of the exam rows loseMachinesSQL would take whose learner
+// ($4) is locked.
+const lockLostAttemptsSQL = `SELECT id, state FROM exam_attempts WHERE id IN (SELECT attempt_id FROM machines` + loseWhere + ` AND attempt_id IS NOT NULL) AND learner_id = ANY($4::uuid[]) ORDER BY id FOR UPDATE`
 
 // countLostSQL counts, with the same rule as loseMachinesSQL, the rows that would be lost ($1 present ids, $2
 // seconds) and the held rows that have an instance at all, the base of the mass-loss guard.
@@ -208,14 +212,30 @@ func (s *Store) LoseMachines(ctx context.Context, present []string, minAge time.
 	return lost, nil
 }
 
-// lockLostAttempts locks the attempts of the exam rows LoseMachines is about to take and returns their states.
+// lockLostAttempts locks the learners (KEY SHARE, id order) and then the attempts of the exam rows LoseMachines is
+// about to take, and returns the attempts' states.
 func lockLostAttempts(ctx context.Context, tx pgx.Tx, present []string, minAge time.Duration, only []string) (map[pgtype.UUID]string, error) {
-	rows, err := tx.Query(ctx, lockLostAttemptsSQL, present, minAge.Seconds(), only)
+	rows, err := tx.Query(ctx, lockLostLearnersSQL, present, minAge.Seconds(), only)
+	if err != nil {
+		return nil, fmt.Errorf("find learners: %w", err)
+	}
+	owners, err := pgx.CollectRows(rows, pgx.RowTo[pgtype.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("find learners: %w", err)
+	}
+	out := map[pgtype.UUID]string{}
+	if len(owners) == 0 {
+		return out, nil
+	}
+	locked, err := lockLearnersShared(ctx, tx, owners)
+	if err != nil {
+		return nil, err
+	}
+	rows, err = tx.Query(ctx, lockLostAttemptsSQL, present, minAge.Seconds(), only, locked)
 	if err != nil {
 		return nil, fmt.Errorf("lock attempts: %w", err)
 	}
 	defer rows.Close()
-	out := map[pgtype.UUID]string{}
 	for rows.Next() {
 		var id pgtype.UUID
 		var state string

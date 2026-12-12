@@ -630,7 +630,7 @@ var grantCases = []struct {
 	// Exam attempts (migration 00038, design 3.13): dojo_api inserts four columns and updates everything but the
 	// keys, the publication columns and voided_at; the guard trigger of 00039 adds the state rules.
 	// exam_attempt_rubrics has no grant for anyone.
-	{"dojo_api", "SELECT id, org_id, created_at, updated_at, learner_id, role_id, variant_id, def_snapshot, def_version, state, test_out, preflight, access, time_factor, started_at, deadline, paused_at, pause_used, paused_s, submitted_at, submit_reason, defend_skipped, defend_closed_at, score_tries, score_next_at, provisional_result, grade_status, result, items_passed, published_at, retry_after, voided_at, lost_at FROM exam_attempts", true},
+	{"dojo_api", "SELECT id, org_id, created_at, updated_at, learner_id, role_id, variant_id, def_snapshot, def_version, state, test_out, preflight, access, time_factor, started_at, deadline, paused_at, pause_used, paused_s, submitted_at, submit_reason, defend_skipped, defend_closed_at, score_tries, score_next_at, provisional_result, grade_status, result, items_passed, published_at, retry_after, voided_at, lost_at, defend_opened_at FROM exam_attempts", true},
 	{"dojo_api", "INSERT INTO exam_attempts (org_id, learner_id, role_id, test_out) SELECT org_id, id, gen_random_uuid(), false FROM learners WHERE false", true},
 	{"dojo_api", "INSERT INTO exam_attempts (org_id, learner_id, role_id, state) SELECT org_id, id, gen_random_uuid(), 'running' FROM learners WHERE false", false},
 	{"dojo_api", "INSERT INTO exam_attempts (org_id, learner_id, role_id, result) SELECT org_id, id, gen_random_uuid(), 'passed' FROM learners WHERE false", false},
@@ -641,7 +641,10 @@ var grantCases = []struct {
 	{"dojo_api", "INSERT INTO exam_attempts (org_id, learner_id, role_id, voided_at) SELECT org_id, id, gen_random_uuid(), now() FROM learners WHERE false", false},
 	{"dojo_api", "INSERT INTO exam_attempts (org_id, learner_id, role_id, lost_at) SELECT org_id, id, gen_random_uuid(), now() FROM learners WHERE false", false},
 	{"dojo_api", "INSERT INTO exam_attempts (org_id, learner_id, role_id, def_snapshot) SELECT org_id, id, gen_random_uuid(), '{}' FROM learners WHERE false", false},
-	{"dojo_api", "UPDATE exam_attempts SET updated_at = now(), variant_id = NULL, def_snapshot = NULL, def_version = NULL, state = 'preflight', test_out = false, preflight = NULL, access = 'open', time_factor = 1.0, started_at = NULL, deadline = NULL, paused_at = NULL, pause_used = false, paused_s = 0, submitted_at = NULL, submit_reason = NULL, defend_skipped = false, defend_closed_at = NULL, score_tries = 0, score_next_at = NULL, provisional_result = NULL, lost_at = NULL WHERE false", true},
+	{"dojo_api", "UPDATE exam_attempts SET updated_at = now(), variant_id = NULL, def_snapshot = NULL, def_version = NULL, state = 'preflight', test_out = false, preflight = NULL, access = 'open', time_factor = 1.0, started_at = NULL, deadline = NULL, paused_at = NULL, pause_used = false, paused_s = 0, submitted_at = NULL, submit_reason = NULL, defend_skipped = false, defend_closed_at = NULL, score_tries = 0, score_next_at = NULL, provisional_result = NULL, lost_at = NULL, defend_opened_at = NULL WHERE false", true},
+	{"dojo_api", "UPDATE exam_attempts SET defend_opened_at = now() WHERE false", true},
+	{"dojo_api", "INSERT INTO exam_attempts (org_id, learner_id, role_id, defend_opened_at) SELECT org_id, id, gen_random_uuid(), now() FROM learners WHERE false", false},
+	{"dojo_admin", "UPDATE exam_attempts SET defend_opened_at = now() WHERE false", false},
 	{"dojo_api", "UPDATE exam_attempts SET result = 'passed' WHERE false", false},
 	{"dojo_api", "UPDATE exam_attempts SET grade_status = 'published' WHERE false", false},
 	{"dojo_api", "UPDATE exam_attempts SET items_passed = 4 WHERE false", false},
