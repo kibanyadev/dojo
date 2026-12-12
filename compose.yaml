@@ -331,6 +331,17 @@ services:
     network_mode: none
     restart: "no"
 
+  # The one-use checker image (design 3.14, R73). Builds dojo-checker:local, runs nothing and has no network; the
+  # runner starts checkers from it with the options R73 fixes. Build it alone with `docker compose build checker-image`.
+  checker-image:
+    image: dojo-checker:local
+    build:
+      context: .
+      dockerfile: images/checker/Dockerfile
+    entrypoint: ["/bin/true"]
+    network_mode: none
+    restart: "no"
+
   # One-off local CA for the API-to-runner mTLS (design 3.11): writes the API's half to runner-tls-api and the
   # runner's to runner-secrets, then exits. Root only locally, to write fresh root-owned volumes and chown them.
   runner-certs:

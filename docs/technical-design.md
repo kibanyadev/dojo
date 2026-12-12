@@ -4938,6 +4938,28 @@ that merges out of order takes the next free number (3.10 rule). Size watch: PRs
 largest; a builder who finds one over about 300 lines splits it along its seams (the reaper out of PR 6, the
 `ai.Request` caps out of PR 14, `resolve_appeal` out of PR 16) and records the split here.
 
+- **Built in PR 4 (2026-12-12), the checker image.** `images/checker/Dockerfile` builds `dojo-check` static in the
+  repository's Go image and installs it on the lab's Ubuntu digest with `openssh-server`; `dojo.conf` adds, to R73's
+  list, `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, forwarding, agent, tunnel and user-environment
+  off, and `AuthorizedKeysFile /usr/local/lib/dojo/control.pub`. The build context is the repository root (the
+  `.dockerignore` whitelist gained `cmd/dojo-check` and `images/checker/dojo.conf`), and `checker-image` in
+  `compose.yaml` is build-only like `lab-image`; the runner does not depend on it until PR 6. `make
+  test-checker-image` builds the image and runs `images/checker` (`-tags integration`) against it with R73's options:
+  both the `restrict,command=` line and a bare key line get `dojo-check`'s answer for `/bin/sh -c ...`, `cat
+  /etc/shadow`, a `touch` and a bare shell request, no pty and no forwarding is granted, and `ubuntu`, `nobody`,
+  `sshd`, `daemon`, an unknown key, a password and keyboard-interactive are refused after a control login
+  succeeds. Removing `ForceCommand` from `dojo.conf` fails the bare-key case, so the two layers are proven apart.
+  The Dockerfile rewrites `/etc/ssh/sshd_config` to its `Include` line only, so Ubuntu's `AcceptEnv LANG LC_*`, sftp
+  `Subsystem` and `X11Forwarding yes` never apply (`sshd -T` lists no `acceptenv`, `subsystem` or `setenv`; the tests
+  assert it and that sshd refuses a `-s sftp` request and a client `LD_PRELOAD`/`LANG`). `UsePAM no`: root's public-key
+  login needs no PAM account or session stack, which would want writable state on a read-only root, and the login
+  works with it off. `AuthorizedKeysFile` is one fixed path, so the control key would authorize every account;
+  `AllowUsers root` is what refuses `ubuntu`, `nobody`, `daemon` and `sshd` with the correct key (removing it fails the test).
+  Two facts for PR 6's `CheckerSpec`: `/run/sshd` as tmpfs needs `mode=755` (sshd refuses Docker's default 1777),
+  and the keys must be root-owned (the runner's archive upload sets that; `docker cp` of host files keeps the host
+  uid and `StrictModes` then refuses `control.pub`). CI runs it as `Go: Checker image`, job `Checker image: Build
+  and forced-command test`. It is intentionally not a required check yet; Cesar decides the ruleset.
+
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.
 
