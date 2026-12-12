@@ -137,3 +137,46 @@ func TestTheAPIClientSeesAKindMismatchApartFromFull(t *testing.T) {
 		t.Fatalf("Create = %v, want ErrKindMismatch only", err)
 	}
 }
+
+func TestTheAPIClientTalksToTheDiskRoutes(t *testing.T) {
+	f := newFake()
+	c := contractClient(t, f)
+	ctx := context.Background()
+	id := uuid.New()
+	f.addKind(id, backend.KindExam)
+	d, err := c.Detach(ctx, id.String())
+	if err != nil || d.ID != id.String() || d.DetachedAt.IsZero() {
+		t.Fatalf("Detach = %+v, %v", d, err)
+	}
+	lab := uuid.NewString()
+	f.add(uuid.MustParse(lab))
+	if _, err := c.Detach(ctx, lab); !errors.Is(err, runnerapi.ErrKindMismatch) {
+		t.Errorf("Detach of a lab = %v", err)
+	}
+	if _, err := c.Detach(ctx, uuid.NewString()); !errors.Is(err, runnerapi.ErrNotFound) {
+		t.Errorf("Detach of nothing = %v", err)
+	}
+	f.checkRes = backend.CheckResult{Output: []byte(`{"version":1,"results":[]}`)}
+	out, err := c.CheckDisk(ctx, id.String(), []byte(validCheck))
+	if err != nil || string(out) != `{"version":1,"results":[]}` || string(f.checkReq.Spec) != validCheck {
+		t.Fatalf("CheckDisk = %s, %v", out, err)
+	}
+	if _, err := c.CheckDisk(ctx, id.String(), []byte(`{"version":1}`)); !errors.Is(err, runnerapi.ErrBadRequest) {
+		t.Errorf("CheckDisk of an invalid request = %v", err)
+	}
+	f.errs["check"] = backend.ErrNotFound
+	if _, err := c.CheckDisk(ctx, id.String(), []byte(validCheck)); !errors.Is(err, runnerapi.ErrNotFound) {
+		t.Errorf("CheckDisk of nothing = %v", err)
+	}
+	f.disks = []backend.Disk{{ID: id.String(), DetachedAt: time.Now()}}
+	if l, err := c.ListDisks(ctx); err != nil || len(l) != 1 || l[0].ID != id.String() {
+		t.Fatalf("ListDisks = %+v, %v", l, err)
+	}
+	if err := c.DeleteDisk(ctx, id.String()); err != nil || f.deleted[0] != id.String() {
+		t.Fatalf("DeleteDisk: %v %v", err, f.deleted)
+	}
+	f.errs["deletedisk"] = backend.ErrInUse
+	if err := c.DeleteDisk(ctx, id.String()); !errors.Is(err, runnerapi.ErrInUse) || errors.Is(err, runnerapi.ErrFull) {
+		t.Errorf("DeleteDisk in use = %v", err)
+	}
+}

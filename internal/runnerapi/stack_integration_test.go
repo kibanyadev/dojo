@@ -9,9 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // These tests run against the integration stack (make test-integration): the real runner behind its
@@ -143,6 +146,51 @@ func TestKeyFilesReadableByTheirServiceOnly(t *testing.T) {
 			out, err := run(t, proj, tt.uid, []string{tt.volume}, "sh", "-c", "cat /v/"+tt.file+" >/dev/null")
 			if (err == nil) != tt.want {
 				t.Fatalf("read %s as uid %s: err=%v out=%q, want readable=%v", tt.file, tt.uid, err, out, tt.want)
+			}
+		})
+	}
+}
+
+// runnerCall sends one request to the real runner over mTLS and returns the status and the body.
+func runnerCall(t *testing.T, method, path, body string) (int, string) {
+	t.Helper()
+	proj := project(t)
+	args := []string{"-sS", "--max-time", "30", "--tlsv1.3", "--cacert", "/tls/ca.pem", "--cert", "/tls/api.pem", "--key", "/tls/api-key.pem",
+		"-X", method, "-w", "|%{http_code}", "https://runner:8443" + path}
+	if body != "" {
+		args = append(args, "-H", "Content-Type: application/json", "--data-binary", body)
+	}
+	out, err := run(t, proj, "65532", []string{tlsVolume(proj)}, "curl", args...)
+	if err != nil {
+		t.Fatalf("%s %s: %v: %s", method, path, err, out)
+	}
+	i := strings.LastIndex(out, "|")
+	code, err := strconv.Atoi(out[i+1:])
+	if err != nil {
+		t.Fatalf("%s %s: no status in %q", method, path, out)
+	}
+	return code, out[:i]
+}
+
+func TestDiskRoutesOverMutualTLS(t *testing.T) {
+	const req = `{"version":1,"checks":[{"id":"motd","item":"fixes","path":"/etc/motd","text":{"has_line":"hi"}}],"watch":[],"baseline":{}}`
+	id := uuid.NewString()
+	for _, tc := range []struct {
+		name, method, path, body string
+		code                     int
+		want                     string
+	}{
+		{"list", "GET", "/v1/disks", "", 200, `"disks"`},
+		{"delete of nothing is done", "DELETE", "/v1/disks/" + id, "", 204, ""},
+		{"check of no disk", "POST", "/v1/disks/" + id + "/check", req, 404, `"not_found"`},
+		{"check of an invalid request", "POST", "/v1/disks/" + id + "/check", `{"version":1}`, 400, `"bad_request"`},
+		{"detach of no machine", "POST", "/v1/machines/" + id + "/detach", "", 404, `"not_found"`},
+		{"a disk id that is not a uuid", "DELETE", "/v1/disks/not-a-uuid", "", 400, `"bad_request"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, body := runnerCall(t, tc.method, tc.path, tc.body)
+			if code != tc.code || !strings.Contains(body, tc.want) {
+				t.Fatalf("%s %s = %d %q, want %d containing %q", tc.method, tc.path, code, body, tc.code, tc.want)
 			}
 		})
 	}

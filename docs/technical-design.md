@@ -4497,7 +4497,7 @@ seven of R70). Names keep the `dojo-m-*` rule: a checker is `dojo-m-<checker uui
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /v1/machines/{id}/detach` | | `200 {"disk": {"id", "detached_at"}}` after `Stop` and `DetachDisk`, also when already detached; `404 not_found` (no such instance); `409 not_exam`; `504 timeout` (90 s). |
+| `POST /v1/machines/{id}/detach` | | `200 {"disk": {"id", "detached_at"}}` after `Stop` and `DetachDisk`, also when already detached; `404 not_found` (no such instance); `409 kind_mismatch` (a lab, which is never stopped); `504 timeout` (90 s). |
 | `POST /v1/disks/{id}/check` | the request below, at most 256 KiB | `200` the answer below, as `dojo-check` printed it; `400 bad_request` (fails validation in `internal/exam/checks`); `404 not_found` (no such disk); `502 checker_failed`; `504 timeout` (120 s). |
 | `DELETE /v1/disks/{id}` | | `204`, also when nothing was left; `409 in_use`. |
 | `GET /v1/disks` | | `200 {"disks": [{"id", "detached_at"}]}`, from `ListDisks`, for the API's hourly orphan sweep (R82). |
@@ -5039,6 +5039,20 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   teardown) stays under the cutoff, a relation a test pins; the live test (`TestReapLeakedCheckers`) leaks a started checker and a network with a keys volume, shows a
   young one survives, then that a later cutoff removes exactly those, leaves another scope's volume and the disk's
   seven volumes and marker, and finds nothing on a second pass.
+- **Built in PR 7 (2026-12-12), the disk routes.** `POST /v1/machines/{id}/detach`, `POST /v1/disks/{id}/check`,
+  `DELETE /v1/disks/{id}` and `GET /v1/disks` (`internal/runner/routes/disks.go`), with `runnerapi.Disk` and
+  `Detached` and the client's `Detach`, `CheckDisk`, `DeleteDisk` and `ListDisks`; no API worker calls them yet (PR 10).
+  Detach looks the machine up first and answers `409 kind_mismatch` for a lab before anything is stopped (the
+  table's `not_exam` is that code, so the client's one conflict mapping holds), then `Stop`, `DetachDisk`, and ends the
+  machine's activity entry as destroy does. Check takes `application/json` of at most `backend.MaxCheckSpec` (an
+  endless body is cut there), validates it with `checks.ParseRequest` (`400 bad_request`), passes the bytes on
+  unchanged with `backend.CheckTimeout`, and answers dojo-check's bytes as printed; an answer over 16 KiB, empty or not
+  JSON is `502 checker_failed`, as is any other failure, and the client refuses a longer answer too
+  (`ErrResponseTooLarge`). Typed backend errors map in one table, `refusals` in `routes.go`: `ErrKindMismatch` 409
+  `kind_mismatch`, `ErrNotFound` 404 `not_found`, `ErrInUse` 409 `in_use`; a new typed error (PR #452's) is one more
+  line, and the client reads the 409 code (`ErrKindMismatch`, new `ErrInUse`, else `ErrFull`). Route limits 90, 120, 50
+  and 10 s, client deadlines 100, 130, 60 and 15 s. The disk id is a canonical UUID like a machine's. Live test
+  `TestDiskRoutesOverMutualTLS` calls the four routes on the real runner over mTLS (the disk calls on a real detached disk are PR 5 and 6's tests).
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.

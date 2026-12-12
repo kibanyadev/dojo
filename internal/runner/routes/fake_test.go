@@ -30,9 +30,55 @@ type fakeBackend struct {
 	destroyedKinds []string
 	created        []string      // kinds Create was asked for
 	left           time.Duration // time left on the context of the last Create, Exec, WriteFile or Destroy
+
+	errs     map[string]error // per call ("stop", "detach", "check", "deletedisk", "listdisks"), for the disk calls
+	calls    []string         // the disk calls in order
+	disks    []backend.Disk
+	checkReq backend.CheckRequest
+	checkRes backend.CheckResult
+	checkDsk backend.Disk
+	deleted  []string
+	left2    time.Duration // time left on the context of the last disk call
 }
 
-func newFake() *fakeBackend { return &fakeBackend{machines: map[uuid.UUID]backend.Instance{}} }
+func (f *fakeBackend) diskCall(ctx context.Context, op string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, op)
+	if d, ok := ctx.Deadline(); ok {
+		f.left2 = time.Until(d)
+	}
+	return f.errs[op]
+}
+
+func (f *fakeBackend) Stop(ctx context.Context, _ backend.Instance) error {
+	return f.diskCall(ctx, "stop")
+}
+
+func (f *fakeBackend) DetachDisk(ctx context.Context, i backend.Instance) (backend.Disk, error) {
+	err := f.diskCall(ctx, "detach")
+	return backend.Disk{ID: i.MachineID.String(), DetachedAt: time.Date(2026, 12, 2, 3, 4, 5, 0, time.UTC)}, err
+}
+
+func (f *fakeBackend) CheckDisk(ctx context.Context, d backend.Disk, r backend.CheckRequest) (backend.CheckResult, error) {
+	err := f.diskCall(ctx, "check")
+	f.checkDsk, f.checkReq = d, r
+	return f.checkRes, err
+}
+
+func (f *fakeBackend) DeleteDisk(ctx context.Context, d backend.Disk) error {
+	err := f.diskCall(ctx, "deletedisk")
+	f.deleted = append(f.deleted, d.ID)
+	return err
+}
+
+func (f *fakeBackend) ListDisks(ctx context.Context) ([]backend.Disk, error) {
+	return f.disks, f.diskCall(ctx, "listdisks")
+}
+
+func newFake() *fakeBackend {
+	return &fakeBackend{machines: map[uuid.UUID]backend.Instance{}, errs: map[string]error{}}
+}
 
 func (f *fakeBackend) add(id uuid.UUID) backend.Instance { return f.addKind(id, backend.KindLab) }
 
