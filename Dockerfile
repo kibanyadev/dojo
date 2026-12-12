@@ -149,6 +149,8 @@ FROM ${NODE_IMAGE} AS build-web
 ENV ASTRO_TELEMETRY_DISABLED=1
 ARG PUBLIC_ORIGIN=http://localhost:8080
 ENV PUBLIC_ORIGIN=${PUBLIC_ORIGIN}
+ARG PUBLIC_APP_OPEN=true
+ENV PUBLIC_APP_OPEN=${PUBLIC_APP_OPEN}
 WORKDIR /src
 RUN corepack enable
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.npmrc ./

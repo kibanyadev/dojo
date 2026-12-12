@@ -1,6 +1,7 @@
 ---
-import { PUBLIC_ORIGIN } from 'astro:env/client';
+import { PUBLIC_APP_OPEN, PUBLIC_ORIGIN } from 'astro:env/client';
 import Public from '../layouts/Public.astro';
+import AppCta from '../components/AppCta.astro';
 import Terminal from '../components/Terminal.astro';
 
 const host = new URL(PUBLIC_ORIGIN).host;
@@ -275,12 +276,12 @@ const belts = [
       <div class="flex flex-col gap-4 rounded-[22px] bg-fg px-[22px] py-7 text-bg md:flex-row md:items-center md:justify-between md:gap-8 md:rounded-[28px] md:p-14">
         <div class="flex flex-col gap-2.5">
           <h2 class="m-0 text-[28px] leading-[1.1] font-extrabold tracking-[-0.8px] md:text-[40px] md:leading-normal md:tracking-[-1.2px]">Support L1 is waiting.</h2>
-          <p class="m-0 hidden text-[17px] opacity-75 md:block">Sign in with GitHub, install the CLI, first ticket in ten minutes.</p>
+          <p class="m-0 hidden text-[17px] opacity-75 md:block">{PUBLIC_APP_OPEN ? 'Sign in with GitHub, install the CLI, first ticket in ten minutes.' : 'Opening soon: sign in with GitHub, install the CLI, first ticket in ten minutes.'}</p>
         </div>
-        <a href="/app/signin" class="inline-flex h-[50px] flex-none items-center justify-center gap-2 rounded-[10px] bg-bg px-6 text-base font-bold text-fg no-underline md:h-[52px]">
+        <AppCta href="/app/signin" label="Start with GitHub" class="inline-flex h-[50px] flex-none items-center justify-center gap-2 rounded-[10px] px-6 text-base font-bold no-underline md:h-[52px]" openClass="bg-bg text-fg">
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" class="fill-current"><path d="M12 .5a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.3.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.5 11.5 0 0 0 12 .5z"></path></svg>
           Start with GitHub
-        </a>
+        </AppCta>
       </div>
     </section>
   </main>

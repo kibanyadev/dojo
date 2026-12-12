@@ -384,6 +384,7 @@ services:
       target: edge
       args:
         PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8080}
+        PUBLIC_APP_OPEN: ${PUBLIC_APP_OPEN:-true}
     ports:
       # Unset EDGE_PORT = 8080; set but empty = a random free port (the integration run).
       - "127.0.0.1:${EDGE_PORT-8080}:8080"
