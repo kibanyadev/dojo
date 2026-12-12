@@ -370,14 +370,10 @@ func TestExecGoesOverTheControlSSH(t *testing.T) {
 	}
 }
 
-func TestCheckDiskIsNotSupportedYet(t *testing.T) {
+func TestNameAndAssign(t *testing.T) {
 	b := newTestBackend(t, newFake(), okCtl())
-	ctx := context.Background()
-	if b.Name() != "container" || b.Assign(ctx, backend.Instance{}, backend.Owner{}) != nil {
+	if b.Name() != "container" || b.Assign(context.Background(), backend.Instance{}, backend.Owner{}) != nil {
 		t.Fatal("Name or Assign wrong")
-	}
-	if _, err := b.CheckDisk(ctx, backend.Disk{}, backend.CheckRequest{}); !errors.Is(err, backend.ErrNotSupported) {
-		t.Fatalf("CheckDisk = %v", err)
 	}
 }
 
@@ -729,7 +725,8 @@ func TestWritableCgroupPattern(t *testing.T) {
 func TestDefaultWaits(t *testing.T) {
 	key, seed := testKeys(t)
 	b, err := New(newFake(), okCtl(), Config{Scope: "s", Image: "i", Self: "me", ControlKey: key, HostSeed: seed})
-	if err != nil || b.cfg.Poll != 500*time.Millisecond || b.cfg.SSHWait != 120*time.Second || b.cfg.SystemdWait != 60*time.Second {
+	if err != nil || b.cfg.Poll != 500*time.Millisecond || b.cfg.SSHWait != 120*time.Second || b.cfg.SystemdWait != 60*time.Second ||
+		b.cfg.CheckerImage != "dojo-checker:local" || b.cfg.CheckerWait != 30*time.Second {
 		t.Fatalf("waits = %+v, %v", b.cfg, err)
 	}
 }

@@ -47,7 +47,7 @@ func insideBackend(t *testing.T) (*Backend, *docker.Client, string) {
 		t.Fatal(err)
 	}
 	dc := docker.New("/var/run/docker.sock")
-	be, err := NewDocker(dc, Config{Scope: scope, Image: "dojo-lab:local", Self: self, ControlKey: key, HostSeed: seed})
+	be, err := NewDocker(dc, Config{Scope: scope, Image: "dojo-lab:local", CheckerImage: "dojo-checker:local", Self: self, ControlKey: key, HostSeed: seed})
 	if err != nil {
 		t.Fatal(err)
 	}

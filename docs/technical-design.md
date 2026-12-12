@@ -4464,7 +4464,7 @@ ListDisks(ctx context.Context) ([]Disk, error)
 
 `Disk` is `{ID string (the machine's `runner_id` on both backends; `ec2` finds the EBS volume by its
 `dojo.machine` tag), DetachedAt time.Time}`; `CheckRequest` is `{Spec []byte (the request JSON below, at most 256 KiB),
-Timeout (60 s)}`; `CheckResult` is `{Output []byte (at most 16 KiB, the control tail), Duration}`. The
+Timeout (60 s)}`; `CheckResult` is `{Output []byte (dojo-check's stdout, whole, at most 16 KiB), Duration}`. The
 runner never parses `Output` beyond its size: the API parses it with `internal/exam/checks` and trusts
 nothing in it.
 
@@ -4933,8 +4933,9 @@ function or the scorer).
 | 3d | checker | The diff against `baseline.json` (R81): `changed` lines, entries one level down, `mode`, `owner`, `type`, the 16 KiB trim | 3b | Critical |
 | 4 | checker | `images/checker/Dockerfile` (`AllowUsers root`, `PermitRootLogin prohibit-password`, `ForceCommand`, R73), the live forced-command test (with a test key in R73's documented `restrict,command=` format), the `checker-image` compose service, its CI build | 3d | |
 | 5 | runner | Seven state volumes (R70), the Docker client's stop and volume inspect, `Stop`, `DetachDisk` with the marker, `Destroy` keeping a detached disk, `DeleteDisk`, `ListDisks` (R72); an integration test that asserts on its own that removing a stopped container keeps its seven named volumes (R72's flagged assumption) | | Critical |
-| 6 | runner | `CheckerSpec` and `CheckDisk` (R73) with the runner's `restrict,command=` key line, the reaper's checker backstop, the `Uid` and `CapEff` assertions on a live checker | 4, 5 | Critical |
-| 7 | runner | The `detach`, `check`, disk delete and disk list routes, `runnerapi` types and the API's client | 6 | |
+| 6 | runner | `CheckerSpec` and `CheckDisk` (R73) with the runner's `restrict,command=` key line, the `Uid` and `CapEff` assertions on a live checker (the reaper's backstop moved to 6b) | 4, 5 | Critical |
+| 6b | runner | The reaper's checker backstop (3.14, R82): checker containers, networks and keys volumes older than 10 minutes, each removal logged. Before PR 7, the first caller: until 6b nothing removes a checker whose teardown failed | 6 | |
+| 7 | runner | The `detach`, `check`, disk delete and disk list routes, `runnerapi` types and the API's client | 6, 6b | |
 | 8 | api | Migration 00046: `checking` (CHECK, index, session trigger), `defend_opened_at`, the guard's `submitted` to `lost` reading `detached_at`, the `exam_attempts_submitted_at` CHECK rewrite (R78) | 2 | Critical |
 | 9 | api | The teardown worker and orphan sweep (R82), A2's "Evidence kept until", A3's counts. Merged before PR 10 so no disk made by PR 10 is ever left without a deleter | 2, 7 | |
 | 10 | api | Submit to `checking` with the `teardown_jobs` row, the evidence step, the scoring claim on `detached_at`, timers skipping `checking`, sweeper step 7 and `loseExam` for `submitted`; the M6a ITs that assert `stopping` at submit move to `checking` | 8, 9 | |
@@ -4983,6 +4984,44 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   and the keys must be root-owned (the runner's archive upload sets that; `docker cp` of host files keeps the host
   uid and `StrictModes` then refuses `control.pub`). CI runs it as `Go: Checker image`, job `Checker image: Build
   and forced-command test`. It is intentionally not a required check yet; Cesar decides the ruleset.
+- **Built in PR 6 (2026-12-12), the checker.** Split along the seam the size watch names: `CheckerSpec` and
+  `CheckDisk` came to about 370 non-test lines, so the reaper's checker backstop is PR 6b (row above). PR 7
+  depends on 6b as well as 6: it is the first caller of `CheckDisk`, and until 6b lands nothing removes a checker
+  whose teardown failed. `docker.CheckerSpec` carries names, the keys volume and the evidence only; `CheckerCreate`
+  fixes everything else in code (R73, golden body test) and refuses anything but exactly the seven state volumes, each
+  mounted `ReadOnly` with `NoCopy` at `/evidence/<path>`. The three tmpfs mounts are `nosuid,nodev,noexec`, and
+  `/run/sshd` adds `mode=755` (PR 4's fact). `container.Config.CheckerImage` defaults to `dojo-checker:local`; there is
+  no runner variable for it until a second image exists. `CheckDisk` checks, before it makes anything, that the marker
+  and the seven volumes exist and carry this scope, the disk's `dojo.machine` and the right `dojo.path`: Docker
+  creates a missing named volume on mount, so a disk that `DeleteDisk` was halfway through would otherwise be checked
+  as an empty disk and fail the learner. A missing volume is `ErrNotFound`, like a missing marker. The disk's lock is
+  taken before that read and held until the checker container exists: a `DeleteDisk` that got the lock first
+  finishes, and the check then finds no marker (`ErrNotFound`, nothing made); one that comes later sees the volumes
+  in use (`ErrInUse`). Reading before the lock let a delete slip in between, and Docker then mounted seven new
+  empty, unlabeled volumes (seen live in review). Unit tests hold the lock in a `DeleteDisk` and change a label
+  while the check waits; moving the read back before the lock turns both red. The
+  checker is `dojo-m-<uuid>` with `dojo.kind` `checker`, `dojo.disk` and `dojo.machine` the checker's own id, on its
+  own network and keys volume `dojo-m-<uuid>-keys`; its host key is derived from that id (R12). Readiness is
+  `control.Ping`, a handshake and login with the pinned host key that runs nothing, every 250 ms for 30 s, because the
+  forced command leaves nothing like `true` to poll with; the request then goes once through `control.Check`, which
+  asks for `/usr/local/bin/dojo-check` explicitly (sshd forces it anyway). `control.CheckerKeyLine` writes R73's
+  `restrict,command="/usr/local/bin/dojo-check"` line. The answer is dojo-check's stdout from its first byte,
+  kept apart from stderr (`control.CheckResult`, stderr a 1 KiB tail). A non-zero exit (its error quotes the stderr
+  tail), an answer over 16 KiB, anything on stderr with exit 0 (dojo-check writes stderr only on paths that exit
+  non-zero, so it is not dojo-check speaking) and an empty answer are errors; a cut answer is never returned as a good
+  one. The runner never parses the answer (the API does, with `internal/exam/checks`). `CheckResult.Duration` covers
+  the whole call up to the answer: the lock wait, the evidence read and the checker's create and start included,
+  the teardown after it not. Teardown runs on a context that outlives the caller's (30 s) on every path; a teardown
+  that fails is returned as an error even after a good answer, so the caller retries and never trusts a checker it
+  could not prove gone. The live test (`TestCheckerOnADetachedDisk`, inside a throwaway runner container as PR 5's)
+  makes a disk with `DetachDisk`, checks it, and parses the answer with `checks.ParseAnswer`: a fix in `/etc`, a
+  `0600` file under a `0700` home and a content read of the guest's `/etc/shadow` pass, which needs `DAC_READ_SEARCH`.
+  While the checker is up it reads, through the Engine API, `/proc/self/status` of a process in the checker and
+  `/proc/1/status` (sshd): `Uid` 0, `CapEff` and `CapBnd` `00000000000404c4`, `NoNewPrivs` 1; `/` and the seven
+  `/evidence` mounts are read-only, no disk volume sits at its guest path, and writes to `/` and `/evidence` are
+  refused. Afterwards no container, network or volume labeled `checker` is left, and the disk keeps its seven volumes
+  and marker; a request `dojo-check` refuses tears down the same way. Checker create to answer took 0.8 s on Docker
+  Desktop. `dojo-check`'s own drop to uid 65534 is R75's test, not repeated here.
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.

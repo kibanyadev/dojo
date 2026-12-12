@@ -14,18 +14,33 @@ import (
 // labDir is where sshd reads its host key and authorized keys (the lab image's dojo.conf).
 const labDir = "/usr/local/lib/dojo"
 
-// labTar builds the archive uploaded into labDir before the machine starts. Every entry is owned by
-// 0:0, because sshd's StrictModes refuses keys that root does not own; the directory itself stays as the image made it.
+type keyFile struct {
+	name string
+	mode int64
+	data []byte
+}
+
+// labTar builds the archive uploaded into labDir before the machine starts.
 func labTar(host ed25519.PrivateKey, controlPub ssh.PublicKey) ([]byte, error) {
 	pem, err := control.HostKeyPEM(host)
 	if err != nil {
 		return nil, err
 	}
-	files := []struct {
-		name string
-		mode int64
-		data []byte
-	}{{"host_ed25519", 0o600, pem}, {"control.pub", 0o644, ssh.MarshalAuthorizedKey(controlPub)}, {"learner.pub", 0o644, nil}}
+	return keysTar(keyFile{"host_ed25519", 0o600, pem}, keyFile{"control.pub", 0o644, ssh.MarshalAuthorizedKey(controlPub)}, keyFile{"learner.pub", 0o644, nil})
+}
+
+// checkerTar builds a checker's keys: its derived host key and the control key restricted to dojo-check (R73).
+func checkerTar(host ed25519.PrivateKey, controlPub ssh.PublicKey) ([]byte, error) {
+	pem, err := control.HostKeyPEM(host)
+	if err != nil {
+		return nil, err
+	}
+	return keysTar(keyFile{"host_ed25519", 0o600, pem}, keyFile{"control.pub", 0o644, control.CheckerKeyLine(controlPub)})
+}
+
+// keysTar writes every entry owned by 0:0, because sshd's StrictModes refuses keys that root does not own; the
+// directory itself stays as the image made it.
+func keysTar(files ...keyFile) ([]byte, error) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	for _, f := range files {

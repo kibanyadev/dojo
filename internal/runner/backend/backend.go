@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// ErrNotSupported is returned by calls a backend does not implement yet (CheckDisk until M6b PR 6).
+// ErrNotSupported is returned by calls a backend does not implement yet.
 var ErrNotSupported = errors.New("backend: not supported")
 
 var (
@@ -76,11 +76,23 @@ type Disk struct {
 	DetachedAt time.Time
 }
 
-// CheckRequest and CheckResult are placeholders for the M6b checker (PR 6).
-type (
-	CheckRequest struct{}
-	CheckResult  struct{}
+// CheckTimeout is a check's default timeout and MaxCheckSpec the largest request it carries (3.14).
+const (
+	CheckTimeout = 60 * time.Second
+	MaxCheckSpec = 256 << 10
 )
+
+// CheckRequest is the request JSON for dojo-check; a zero Timeout means CheckTimeout.
+type CheckRequest struct {
+	Spec    []byte
+	Timeout time.Duration
+}
+
+// CheckResult is dojo-check's answer as printed (at most 16 KiB), never parsed by the runner.
+type CheckResult struct {
+	Output   []byte
+	Duration time.Duration
+}
 
 // Backend is implemented by the container backend (M5a) and the ec2 backend (M0b).
 type Backend interface {
@@ -98,7 +110,9 @@ type Backend interface {
 	// DetachDisk takes a stopped exam instance's state out of its lifetime, so Destroy leaves it;
 	// idempotent. ErrNotStopped while it runs, ErrKindMismatch for a lab, ErrNotFound when gone.
 	DetachDisk(ctx context.Context, inst Instance) (Disk, error)
-	CheckDisk(ctx context.Context, d Disk, req CheckRequest) (CheckResult, error) // M6b PR 6
+	// CheckDisk reads a detached disk on a one-use checker (R73) and returns its raw answer; the checker is
+	// gone when it returns. ErrNotFound when the disk is not detached.
+	CheckDisk(ctx context.Context, d Disk, req CheckRequest) (CheckResult, error)
 	// DeleteDisk removes a machine's disk, detached or not; nil when nothing is left, ErrInUse while its
 	// instance exists.
 	DeleteDisk(ctx context.Context, d Disk) error

@@ -48,6 +48,7 @@ type Engine interface {
 	VolumeInspect(ctx context.Context, name string) (docker.Volume, error)
 	VolumeList(ctx context.Context, labels ...string) ([]docker.Volume, error)
 	ContainerCreate(ctx context.Context, m docker.MachineSpec) (string, error)
+	CheckerCreate(ctx context.Context, s docker.CheckerSpec) (string, error)
 	ContainerArchive(ctx context.Context, id, dir string, tar io.Reader) error
 	ContainerStart(ctx context.Context, id string) error
 	ContainerInspect(ctx context.Context, id string) (docker.ContainerInfo, error)
@@ -61,18 +62,22 @@ type Engine interface {
 type Controller interface {
 	Exec(ctx context.Context, addr, machineID string, script []byte, timeout time.Duration) (control.Result, error)
 	WriteFile(ctx context.Context, addr, machineID, path string, data []byte, mode os.FileMode) error
+	Check(ctx context.Context, addr, checkerID string, req []byte, timeout time.Duration) (control.CheckResult, error)
+	Ping(ctx context.Context, addr, id string) error
 }
 
 // Config is what the backend needs from the runner.
 type Config struct {
 	Scope string // the dojo.scope label value
 	Image string // the lab image, dojo-lab:local
-	Self  string // the runner's own container name or id: it joins each machine network
+	// CheckerImage is the checker image (R73); empty means dojo-checker:local.
+	CheckerImage string
+	Self         string // the runner's own container name or id: it joins each machine network
 	// ControlKey is the runner's control key and HostSeed seeds the per-machine host keys (R12).
 	ControlKey ssh.Signer
 	HostSeed   []byte
-	// Waits; zero means 500 ms, 120 s and 60 s.
-	Poll, SSHWait, SystemdWait time.Duration
+	// Waits; zero means 500 ms, 120 s, 60 s and 30 s.
+	Poll, SSHWait, SystemdWait, CheckerWait time.Duration
 }
 
 // Backend implements backend.Backend on a Docker daemon. It holds a lock, so use it by pointer.
@@ -102,7 +107,10 @@ func New(e Engine, c Controller, cfg Config) (*Backend, error) {
 	if len(cfg.HostSeed) != control.SeedSize {
 		return nil, fmt.Errorf("container: host seed is %d bytes, want %d", len(cfg.HostSeed), control.SeedSize)
 	}
-	for p, d := range map[*time.Duration]time.Duration{&cfg.Poll: defaultPoll, &cfg.SSHWait: defaultSSHWait, &cfg.SystemdWait: defaultSysWait} {
+	if cfg.CheckerImage == "" {
+		cfg.CheckerImage = "dojo-checker:local"
+	}
+	for p, d := range map[*time.Duration]time.Duration{&cfg.Poll: defaultPoll, &cfg.SSHWait: defaultSSHWait, &cfg.SystemdWait: defaultSysWait, &cfg.CheckerWait: checkerWait} {
 		if *p == 0 {
 			*p = d
 		}
@@ -386,10 +394,6 @@ func (b *Backend) ListDisks(ctx context.Context) ([]backend.Disk, error) {
 		}
 	}
 	return out, nil
-}
-
-func (*Backend) CheckDisk(context.Context, backend.Disk, backend.CheckRequest) (backend.CheckResult, error) {
-	return backend.CheckResult{}, backend.ErrNotSupported
 }
 
 // Destroy removes the machine's container, volume and network, whatever of them is left.
