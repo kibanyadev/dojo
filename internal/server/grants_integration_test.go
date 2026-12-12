@@ -790,6 +790,31 @@ var grantCases = []struct {
 	{"dojo_admin", "TRUNCATE teardown_jobs", false},
 	{"dojo_api", "SELECT prune_teardown_jobs()", false},
 	{"dojo_admin", "SELECT prune_teardown_jobs()", false},
+
+	// exam_appeals (migration 00047, design 3.14, R85): both roles read; dojo_api inserts the attempt and the reason
+	// only (the trigger sets org_id and the state); nobody updates or deletes.
+	{"dojo_api", "SELECT id, org_id, created_at, updated_at, attempt_id, reason, state, resolved_by, resolution_note, resolved_at FROM exam_appeals", true},
+	{"dojo_admin", "SELECT id, org_id, created_at, updated_at, attempt_id, reason, state, resolved_by, resolution_note, resolved_at FROM exam_appeals", true},
+	{"dojo_api", "INSERT INTO exam_appeals (attempt_id, reason) SELECT gen_random_uuid(), 'r' WHERE false", true},
+	{"dojo_api", "INSERT INTO exam_appeals (attempt_id, reason, org_id) SELECT gen_random_uuid(), 'r', id FROM orgs WHERE false", false},
+	{"dojo_api", "INSERT INTO exam_appeals (attempt_id, reason, state) SELECT gen_random_uuid(), 'r', 'open' WHERE false", false},
+	{"dojo_api", "INSERT INTO exam_appeals (attempt_id, reason, resolved_at) SELECT gen_random_uuid(), 'r', now() WHERE false", false},
+	{"dojo_api", "INSERT INTO exam_appeals (attempt_id, reason, resolved_by) SELECT gen_random_uuid(), 'r', gen_random_uuid() WHERE false", false},
+	{"dojo_api", "INSERT INTO exam_appeals (attempt_id, reason, resolution_note) SELECT gen_random_uuid(), 'r', 'n' WHERE false", false},
+	{"dojo_api", "INSERT INTO exam_appeals (id, attempt_id, reason) SELECT gen_random_uuid(), gen_random_uuid(), 'r' WHERE false", false},
+	{"dojo_api", "INSERT INTO exam_appeals (created_at, attempt_id, reason) SELECT now(), gen_random_uuid(), 'r' WHERE false", false},
+	{"dojo_api", "UPDATE exam_appeals SET reason = 'r' WHERE false", false},
+	{"dojo_api", "UPDATE exam_appeals SET state = 'open' WHERE false", false},
+	{"dojo_api", "UPDATE exam_appeals SET updated_at = now() WHERE false", false},
+	{"dojo_api", "DELETE FROM exam_appeals WHERE false", false},
+	{"dojo_api", "TRUNCATE exam_appeals", false},
+	{"dojo_admin", "INSERT INTO exam_appeals (attempt_id, reason) SELECT gen_random_uuid(), 'r' WHERE false", false},
+	{"dojo_admin", "UPDATE exam_appeals SET state = 'void' WHERE false", false},
+	{"dojo_admin", "UPDATE exam_appeals SET resolved_by = NULL WHERE false", false},
+	{"dojo_admin", "DELETE FROM exam_appeals WHERE false", false},
+	{"dojo_admin", "TRUNCATE exam_appeals", false},
+	{"dojo_api", "SELECT exam_appeals_open()", false},
+	{"dojo_admin", "SELECT exam_appeals_open()", false},
 }
 
 // Connects by the container address: the image trusts loopback, other addresses use scram.
