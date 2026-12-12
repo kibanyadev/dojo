@@ -36,7 +36,7 @@ func (c *Client) WriteFile(ctx context.Context, addr, machineID, path string, da
 	}
 	cmd := fmt.Sprintf(`set -e; umask 077; t=$(mktemp -p %[1]s .tmp.XXXXXX); trap 'rm -f "$t"' EXIT; `+
 		`cat > "$t"; chown 0:0 "$t"; chmod %[2]o "$t"; mv -f "$t" %[3]s`, dir, mode, path)
-	res, err := c.run(ctx, addr, machineID, cmd, data, writeFileTimeout)
+	res, err := c.tailRun(ctx, addr, machineID, cmd, data, writeFileTimeout)
 	if err != nil {
 		return err
 	}

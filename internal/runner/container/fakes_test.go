@@ -29,12 +29,15 @@ type fakeEngine struct {
 	stopErr   error
 	ctrs      map[string]*docker.ContainerInfo
 	specs     []docker.MachineSpec
+	checkers  []docker.CheckerSpec
+	probes    map[string]bool // containers created with a Cmd: they run it and exit
 	archives  map[string][]byte
 	failNet   []error // returned by successive NetworkCreate calls before one succeeds
 	failStart error
 	exitCode  int // exit code a started container with a Cmd reports
 	removeErr map[string]error
 	onStart   func()        // runs when a container starts, before it is marked running
+	onVolRm   func(string)  // runs at the start of VolumeRemove, outside the fake's lock
 	delay     time.Duration // slept in NetworkCreate, so concurrent Creates overlap
 	updates   []updateCall
 	updateErr map[string]error
@@ -53,7 +56,7 @@ func (f *fakeEngine) ContainerUpdate(_ context.Context, id string, u docker.Upda
 }
 
 func newFake() *fakeEngine {
-	return &fakeEngine{vols: map[string]bool{}, volLabels: map[string]map[string]string{}, ctrs: map[string]*docker.ContainerInfo{}, archives: map[string][]byte{}, removeErr: map[string]error{}}
+	return &fakeEngine{vols: map[string]bool{}, volLabels: map[string]map[string]string{}, ctrs: map[string]*docker.ContainerInfo{}, archives: map[string][]byte{}, probes: map[string]bool{}, removeErr: map[string]error{}}
 }
 
 func (f *fakeEngine) log(s string, a ...any) { f.calls = append(f.calls, fmt.Sprintf(s, a...)) }
@@ -170,6 +173,9 @@ func (f *fakeEngine) VolumeRemove(ctx context.Context, n string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if f.onVolRm != nil {
+		f.onVolRm(n)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log("vol remove %s", n)
@@ -189,6 +195,18 @@ func (f *fakeEngine) ContainerCreate(_ context.Context, m docker.MachineSpec) (s
 	ci := &docker.ContainerInfo{ID: "cid-" + m.Name, Created: "2026-12-01T10:00:00.123456789Z"}
 	ci.Config.Labels = m.Labels
 	f.ctrs[m.Name] = ci
+	f.probes[m.Name] = m.Cmd != nil
+	return ci.ID, nil
+}
+
+func (f *fakeEngine) CheckerCreate(_ context.Context, s docker.CheckerSpec) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log("checker create %s", s.Name)
+	f.checkers = append(f.checkers, s)
+	ci := &docker.ContainerInfo{ID: "cid-" + s.Name, Created: "2026-12-01T10:00:00.123456789Z"}
+	ci.Config.Labels = s.Labels
+	f.ctrs[s.Name] = ci
 	return ci.ID, nil
 }
 
@@ -215,7 +233,7 @@ func (f *fakeEngine) ContainerStart(_ context.Context, id string) error {
 		if c.ID != id {
 			continue
 		}
-		if f.specs[len(f.specs)-1].Cmd != nil { // a probe runs its command and exits
+		if f.probes[name] { // a probe runs its command and exits
 			c.State.Status, c.State.ExitCode = "exited", f.exitCode
 			continue
 		}
@@ -301,6 +319,12 @@ type fakeCtl struct {
 	calls  []execCall
 	writes []writeCall
 	steps  []func(execCall) (control.Result, error)
+	// checks records Check calls; check answers them (default: a one-line answer).
+	checks   []execCall
+	check    func(execCall) (control.CheckResult, error)
+	pings    []string
+	pingErrs []error // returned by successive Pings, then pingErr
+	pingErr  error
 }
 
 func (c *fakeCtl) Exec(_ context.Context, addr, id string, script []byte, timeout time.Duration) (control.Result, error) {
@@ -313,6 +337,29 @@ func (c *fakeCtl) Exec(_ context.Context, addr, id string, script []byte, timeou
 		i = len(c.steps) - 1
 	}
 	return c.steps[i](call)
+}
+
+func (c *fakeCtl) Check(_ context.Context, addr, id string, req []byte, timeout time.Duration) (control.CheckResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	call := execCall{addr, id, string(req), timeout}
+	c.checks = append(c.checks, call)
+	if c.check == nil {
+		return control.CheckResult{Answer: []byte(`{"version":1}`)}, nil
+	}
+	return c.check(call)
+}
+
+func (c *fakeCtl) Ping(_ context.Context, addr, id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pings = append(c.pings, addr+" "+id)
+	if len(c.pingErrs) > 0 {
+		e := c.pingErrs[0]
+		c.pingErrs = c.pingErrs[1:]
+		return e
+	}
+	return c.pingErr
 }
 
 type writeCall struct{ addr, id, path, data string }
@@ -352,8 +399,8 @@ func testKeys(t *testing.T) (ssh.Signer, []byte) {
 func newTestBackend(t *testing.T, e *fakeEngine, c *fakeCtl) *Backend {
 	t.Helper()
 	key, seed := testKeys(t)
-	b, err := New(e, c, Config{Scope: "dojo-it", Image: "dojo-lab:local", Self: "runnerself", ControlKey: key, HostSeed: seed,
-		Poll: time.Millisecond, SSHWait: 200 * time.Millisecond, SystemdWait: time.Second})
+	b, err := New(e, c, Config{Scope: "dojo-it", Image: "dojo-lab:local", CheckerImage: "dojo-checker:local", Self: "runnerself", ControlKey: key, HostSeed: seed,
+		Poll: time.Millisecond, SSHWait: 200 * time.Millisecond, SystemdWait: time.Second, CheckerWait: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
