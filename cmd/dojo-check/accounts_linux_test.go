@@ -280,9 +280,16 @@ func TestShadowNeverPrinted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		req, err := checks.ParseRequest(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var out, errOut bytes.Buffer
 		if code := run(bytes.NewReader(raw), &out, &errOut, root, time.Now()); code != 0 {
 			t.Fatalf("exit %d: %s", code, errOut.String())
+		}
+		if _, err := checks.ParseAnswer(out.Bytes(), req); err != nil {
+			t.Fatalf("answer refused: %v", err)
 		}
 		for _, s := range []string{out.String(), errOut.String()} {
 			if strings.Contains(s, "HASHMARK") || strings.Contains(s, "$6$") || strings.Contains(s, "19000") {

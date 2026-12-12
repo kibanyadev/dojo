@@ -120,6 +120,9 @@ func TestParseErrors(t *testing.T) {
 		{"watch outside roots", rep("/srv/shared]", "/usr/bin/x]"), "watch[1]"},
 		{"watch hosts", rep("/srv/shared]", "/etc/hosts]"), "Docker"},
 		{"watch twice", rep("/srv/shared]", "/etc/cups/printers.conf]"), "appears twice"},
+		{"nested watch paths", "watch: [/srv/shared, /srv/shared/a]\n" + one("    path: /etc/a\n    absent: true\n"), "inside watch path"},
+		{"watch inside a later one", "watch: [/srv/shared/a/b, /srv/shared]\n" + one("    path: /etc/a\n    absent: true\n"), "inside watch path"},
+		{"watch without checks", "watch: [/etc/a]\nchecks: []\n", "1 to 64"},
 		{"17 watch paths", "watch: [" + strings.TrimSuffix(strings.Repeat("/etc/a, ", 17), ", ") + "]\n" + one("    path: /etc/a\n    absent: true\n"), "at most 16"},
 	}
 	for _, tt := range tests {

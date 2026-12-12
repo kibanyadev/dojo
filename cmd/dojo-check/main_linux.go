@@ -58,9 +58,6 @@ func run(stdin io.Reader, stdout, stderr io.Writer, root string, start time.Time
 		return exitRefused
 	}
 	req, err := checks.ParseRequest(raw)
-	if err == nil {
-		err = supported(req)
-	}
 	if err != nil {
 		fmt.Fprintln(stderr, "dojo-check: request refused:", err)
 		return exitRefused
@@ -80,23 +77,43 @@ func run(stdin io.Reader, stdout, stderr io.Writer, root string, start time.Time
 		}
 		a.Results = append(a.Results, checks.Result{ID: req.Checks[i].ID, Passed: r == checks.ReasonOK, Reason: r})
 	}
-	a.DurationMS = time.Since(start).Milliseconds()
-	out, err := json.Marshal(a)
-	if err != nil || len(out)+1 > checks.MaxAnswerBytes {
-		fmt.Fprintln(stderr, "dojo-check: answer too large or unencodable")
+	a.Changes = d.diff(req.Watch, req.Baseline)
+	out, err := fit(&a, time.Since(start).Milliseconds())
+	if err != nil {
+		fmt.Fprintln(stderr, "dojo-check:", err)
 		return exitFault
 	}
-	if _, err := stdout.Write(append(out, '\n')); err != nil {
+	if _, err := stdout.Write(out); err != nil {
 		return exitFault
 	}
 	return exitOK
 }
 
-// supported refuses what a later PR builds: the diff, so a request never gets an empty changes list for a
-// watch it did not read.
-func supported(req *checks.Request) error {
-	if len(req.Watch) > 0 {
-		return errors.New("watch paths are not supported yet")
+// maxDurationMS is the widest duration_ms the watchdog allows.
+const maxDurationMS = int64(deadline / time.Millisecond)
+
+// fit encodes the answer within 16 KiB, newline included, dropping changes from the end so the watch
+// order holds. The trim is sized with the widest duration, so the same disk keeps the same changes
+// however long the run took.
+func fit(a *checks.Answer, ms int64) ([]byte, error) {
+	a.DurationMS = maxDurationMS
+	for {
+		out, err := json.Marshal(a)
+		if err != nil {
+			return nil, err
+		}
+		if len(out)+1 <= checks.MaxAnswerBytes {
+			break
+		}
+		if len(a.Changes) == 0 {
+			return nil, errors.New("answer too large")
+		}
+		a.Changes = a.Changes[:len(a.Changes)-1]
 	}
-	return nil
+	a.DurationMS = min(max(ms, 0), maxDurationMS)
+	out, err := json.Marshal(a)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, '\n'), nil
 }

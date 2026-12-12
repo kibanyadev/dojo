@@ -52,6 +52,30 @@ func TestRequestFromFile(t *testing.T) {
 	}
 }
 
+// R81's defend step sends watch and baseline only; its answer has no results.
+func TestParseRequestWatchOnly(t *testing.T) {
+	for name, raw := range map[string]string{
+		"empty checks":  `{"version":1,"checks":[],"watch":["/srv/shared","/srv/shared2"],"baseline":` + siblings + `}`,
+		"no checks key": `{"version":1,"watch":["/srv/shared","/srv/shared2"],"baseline":` + siblings + `}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, err := checks.ParseRequest([]byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := checks.ParseAnswer([]byte(`{"version":1,"results":[],"changes":[{"path":"/srv/shared2","kind":"mode"}],"duration_ms":3}`), r); err != nil {
+				t.Errorf("answer with no results: %v", err)
+			}
+			if _, err := checks.ParseAnswer([]byte(`{"version":1,"results":[{"id":"a","passed":true,"reason":"ok"}],"changes":[],"duration_ms":3}`), r); err == nil {
+				t.Error("a result for a check the request did not send was accepted")
+			}
+		})
+	}
+}
+
+const siblings = `{"/srv/shared":{"type":"dir","mode":"2770","uid":0,"gid":1000,"size":0},
+"/srv/shared2":{"type":"dir","mode":"0755","uid":0,"gid":0,"size":0}}`
+
 func TestParseRequestErrors(t *testing.T) {
 	rq := func(from, to string) string { return strings.Replace(request, from, to, 1) }
 	tests := []struct{ name, json, want string }{
@@ -64,6 +88,8 @@ func TestParseRequestErrors(t *testing.T) {
 		{"bad item", rq(`"item": "fixes"`, `"item": "Fixes!"`), "item"},
 		{"no item", rq(`"item": "fixes", `, ``), "item"},
 		{"no checks", `{"version":1,"checks":[],"watch":[],"baseline":{}}`, "1 to 64"},
+		{"neither checks nor watch", `{"version":1}`, "1 to 64"},
+		{"nested watch", rq(`"watch": ["/etc/cups/printers.conf", "/srv/shared"], "baseline": {`, `"watch": ["/etc/cups/printers.conf", "/srv/shared", "/srv/shared/a"], "baseline": {"/srv/shared/a":{"type":"file","mode":"0644","uid":0,"gid":0,"size":0},`), "inside watch path"},
 		{"watch without baseline", rq(`"/srv/shared":{"type":"dir","mode":"2770","uid":0,"gid":1000,"size":0}`, `"/srv/x":{"type":"dir","mode":"2770"}`), "no baseline"},
 		{"upper-case key", rq(`"version": 1`, `"Version": 1`), "unknown field"},
 		{"upper-case nested key", rq(`"item": "fixes", "path"`, `"ITEM": "fixes", "path"`), "unknown field"},
