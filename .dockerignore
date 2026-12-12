@@ -47,3 +47,5 @@
 !app/vite.config.ts
 !app/src
 !app/public
+!cmd/dojo-check
+!images/checker/dojo.conf

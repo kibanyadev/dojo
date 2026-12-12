@@ -1,4 +1,4 @@
-.PHONY: build verify lint test test-dojo-check test-integration e2e vuln tools sqlc sqlc-check dev down prune flag admin-bootstrap catalog-load
+.PHONY: build verify lint test test-dojo-check test-checker-image test-integration e2e vuln tools sqlc sqlc-check dev down prune flag admin-bootstrap catalog-load
 
 # Pinned tool versions, installed into the repo (never a shared bin) so the local gate and CI
 # run exactly the same ones. They are built for this machine; GOOS only changes what they check.
@@ -82,6 +82,11 @@ DOJO_CHECK_TEST_IMAGE := golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c
 test-dojo-check:
 	docker run --rm --cap-add DAC_READ_SEARCH -v "$(CURDIR)":/src -w /src -e GOFLAGS=-buildvcs=false \
 		$(DOJO_CHECK_TEST_IMAGE) go test -race -count=1 ./cmd/dojo-check/... ./internal/exam/checks/...
+
+# Needs Docker. Builds the checker image and runs the live forced-command test on it (R73).
+test-checker-image:
+	docker build -f images/checker/Dockerfile -t dojo-checker:local .
+	go test -tags integration -count=1 -v ./images/checker/
 
 # Needs Docker. Starts the stack from a clean state, tests it, and always tears it down.
 # -p 1: the packages share one database (the operators table is global), so they run one at a time.
