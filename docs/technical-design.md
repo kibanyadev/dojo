@@ -5061,6 +5061,22 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   line, and the client reads the 409 code (`ErrKindMismatch`, new `ErrInUse`, else `ErrFull`). Route limits 90, 120, 50
   and 10 s, client deadlines 100, 130, 60 and 15 s. The disk id is a canonical UUID like a machine's. Live test
   `TestDiskRoutesOverMutualTLS` calls the four routes on the real runner over mTLS (the disk calls on a real detached disk are PR 5 and 6's tests).
+- **Built in PR 11 (2026-12-12), the harness.** `dojo-runner exam-test -variant DIR [-write-baseline]`
+  (`cmd/dojo-runner/examtest.go`, the snapshot in `examtest_snapshot.go`) refuses anything but `DOJO_ENV=local`, makes its own control key and host seed in
+  memory, and drives the container backend directly. It runs a scenario for setup alone and one per script (three for the fixture), each on a fresh exam
+  machine: setup alone
+  (at least one check must fail, and the diff against the baseline must be empty, which proves the baseline in the
+  checker's own format), `solution.sh` (every check passes and the diff names a change) and each `wrong-*.sh` (at least
+  one check fails). Setup runs on every machine and its snapshot must equal the reference, so "setup twice" is checked
+  once per scenario. The reference is `checks/baseline.json`, or, with `-write-baseline`, the first machine's snapshot,
+  written only after every scenario passed. The snapshot is read over the control SSH (`find -printf` plus `sha256sum`
+  and `readlink -n`, files of at most 64 KiB read in 8 KiB base64 chunks for `lines`); a symlink's `sha256` is the digest
+  of its target text (PR 3d's decision), a directory's own `size` is stored as 0 because the diff never compares it, and a
+  watched directory is limited to what one 16 KiB exec tail holds (the listing is bracketed by `BEGIN` and `END`, so a
+  cut one is an error). The machine, its disk and the checker are always removed. The variant needs `solution.sh` and
+  at least one `wrong-*.sh`. `make test-exam-variant` (`EXAM_VARIANT`, `EXAM_ARGS=-write-baseline`) builds both images
+  and runs it in a throwaway container that holds the socket; it needs no compose stack. No CI job: R90 leaves that to
+  the catalog repo.
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.
