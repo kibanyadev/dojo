@@ -815,6 +815,15 @@ var grantCases = []struct {
 	{"dojo_admin", "TRUNCATE exam_appeals", false},
 	{"dojo_api", "SELECT exam_appeals_open()", false},
 	{"dojo_admin", "SELECT exam_appeals_open()", false},
+
+	// A1's definer functions (migration 00048, design 3.14, R84): dojo_admin only. An unknown attempt or appeal is
+	// false or null, so the allowed calls succeed.
+	{"dojo_admin", `SELECT override_item(gen_random_uuid(), 'reply', true, 'n', gen_random_uuid(), '{"state": "grade_pending", "items": {}}')`, true},
+	{"dojo_admin", `SELECT admin_publish_attempt(gen_random_uuid(), '{"state": "grade_pending", "items": {}}')`, true},
+	{"dojo_admin", `SELECT resolve_appeal(gen_random_uuid(), 'upheld', 'n', gen_random_uuid(), '{"state": "appealed", "items": {}}')`, true},
+	{"dojo_api", `SELECT override_item(gen_random_uuid(), 'reply', true, 'n', gen_random_uuid(), '{"state": "grade_pending", "items": {}}')`, false},
+	{"dojo_api", `SELECT admin_publish_attempt(gen_random_uuid(), '{"state": "grade_pending", "items": {}}')`, false},
+	{"dojo_api", `SELECT resolve_appeal(gen_random_uuid(), 'upheld', 'n', gen_random_uuid(), '{"state": "appealed", "items": {}}')`, false},
 }
 
 // Connects by the container address: the image trusts loopback, other addresses use scram.
