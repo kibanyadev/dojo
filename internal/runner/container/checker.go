@@ -84,7 +84,7 @@ func (b *Backend) evidence(ctx context.Context, diskID uuid.UUID) ([]docker.Volu
 	switch {
 	case err != nil:
 		return nil, mapMissing(err)
-	case m.Labels["dojo.scope"] != b.cfg.Scope:
+	case !b.ownMarker(m, diskID):
 		return nil, errForeign(markerName(disk))
 	}
 	out := make([]docker.VolumeMount, 0, len(docker.StatePaths))

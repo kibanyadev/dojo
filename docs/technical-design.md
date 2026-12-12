@@ -5022,6 +5022,14 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   refused. Afterwards no container, network or volume labeled `checker` is left, and the disk keeps its seven volumes
   and marker; a request `dojo-check` refuses tears down the same way. Checker create to answer took 0.8 s on Docker
   Desktop. `dojo-check`'s own drop to uid 65534 is R75's test, not repeated here.
+- **Built in fix #448 (2026-12-12), labels on delete and create.** `removeVolumes`, which `DeleteDisk`,
+  `Destroy` and the sweep in `Create` all reach, now inspects the eight names first and removes nothing unless every
+  one that exists carries this scope, the machine's id and its `dojo.path` (the M5a `-state` volume has no path); a
+  mismatch is `container.ErrForeign`, not `ErrNotFound`. `DeleteDisk` also checks the marker's scope and machine,
+  the rule `CheckDisk` uses (`ownMarker`, shared). `Create` refuses with `backend.ErrDiskDetached` when a marker
+  exists for the id, and with `ErrForeign` when the marker is another scope's or machine's, before it sweeps or
+  makes anything. The probe's `dojo.machine` label is now its own name instead of `probe`, so its cleanup passes the
+  same check.
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.

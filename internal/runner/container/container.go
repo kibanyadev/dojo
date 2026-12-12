@@ -155,6 +155,14 @@ func (b *Backend) Create(ctx context.Context, spec backend.Spec) (backend.Instan
 	case err != nil && !errors.Is(err, docker.ErrNotFound):
 		return backend.Instance{}, err
 	}
+	switch m, err := b.eng.VolumeInspect(ctx, markerName(name)); {
+	case err == nil && !b.ownMarker(m, spec.ID):
+		return backend.Instance{}, errForeign(markerName(name))
+	case err == nil:
+		return backend.Instance{}, fmt.Errorf("container: %s: %w", name, backend.ErrDiskDetached)
+	case !errors.Is(err, docker.ErrNotFound):
+		return backend.Instance{}, err
+	}
 	// Nothing runs under this id: sweep what an earlier attempt that died left, then build from scratch.
 	if err := b.remove(ctx, name); err != nil {
 		return backend.Instance{}, err
@@ -372,6 +380,12 @@ func (b *Backend) DeleteDisk(ctx context.Context, d backend.Disk) error {
 	case !errors.Is(err, backend.ErrNotFound):
 		return err
 	}
+	switch m, err := b.eng.VolumeInspect(ctx, markerName(name)); {
+	case err == nil && !b.ownMarker(m, id):
+		return errForeign(markerName(name))
+	case err != nil && !errors.Is(err, docker.ErrNotFound):
+		return err
+	}
 	if err := b.removeVolumes(ctx, name); err != nil {
 		if errors.Is(err, docker.ErrConflict) {
 			return backend.ErrInUse
@@ -437,12 +451,32 @@ func (b *Backend) keepOrRemoveVolumes(ctx context.Context, name string) error {
 }
 
 // removeVolumes removes the seven state volumes and the M5a single one, each missing one counting as done.
+// Every one that exists must carry this scope, this machine and its path, or nothing is removed.
 func (b *Backend) removeVolumes(ctx context.Context, name string) error {
-	errs := []error{ignoreMissing(b.eng.VolumeRemove(ctx, name+"-state"))}
+	machine := strings.TrimPrefix(name, "dojo-m-")
+	names := []string{name + "-state"}
 	for _, p := range docker.StatePaths {
-		errs = append(errs, ignoreMissing(b.eng.VolumeRemove(ctx, volumeName(name, p))))
+		names = append(names, volumeName(name, p))
+	}
+	for i, n := range names {
+		switch v, err := b.eng.VolumeInspect(ctx, n); {
+		case errors.Is(err, docker.ErrNotFound):
+		case err != nil:
+			return err
+		case v.Labels["dojo.scope"] != b.cfg.Scope || v.Labels["dojo.machine"] != machine || (i > 0 && v.Labels["dojo.path"] != docker.StatePaths[i-1]):
+			return fmt.Errorf("container: volume %s is not disk %s's: %w", n, machine, ErrForeign)
+		}
+	}
+	errs := make([]error, 0, len(names))
+	for _, n := range names {
+		errs = append(errs, ignoreMissing(b.eng.VolumeRemove(ctx, n)))
 	}
 	return errors.Join(errs...)
+}
+
+// ownMarker reports whether m is the detach marker of this scope's machine id.
+func (b *Backend) ownMarker(m docker.Volume, id uuid.UUID) bool {
+	return m.Labels["dojo.scope"] == b.cfg.Scope && m.Labels["dojo.machine"] == id.String()
 }
 
 // volumeName is dojo-m-<id>-<suffix>: etc, var, srv, home, root, opt, usr-local (R70).
@@ -458,8 +492,11 @@ func withPath(labels map[string]string, path string) map[string]string {
 	return l
 }
 
+// ErrForeign is returned when an object under a disk's or machine's name is not that machine's in this scope.
+var ErrForeign = errors.New("container: object belongs to another scope or machine")
+
 func errForeign(name string) error {
-	return fmt.Errorf("container: %s belongs to another scope", name)
+	return fmt.Errorf("container: %s belongs to another scope: %w", name, ErrForeign)
 }
 
 func (b *Backend) lock(id uuid.UUID) (unlock func()) {
