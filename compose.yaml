@@ -382,6 +382,8 @@ services:
         condition: service_completed_successfully
       lab-image:
         condition: service_completed_successfully
+      checker-image:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "/dojo-runner", "healthcheck"]
       interval: 2s
