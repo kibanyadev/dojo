@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/kibanyadev/dojo/cmd/dojo-check/internal/accounts"
 	"github.com/kibanyadev/dojo/internal/exam/checks"
 )
 
@@ -29,6 +30,9 @@ type disk struct {
 	root    int
 	read    int
 	entries int
+	users   cached[map[string]accounts.User]
+	grps    cached[map[string]accounts.Group]
+	shadow  cached[map[string]bool]
 }
 
 // node is a path's leaf, stat'ed without following it, and its resolved parent.
