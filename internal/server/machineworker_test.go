@@ -114,6 +114,10 @@ func (f *fakeMachineRunner) Disconnect(context.Context, string) error {
 	f.log.add("disconnect")
 	return nil
 }
+func (f *fakeMachineRunner) DeleteDisk(context.Context, string) error { return nil }
+func (f *fakeMachineRunner) ListDisks(context.Context) ([]runnerapi.Disk, error) {
+	return nil, nil
+}
 
 type fakeMachineBundles struct {
 	max  *int64

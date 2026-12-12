@@ -431,7 +431,7 @@ var learnerPage = template.Must(template.New("learner").Parse(layoutTemplates + 
 <section class="card" aria-labelledby="attempts"><h2 id="attempts">Exam attempts</h2>
 {{if .V.Attempts}}<div class="table-wrap" role="region" aria-label="Exam attempts" tabindex="0"><table><caption>{{if .V.MoreAttempts}}The newest {{len .V.Attempts}}, newest first.{{else}}Newest first.{{end}} Times are UTC.</caption>
 <thead><tr><th scope="col">Role</th><th scope="col">Work day</th><th scope="col">State</th><th scope="col">Started</th><th scope="col">Submitted</th><th scope="col">Result</th><th scope="col">Retry after</th><th scope="col">Action</th></tr></thead>
-<tbody>{{range .V.Attempts}}<tr><td>{{.Role}}</td><td>{{if .Variant}}{{.Variant}}{{else}}-{{end}}</td><td>{{.StateLabel}}</td><td>{{.StartedAt}}</td><td>{{.SubmittedAt}}</td><td>{{.ResultLabel}}</td><td>{{.RetryDate}}</td><td>{{if .CanVoid}}<a href="/learners/{{$.V.ID}}/attempts/{{.ID}}/void">Void</a>{{else}}-{{end}}</td></tr>
+<tbody>{{range .V.Attempts}}<tr><td>{{.Role}}</td><td>{{if .Variant}}{{.Variant}}{{else}}-{{end}}</td><td>{{.StateLabel}}{{with .EvidenceLine}}<br><span class="hint">{{.}}</span>{{end}}</td><td>{{.StartedAt}}</td><td>{{.SubmittedAt}}</td><td>{{.ResultLabel}}</td><td>{{.RetryDate}}</td><td>{{if .CanVoid}}<a href="/learners/{{$.V.ID}}/attempts/{{.ID}}/void">Void</a>{{else}}-{{end}}</td></tr>
 {{end}}</tbody></table></div>{{if .V.MoreAttempts}}<p><a href="{{.AttemptsHref}}">Show all attempts</a></p>{{end}}{{else}}<p>No exam attempts yet.</p>{{end}}
 </section>
 <section class="card" aria-labelledby="later"><h2 id="later">Not available yet</h2>

@@ -182,3 +182,54 @@ func TestLearnerPageReachesOlderAttemptsAndShowsTheirAudit(t *testing.T) {
 		t.Error("another learner's page shows this learner's void")
 	}
 }
+
+func TestLearnerPageShowsEvidenceKept(t *testing.T) {
+	id1, _ := seedLearners(t)
+	running, lost := seedAttempts(t, id1)
+	psqlAsOwner(t, "DELETE FROM teardown_jobs WHERE resource_id LIKE 'zz-it-%'")
+	t.Cleanup(func() { psqlAsOwner(t, "DELETE FROM teardown_jobs WHERE resource_id LIKE 'zz-it-%'") })
+	psqlAsOwner(t, "INSERT INTO teardown_jobs (kind, resource_id, attempt_id) VALUES ('disk', 'zz-it-run', '"+running+"'), ('disk', 'zz-it-lost', '"+lost+"')")
+	b := signedInBrowser(t)
+	_, body := b.admin(http.MethodGet, "/learners/"+id1)
+	for _, want := range []string{"Evidence kept until the result and its appeal window end.", "Evidence is being deleted."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("learner page lacks %q", want)
+		}
+	}
+	psqlAsOwner(t, "UPDATE teardown_jobs SET done_at = now() WHERE resource_id LIKE 'zz-it-%'")
+	if _, body = b.admin(http.MethodGet, "/learners/"+id1); strings.Contains(body, "Evidence") {
+		t.Error("a done row still shows evidence")
+	}
+}
+
+func TestFlagsPageCountsKeptEvidence(t *testing.T) {
+	id1, _ := seedLearners(t)
+	running, _ := seedAttempts(t, id1)
+	psqlAsOwner(t, "DELETE FROM teardown_jobs WHERE resource_id LIKE 'zz-it-%'")
+	t.Cleanup(func() { psqlAsOwner(t, "DELETE FROM teardown_jobs WHERE resource_id LIKE 'zz-it-%'") })
+	count := func(sql string) string { return psqlAsOwner(t, sql) }
+	read := func() (stuck, waiting string) {
+		_, body := signedInBrowser(t).admin(http.MethodGet, "/flags")
+		for _, p := range strings.Split(body, "<p>") {
+			switch {
+			case strings.Contains(p, "failed deletions"):
+				stuck = strings.Fields(p)[0]
+			case strings.Contains(p, "that are not due"):
+				waiting = strings.Fields(p)[0]
+			}
+		}
+		return
+	}
+	s0, w0 := read()
+	psqlAsOwner(t, "INSERT INTO teardown_jobs (kind, resource_id, attempt_id, tries, detached_at) VALUES "+
+		"('disk', 'zz-it-stuck', NULL, 5, now()), ('disk', 'zz-it-few', NULL, 4, now()), "+
+		"('disk', 'zz-it-wait', '"+running+"', 0, now() - interval '22 days'), "+
+		"('disk', 'zz-it-young', '"+running+"', 0, now() - interval '20 days'), "+
+		"('disk', 'zz-it-orphan', NULL, 0, now() - interval '30 days')")
+	psqlAsOwner(t, "INSERT INTO teardown_jobs (kind, resource_id, tries, done_at, detached_at) VALUES ('disk', 'zz-it-done', 9, now(), now() - interval '40 days')")
+	s1, w1 := read()
+	delta := func(a, b string) string { return count("SELECT " + b + " - " + a) }
+	if delta(s0, s1) != "1" || delta(w0, w1) != "1" {
+		t.Fatalf("stuck %s -> %s, waiting %s -> %s; want +1 each", s0, s1, w0, w1)
+	}
+}

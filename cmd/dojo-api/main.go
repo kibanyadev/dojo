@@ -155,6 +155,7 @@ func run(args []string) error {
 			return err
 		}
 		go server.RunReconciler(ctx, &server.Reconciler{Store: store, Runner: runner}, reconcileEvery)
+		go server.RunTeardownWorker(ctx, &server.TeardownWorker{Store: store.Queries(), Runner: runner})
 		activityEvery, err := server.ParseActivity(os.Getenv)
 		if err != nil {
 			return err
