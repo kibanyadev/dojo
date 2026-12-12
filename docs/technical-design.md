@@ -4781,6 +4781,30 @@ more tries and of rows detached more than 21 days ago that are not due.
 open), and `appeal` (`{"state", "reason", "created_at", "resolved_at", "note"}`, `note` once resolved), and
 `event: exam` is sent on the appeal and on its resolution.
 
+Built in PR 17 (2026-12-12), the appeal route and its mail:
+
+- `Store.AppealExam` (`internal/server/repo/examappeal.go`) locks the learner and the attempt with `lockExamAttempt`
+  in the transaction of the insert, so ownership cannot race: an attempt that is not the learner's or is gone is
+  `404 not_found`. It then reads `exam_appeals` for the attempt under the lock: a row, whatever its state and
+  whatever the attempt is now (a decided appeal, an overturned pass, a voided attempt), is `409 appeal_exists`, ahead
+  of any other refusal. Only then does it insert, and the trigger's `check_violation` is `409 appeal_closed`; no
+  SQLSTATE tells the two apart. It sends `event: exam` with state `appealed` in the same transaction (the trigger
+  moved the attempt, the route writes nothing else).
+- The reason is trimmed, then must be 1 to 1,000 characters (counted as characters) with no control character but a
+  line break (`\n`, and `\r` so a pasted CRLF passes); the body is capped at 8 KiB. The answer is the learner's
+  current attempt, which the appeal has just made `appealed`.
+- The attempt object always carries `appeal` (null with none; a resolved appeal's `note` shows only once
+  `resolved_at` is set and the note is not empty) and, inside `result`, `appeal_until` (null unless the attempt is a
+  `published` Not yet with no appeal and `published_at` plus 7 days is still ahead). Both are read only for
+  `published` and `appealed` attempts. The current query already returned an `appealed` attempt with no window
+  (PR 15b), so nothing changed there.
+- E3's appeal line reads `published_at` and the role slug (`GetExamMailAttempt` gains both) and the outbox clock, so a
+  row sent after the window closes has no line. The line says where to appeal, `<origin>/app/exam/<slug>/result`.
+- The corrected E2 is three paragraphs: the changed result, "The reviewer's note: <note>" (line breaks kept) and the
+  track record line. `sendExamResult` strips a `:appeal` suffix from an E2 ref before the 36-character check, so a
+  double suffix, an empty id or the suffix on an E3 is a bad ref. `GetExamAppealMail(attempt)` (sqlc) reads the
+  appeal's `state` and `resolution_note`; anything but `overturned`, or no appeal, is a bad ref and backs off an hour.
+
 **A1 review queue.** In the operator service, with the 3.7 sign-in, CSRF, Origin and `Host` rules.
 Learner text is rendered as escaped plain text, never Markdown, in a box labelled "Written by the
 learner".

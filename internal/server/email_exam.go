@@ -23,7 +23,7 @@ func examDate(t time.Time, zone string) string {
 }
 
 // examBlocks is the body of E2 (result "passed") or E3 ("not_yet") as paragraphs of lines (design 3.13).
-func examBlocks(m repo.ExamMail, result, origin string) (subject string, blocks [][]string) {
+func examBlocks(m repo.ExamMail, result, origin string, now time.Time) (subject string, blocks [][]string) {
 	score := fmt.Sprintf("%d of %d items held, %d were needed.", m.ItemsPassed, len(m.Items), m.PassItems)
 	if result == "passed" {
 		return "You passed " + m.RoleTitle, [][]string{
@@ -39,10 +39,29 @@ func examBlocks(m repo.ExamMail, result, origin string) (subject string, blocks 
 			lines = append(lines, strings.TrimSpace(it.Title+": not yet. "+it.Summary))
 		}
 	}
-	return m.RoleTitle + ": not yet", [][]string{
+	blocks = [][]string{
 		{"Your " + m.RoleTitle + " work day: " + score},
 		lines,
 		{"You can take it again from " + examDate(m.RetryAfter, m.TimeZone) + ". Practice meanwhile: " + origin + "/app/practice."},
+	}
+	if until := m.PublishedAt.Add(appealWindow); now.Before(until) {
+		blocks = append(blocks, []string{"Think a part was marked wrong? You can appeal once, until " + examDate(until, m.TimeZone) + ": " + origin + "/app/exam/" + m.RoleSlug + "/result."})
+	}
+	return m.RoleTitle + ": not yet", blocks
+}
+
+// appealWindow is how long after publication a Not yet can be appealed (R85).
+const appealWindow = 7 * 24 * time.Hour
+
+// appealBlocks is the corrected E2 (R88): the appeal overturned a Not yet.
+func appealBlocks(m repo.ExamMail, note, origin string) (subject string, blocks [][]string) {
+	score := fmt.Sprintf("%d of %d items held, %d were needed.", m.ItemsPassed, len(m.Items), m.PassItems)
+	noteLines := strings.Split(strings.ReplaceAll(note, "\r\n", "\n"), "\n")
+	noteLines[0] = "The reviewer's note: " + noteLines[0]
+	return m.RoleTitle + ": your appeal changed the result", [][]string{
+		{"We reviewed your appeal of your " + m.RoleTitle + " work day and changed the result: you passed, " + score},
+		noteLines,
+		{"Your track record now shows " + m.RoleTitle + ", verified by Stack Dojo: " + origin + "/app/record."},
 	}
 }
 
@@ -79,12 +98,17 @@ func renderBlocksHTML(subject string, blocks [][]string) (string, error) {
 	return b.String(), err
 }
 
-// sendExamResult renders and sends E2 or E3 from hello@. The ref is the attempt id; the attempt must belong to the
-// row's learner, be published and have the result the kind names, or nothing is sent (a void or an appeal
-// that came after the row was queued leaves it unsent, retried hourly).
+// appealRefSuffix ends the ref of a corrected E2: the attempt id, then this.
+const appealRefSuffix = ":appeal"
+
+// sendExamResult renders and sends E2 or E3 from hello@. The ref is the attempt id, or for a corrected E2 the attempt
+// id and ":appeal"; the attempt must belong to the row's learner, be published and have the result the kind names (a
+// corrected E2 also needs an overturned appeal), or nothing is sent (a void or an appeal that came after the row was
+// queued leaves it unsent, retried hourly).
 func (o *Outbox) sendExamResult(ctx context.Context, e repo.Email) error {
+	ref, appeal := strings.CutSuffix(e.Ref, appealRefSuffix)
 	var attempt pgtype.UUID
-	if err := attempt.Scan(e.Ref); err != nil || !e.LearnerID.Valid || len(e.Ref) != 36 {
+	if err := attempt.Scan(ref); err != nil || !e.LearnerID.Valid || len(ref) != 36 || (appeal && e.Kind != "E2") {
 		return fmt.Errorf("%w: %w: %s ref", errTemplate, errBadRef, e.Kind)
 	}
 	m, err := o.Reader.GetExamMail(ctx, attempt, e.LearnerID)
@@ -98,7 +122,17 @@ func (o *Outbox) sendExamResult(ctx context.Context, e repo.Email) error {
 	if m.State != "published" || m.Result != result {
 		return fmt.Errorf("%w: %w: attempt is not a published %s", errTemplate, errBadRef, strconv.Quote(result))
 	}
-	subject, blocks := examBlocks(m, result, o.Origin)
+	subject, blocks := examBlocks(m, result, o.Origin, o.now())
+	if appeal {
+		a, err := o.Reader.GetExamAppealMail(ctx, attempt)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && a.State != "overturned") {
+			return fmt.Errorf("%w: %w: no overturned appeal", errTemplate, errBadRef)
+		}
+		if err != nil {
+			return fmt.Errorf("%w: load appeal: %w", errTemplate, err)
+		}
+		subject, blocks = appealBlocks(m, a.ResolutionNote, o.Origin)
+	}
 	html, err := renderBlocksHTML(subject, blocks)
 	if err != nil {
 		return fmt.Errorf("%w: render: %w", errTemplate, err)

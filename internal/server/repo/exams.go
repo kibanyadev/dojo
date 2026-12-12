@@ -286,11 +286,12 @@ func (s *Store) readExamAttempt(ctx context.Context, learner pgtype.UUID) (ExamA
 type ExamAttemptView struct {
 	Row     GetCurrentExamAttemptRow
 	Checks  *ExamServerChecks
-	Machine *ExamMachine // set from preparing until the machine ends
-	Work    *ExamWork    // set while the attempt is running
-	Defend  *ExamDefend  // set while the attempt is submitted or in grade_pending
-	Result  *ExamResult  // set once the attempt is published or appealed
-	MinCLI  string       // min_cli_version, "0.0.0" when unset or malformed
+	Machine *ExamMachine    // set from preparing until the machine ends
+	Work    *ExamWork       // set while the attempt is running
+	Defend  *ExamDefend     // set while the attempt is submitted or in grade_pending
+	Result  *ExamResult     // set once the attempt is published or appealed
+	Appeal  *ExamAppealView // set when a published or appealed attempt has one
+	MinCLI  string          // min_cli_version, "0.0.0" when unset or malformed
 }
 
 // ExamServerChecks are the preflight lines the server computes on read (R60): each blocks Start while false.
@@ -329,6 +330,9 @@ func (s *Store) CurrentExamAttempt(ctx context.Context, learner pgtype.UUID) (Ex
 	}
 	if row.State == "published" || row.State == "appealed" {
 		if v.Result, err = s.examResult(ctx, row.ID); err != nil {
+			return ExamAttemptView{}, false, err
+		}
+		if v.Appeal, err = s.examAppeal(ctx, row.ID); err != nil {
 			return ExamAttemptView{}, false, err
 		}
 	}
