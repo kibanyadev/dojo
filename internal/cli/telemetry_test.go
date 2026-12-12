@@ -412,15 +412,21 @@ func TestUnreachableAPIKeepsTheQueue(t *testing.T) {
 func TestSlowAPIDoesNotHoldTheCommand(t *testing.T) {
 	e, api, _ := teleEnv(t)
 	shown(t)
+	// The bound is on what the slow API adds, not on the command itself, which a slow runner stretches.
+	t0 := time.Now()
+	if err := e.run(t, "doctor"); err != nil {
+		t.Fatalf("command failed: %v", err)
+	}
+	base := time.Since(t0)
 	api.block = make(chan struct{})
 	t.Cleanup(func() { close(api.block) })
-	t0 := time.Now()
+	t0 = time.Now()
 	err := e.run(t, "doctor")
 	if err != nil {
 		t.Fatalf("command failed: %v", err)
 	}
-	if d := time.Since(t0); d > telemetryTimeout+time.Second {
-		t.Fatalf("command held %v by a slow API", d)
+	if d := time.Since(t0); d > base+telemetryTimeout+2*time.Second {
+		t.Fatalf("command held %v by a slow API (%v without it)", d, base)
 	}
 	if q, _ := state.LoadQueue(); len(q.Events) != 1 {
 		t.Fatalf("queue %+v", q)

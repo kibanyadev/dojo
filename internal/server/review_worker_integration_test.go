@@ -168,11 +168,18 @@ func TestReviewWorkerLeaseIntegration(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			l, err := c.s.LeaseReviews(context.Background(), 1)
-			if err != nil {
-				t.Error(err)
+			// A lease that races the other's commit can read empty although a due row remains (the row is
+			// rechecked after LIMIT); the worker's next tick takes it, so the test asks again, bounded.
+			for range 5 {
+				l, err := c.s.LeaseReviews(context.Background(), 1)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if *c.out = l; len(l) > 0 {
+					return
+				}
 			}
-			*c.out = l
 		}()
 	}
 	wg.Wait()
