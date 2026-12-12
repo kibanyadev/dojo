@@ -237,6 +237,7 @@ type Network struct {
 	ID       string `json:"Id"`
 	Name     string
 	Internal bool
+	Created  string
 	Labels   map[string]string
 	IPAM     struct {
 		Config []struct{ Subnet, Gateway string }

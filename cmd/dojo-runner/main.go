@@ -171,7 +171,7 @@ func serve(cfg config) error {
 	if err != nil {
 		return err
 	}
-	go (&reaper.Reaper{M: be, OnDestroy: act.End}).Run(ctx)
+	go (&reaper.Reaper{M: be, C: be, OnDestroy: act.End}).Run(ctx)
 	errc := make(chan error, 3) // two HTTP servers and the gateway
 	gwDone, err := startGateway(ctx, cfg, dc, be, act, errc)
 	if err != nil {
