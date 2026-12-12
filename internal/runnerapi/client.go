@@ -19,14 +19,15 @@ import (
 
 // Typed errors of the runner API (design 3.11). The runner's detail never travels: it is logged there.
 var (
-	ErrBadRequest       = errors.New("runner: bad request")              // 400, or refused before sending
-	ErrNotFound         = errors.New("runner: no such machine")          // 404
-	ErrBackend          = errors.New("runner: backend error")            // 502
-	ErrTimeout          = errors.New("runner: timeout")                  // 504, or our own deadline
-	ErrUnavailable      = errors.New("runner: unavailable")              // transport failure or an answer outside the contract
-	ErrFull             = errors.New("runner: too many connections")     // 409 full (R42)
-	ErrKindMismatch     = errors.New("runner: machine has another kind") // 409 kind_mismatch
-	ErrResponseTooLarge = errors.New("runner: answer exceeds the limit") // more than MaxResponseBytes
+	ErrBadRequest       = errors.New("runner: bad request")                     // 400, or refused before sending
+	ErrNotFound         = errors.New("runner: no such machine or disk")         // 404
+	ErrInUse            = errors.New("runner: the disk's machine still exists") // 409 in_use
+	ErrBackend          = errors.New("runner: backend error")                   // 502
+	ErrTimeout          = errors.New("runner: timeout")                         // 504, or our own deadline
+	ErrUnavailable      = errors.New("runner: unavailable")                     // transport failure or an answer outside the contract
+	ErrFull             = errors.New("runner: too many connections")            // 409 full (R42)
+	ErrKindMismatch     = errors.New("runner: machine has another kind")        // 409 kind_mismatch
+	ErrResponseTooLarge = errors.New("runner: answer exceeds the limit")        // more than MaxResponseBytes
 )
 
 // The machine kinds of PUT /v1/machines/{id}.
@@ -40,18 +41,22 @@ const (
 	MaxScriptBytes = 1 << 20
 	// MaxResponseBytes bounds every answer we read. The largest honest one is a 16 KiB output tail, JSON-escaped.
 	MaxResponseBytes = 1 << 20
+	// MaxCheckSpecBytes is the largest check request the runner accepts; MaxAnswerBytes the largest answer it returns (3.14).
+	MaxCheckSpecBytes = 256 << 10
+	MaxAnswerBytes    = 16 << 10
 )
 
 // Timeouts bound each call. Call, when set, replaces every per-route value (tests).
 type Timeouts struct {
-	Health, List, Sessions, Dial, Create, Assign, Setup, Keys, Destroy, Disconnect, Call time.Duration
+	Health, List, Sessions, Dial, Create, Assign, Setup, Keys, Destroy, Disconnect, Detach, Check, DeleteDisk, ListDisks, Call time.Duration
 }
 
 // DefaultTimeouts are the runner's own limits (3.11: create 150 s, setup 120 s, keys 15 s) plus a margin,
 // so its 504 arrives before our deadline. The design gives none for the rest.
 func DefaultTimeouts() Timeouts {
 	return Timeouts{Health: 5 * time.Second, List: 15 * time.Second, Sessions: 10 * time.Second, Dial: 10 * time.Second, Create: 160 * time.Second,
-		Assign: 15 * time.Second, Setup: 130 * time.Second, Keys: 20 * time.Second, Destroy: 60 * time.Second, Disconnect: 15 * time.Second}
+		Assign: 15 * time.Second, Setup: 130 * time.Second, Keys: 20 * time.Second, Destroy: 60 * time.Second, Disconnect: 15 * time.Second,
+		Detach: 100 * time.Second, Check: 130 * time.Second, DeleteDisk: 60 * time.Second, ListDisks: 15 * time.Second}
 }
 
 // Client is the API's side of the runner API: one method per route of 3.11, none more.
@@ -105,6 +110,10 @@ func (c *Client) SetTimeouts(t Timeouts) {
 	fill(&t.Keys, d.Keys)
 	fill(&t.Destroy, d.Destroy)
 	fill(&t.Disconnect, d.Disconnect)
+	fill(&t.Detach, d.Detach)
+	fill(&t.Check, d.Check)
+	fill(&t.DeleteDisk, d.DeleteDisk)
+	fill(&t.ListDisks, d.ListDisks)
 	c.to = t
 }
 
@@ -243,12 +252,66 @@ func (c *Client) Disconnect(ctx context.Context, id string) error {
 	return c.do(ctx, c.limit(c.to.Disconnect), http.MethodPost, p, nil, http.StatusNoContent, nil)
 }
 
-// machinePath builds a route from a canonical lower-case UUID, so an id can never alter the path.
-func machinePath(id, suffix string) (string, error) {
-	if u, err := uuid.Parse(id); err != nil || u.String() != id {
-		return "", fmt.Errorf("%w: machine id must be a canonical lower-case UUID", ErrBadRequest)
+// Detach is POST /v1/machines/{id}/detach: the runner stops the exam machine (forced off after 30 s) and detaches
+// its disk, also when it is already detached (R71). ErrKindMismatch for a lab, ErrNotFound for an unknown machine.
+func (c *Client) Detach(ctx context.Context, id string) (Disk, error) {
+	var out Detached
+	p, err := machinePath(id, "/detach")
+	if err != nil {
+		return out.Disk, err
 	}
-	return "/v1/machines/" + id + suffix, nil
+	return out.Disk, c.do(ctx, c.limit(c.to.Detach), http.MethodPost, p, nil, http.StatusOK, &out)
+}
+
+// CheckDisk is POST /v1/disks/{id}/check: spec is the checks.Request JSON, and the answer is dojo-check's output as it
+// printed it, at most MaxAnswerBytes, for the caller to parse and trust nothing in.
+func (c *Client) CheckDisk(ctx context.Context, id string, spec []byte) ([]byte, error) {
+	p, err := diskPath(id)
+	if err != nil {
+		return nil, err
+	}
+	if len(spec) == 0 || len(spec) > MaxCheckSpecBytes || !json.Valid(spec) {
+		return nil, fmt.Errorf("%w: check request must be JSON of at most %d bytes", ErrBadRequest, MaxCheckSpecBytes)
+	}
+	var out json.RawMessage
+	if err := c.do(ctx, c.limit(c.to.Check), http.MethodPost, p+"/check", json.RawMessage(spec), http.StatusOK, &out); err != nil {
+		return nil, err
+	}
+	if len(out) > MaxAnswerBytes {
+		return nil, fmt.Errorf("runner POST %s/check: %w", p, ErrResponseTooLarge)
+	}
+	return out, nil
+}
+
+// DeleteDisk is DELETE /v1/disks/{id}: 204 also when nothing was left; ErrInUse while the machine still exists.
+func (c *Client) DeleteDisk(ctx context.Context, id string) error {
+	p, err := diskPath(id)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, c.limit(c.to.DeleteDisk), http.MethodDelete, p, nil, http.StatusNoContent, nil)
+}
+
+// ListDisks is GET /v1/disks: every detached disk of the runner's scope, for the orphan sweep (R82).
+func (c *Client) ListDisks(ctx context.Context) ([]Disk, error) {
+	var out struct {
+		Disks []Disk `json:"disks"`
+	}
+	err := c.do(ctx, c.limit(c.to.ListDisks), http.MethodGet, "/v1/disks", nil, http.StatusOK, &out)
+	return out.Disks, err
+}
+
+// machinePath builds a route from a canonical lower-case UUID, so an id can never alter the path.
+func machinePath(id, suffix string) (string, error) { return idPath("/v1/machines/", id, suffix) }
+
+// diskPath is machinePath for a disk, whose id is its machine's.
+func diskPath(id string) (string, error) { return idPath("/v1/disks/", id, "") }
+
+func idPath(prefix, id, suffix string) (string, error) {
+	if u, err := uuid.Parse(id); err != nil || u.String() != id {
+		return "", fmt.Errorf("%w: id must be a canonical lower-case UUID", ErrBadRequest)
+	}
+	return prefix + id + suffix, nil
 }
 
 func (c *Client) do(ctx context.Context, d time.Duration, method, path string, in any, want int, out any) error {
@@ -292,8 +355,13 @@ func (c *Client) do(ctx context.Context, d time.Duration, method, path string, i
 	}
 	if resp.StatusCode != want {
 		err := statusError(resp.StatusCode)
-		if resp.StatusCode == http.StatusConflict && conflictCode(raw) == "kind_mismatch" {
-			err = ErrKindMismatch
+		if resp.StatusCode == http.StatusConflict {
+			switch conflictCode(raw) {
+			case "kind_mismatch":
+				err = ErrKindMismatch
+			case "in_use":
+				err = ErrInUse
+			}
 		}
 		return fmt.Errorf("runner %s %s: %w (status %d)", method, path, err, resp.StatusCode)
 	}
