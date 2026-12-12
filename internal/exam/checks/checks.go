@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"regexp"
 	"strings"
@@ -138,7 +139,7 @@ func Parse(file string, raw []byte, machineItems []string) (*File, error) {
 		return nil, decodeError(file, raw, err)
 	}
 	var extra yaml.Node
-	if err := dec.Decode(&extra); err == nil {
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: more than one YAML document", file)
 	}
 	is := &issues{file: file}

@@ -4532,7 +4532,7 @@ checks:
 
 | Field | Rule |
 |---|---|
-| `watch` | 0 to 16 paths for defend (R81), each a checkable path (below), distinct. |
+| `watch` | 0 to 16 paths for defend (R81), each a checkable path (below), distinct, none inside another (`/srv/shared` and `/srv/shared/a` are refused: the directory's diff already covers its entries, and the same change would be reported twice). |
 | `checks` | 1 to 64. Every `machine` item of `exam.yaml` has at least one; every check names one. |
 | `id` | `[a-z0-9-]{1,32}`, distinct in the file. |
 | `item` | A `machine` item code of `exam.yaml`. |
@@ -4568,7 +4568,9 @@ sha256 checked, R67) and sends it to `check`; `dojo-check` validates it again:
  "duration_ms": 41}
 ```
 
-`labels` are left out of the request (the API keeps them). `reason` is one of `ok`, `missing`,
+`labels` are left out of the request (the API keeps them). The request's `checks` follow the `checks` row
+above, except that they may be empty (or left out) when `watch` is not: R81's defend step sends `watch` and
+`baseline` only, and its answer has `results: []`. A request with neither is refused. `reason` is one of `ok`, `missing`,
 `wrong_type`, `wrong_owner`, `wrong_group`, `wrong_mode`, `wrong_size`, `wrong_content`, `wrong_target`,
 `not_regular`, `too_large`, `too_many_entries`, `escape` (resolution refused), `loop`, `unreadable`,
 `limit`. `passed` holds exactly when `reason` is `ok`. `changes` lists, per `watch` path in order, at most four
@@ -4590,6 +4592,35 @@ entry named `(a file)`, so the existence checks skip that path, and `dojo-check`
 `(a file)` change per directory and kind, which the parser enforces through the duplicate rule. Request and
 answer are decoded with a key pre-scan: a duplicate key, or a key that is not exactly the lowercase name in
 this section (`VERSION` is refused, not matched), is an error.
+
+The diff (3d) runs after the checks, through R75's reader and on the same run budgets; nothing it reads is
+followed or resolved outside the root. Where the text above is silent:
+
+- Per watch path, the path's own changes come first (`type` alone, else `changed`, `mode`, `owner`), then a
+  watched directory's entries in byte order of name, each the same way; the first four are kept. The slots
+  are taken in byte order of entry names, so a candidate can choose which entries appear (many early names
+  hide a later one), but the directory still reports a change. No (path, kind) is emitted twice, across watch
+  paths too.
+- `owner` covers a changed uid or gid. A directory's own size is not compared.
+- What cannot be observed is reported as a change, never as silence, so hiding a change cannot pass for
+  none: a watch path that is missing (`ENOENT`, `ENOTDIR`) or whose resolution fails (a loop, an escape, any
+  other error) is `removed`, and so is a missing entry. A directory whose entries cannot be listed (over
+  4,096, past the run's 10,000, unreadable) reports its own changes and then `changed` 0, 0 on itself,
+  instead of its entries. A file or symlink whose content cannot be read or digested (over 1 MiB, past the
+  run's 16 MiB, unreadable) is `changed` 0, 0 even at an unchanged size, and so is an entry that cannot be
+  stat'ed; a watched file over 1 MiB whose baseline holds a `sha256` is therefore always reported, so content should not watch one.
+- An entry whose name has no printable form (`(a file)`) is reported without lines (0, 0): the parser
+  cannot tie the replacement name to the entry's baseline lines.
+- A symlink's `size` in the baseline is its target text's length and its `sha256` that text's digest; a
+  different target is `changed` without lines. The target is read with `readlinkat`, never followed.
+- Lines: a file now over 64 KiB is `changed` with 0, 0 without being read. Otherwise the span is the new
+  file's lines between the longest common prefix and the longest common suffix that do not overlap (one
+  pass from each end, linear in the bytes read, at most 64 KiB against the request's baseline). Lines only
+  removed name the line after them, or the last line; an emptied file is 0, 0; equal lines with different
+  bytes (only the final newline changed) name the last line. A baseline without `lines` is compared by size,
+  then digest, and gives 0, 0.
+- The 16 KiB trim is sized with `duration_ms` at 60,000 (the watchdog's bound, also its cap), so the same
+  disk keeps the same changes however long the run took.
 
 **Defend template (R81).** One question per changed `watch` path, in order, up to three:
 

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"regexp"
 	"slices"
 	"strconv"
@@ -105,7 +103,7 @@ func (d *disk) is(n *node, v *checks.Is) string {
 		if r != "" {
 			return r
 		}
-		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != v.SHA256 {
+		if digest(b) != v.SHA256 {
 			return checks.ReasonWrongContent
 		}
 	}

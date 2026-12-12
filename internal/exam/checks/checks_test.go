@@ -68,6 +68,7 @@ func TestParseErrors(t *testing.T) {
 		{"unknown key names the check", rep("label: \"The nightly", "bogus: 1\n    label: \"The nightly"), `check "nightly-on"`},
 		{"unknown key", "checks: []\nnope: 1\n", "nope"},
 		{"two documents", valid + "---\nchecks: []\n", "more than one"},
+		{"broken second document", valid + "---\nchecks: [\n", "more than one"},
 		{"no checks", "checks: []\n", "1 to 64"},
 		{"65 checks", many.String(), "1 to 64"},
 		{"bad id", rep("id: gone", "id: Gone"), "id"},
@@ -119,6 +120,9 @@ func TestParseErrors(t *testing.T) {
 		{"watch outside roots", rep("/srv/shared]", "/usr/bin/x]"), "watch[1]"},
 		{"watch hosts", rep("/srv/shared]", "/etc/hosts]"), "Docker"},
 		{"watch twice", rep("/srv/shared]", "/etc/cups/printers.conf]"), "appears twice"},
+		{"nested watch paths", "watch: [/srv/shared, /srv/shared/a]\n" + one("    path: /etc/a\n    absent: true\n"), "inside watch path"},
+		{"watch inside a later one", "watch: [/srv/shared/a/b, /srv/shared]\n" + one("    path: /etc/a\n    absent: true\n"), "inside watch path"},
+		{"watch without checks", "watch: [/etc/a]\nchecks: []\n", "1 to 64"},
 		{"17 watch paths", "watch: [" + strings.TrimSuffix(strings.Repeat("/etc/a, ", 17), ", ") + "]\n" + one("    path: /etc/a\n    absent: true\n"), "at most 16"},
 	}
 	for _, tt := range tests {

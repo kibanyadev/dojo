@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -457,7 +458,10 @@ func TestExitCodes(t *testing.T) {
 		{"group assertion", `{"version":1,"checks":[{"id":"a","item":"fixes","group":{"name":"lp"}}],"watch":[],"baseline":{}}`, root, 0},
 		{"unit in any", `{"version":1,"checks":[{"id":"a","item":"fixes","any":[{"path":"/etc/x","absent":true},{"unit":{"name":"x.service","enabled":true}}]}],"watch":[],"baseline":{}}`, root, 0},
 		{"owner name", `{"version":1,"checks":[{"id":"a","item":"fixes","path":"/etc/x","is":{"owner":"root"}}],"watch":[],"baseline":{}}`, root, 0},
-		{"watch", `{"version":1,"checks":[{"id":"a","item":"fixes","path":"/etc/motd","is":{"type":"file"}}],"watch":["/etc/motd"],"baseline":{"/etc/motd":{"type":"file","mode":"0644","uid":0,"gid":0,"size":11}}}`, root, 1},
+		{"watch", `{"version":1,"checks":[{"id":"a","item":"fixes","path":"/etc/motd","is":{"type":"file"}}],"watch":["/etc/motd"],"baseline":{"/etc/motd":{"type":"file","mode":"0644","uid":0,"gid":0,"size":11}}}`, root, 0},
+		{"watch only", `{"version":1,"watch":["/etc/motd"],"baseline":{"/etc/motd":{"type":"file","mode":"0644","uid":0,"gid":0,"size":11}}}`, root, 0},
+		{"neither checks nor watch", `{"version":1,"checks":[],"watch":[],"baseline":{}}`, root, 1},
+		{"nested watch", `{"version":1,"watch":["/srv/shared","/srv/shared/a"],"baseline":{"/srv/shared":{"type":"dir","mode":"0755","uid":0,"gid":0,"size":0},"/srv/shared/a":{"type":"file","mode":"0644","uid":0,"gid":0,"size":1}}}`, root, 1},
 		{"no evidence", valid, filepath.Join(root, "none"), 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -467,6 +471,13 @@ func TestExitCodes(t *testing.T) {
 			}
 			if tc.want != 0 && out.Len() != 0 {
 				t.Fatalf("printed %q on a refusal", out.String())
+			}
+			if tc.want == 0 {
+				req, err := checks.ParseRequest([]byte(tc.in))
+				must(t, err)
+				if _, err := checks.ParseAnswer(out.Bytes(), req); err != nil {
+					t.Fatalf("answer refused: %v\n%s", err, out.String())
+				}
 			}
 		})
 	}
@@ -566,5 +577,57 @@ func TestFailedReadCountsBytes(t *testing.T) {
 	}
 	if d.read != 7 {
 		t.Fatalf("counted %d bytes, want 7", d.read)
+	}
+}
+
+// readFile allocates for the file's size, not the 1 MiB cap.
+func TestReadFileAllocatesBySize(t *testing.T) {
+	root, _ := fixture(t)
+	d, err := openDisk(root)
+	must(t, err)
+	defer d.close()
+	n, r := d.lstat("/etc/motd")
+	if r != "" {
+		t.Fatal(r)
+	}
+	defer n.close()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, r := d.readFile(n); r != "" {
+		t.Fatal(r)
+	}
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > 64<<10 {
+		t.Fatalf("allocated %d bytes for an 11-byte file", got)
+	}
+}
+
+// A file that grows after its stat still meets the caps: too_large past 1 MiB, limit past the run's room.
+func TestReadFileGrownAfterStat(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		spent      int
+	}{{"past 1 MiB", checks.ReasonTooLarge, 0}, {"past the run's room", checks.ReasonLimit, maxReadBytes - 100}} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := fixture(t)
+			d, err := openDisk(root)
+			must(t, err)
+			defer d.close()
+			d.read = tc.spent
+			n, r := d.lstat("/etc/motd")
+			if r != "" {
+				t.Fatal(r)
+			}
+			defer n.close()
+			old := sysRead
+			sysRead = func(_ int, p []byte) (int, error) { return len(p), nil }
+			defer func() { sysRead = old }()
+			if _, r := d.readFile(n); r != tc.want {
+				t.Fatalf("reason %q, want %q", r, tc.want)
+			}
+			if d.read > maxReadBytes {
+				t.Fatalf("counted %d bytes, over the run's cap", d.read)
+			}
+		})
 	}
 }

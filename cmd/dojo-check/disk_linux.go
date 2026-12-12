@@ -129,7 +129,8 @@ func (d *disk) open(n *node, flags int) (int, string) {
 	return fd, ""
 }
 
-// readFile reads a regular file of at most 1 MiB within the run's 16 MiB.
+// readFile reads a regular file of at most 1 MiB within the run's 16 MiB, allocating for its size and
+// growing only if it grew since the stat.
 func (d *disk) readFile(n *node) ([]byte, string) {
 	if n.kind() != "file" {
 		return nil, checks.ReasonNotRegular
@@ -143,9 +144,12 @@ func (d *disk) readFile(n *node) ([]byte, string) {
 	}
 	defer closeFD(fd)
 	room := min(maxFileBytes, maxReadBytes-d.read)
-	buf := make([]byte, room+1)
+	buf := make([]byte, min(int(n.st.Size), room)+1)
 	got := 0
-	for got < len(buf) {
+	for got <= room {
+		if got == len(buf) {
+			buf = append(buf, make([]byte, min(len(buf), room+1-len(buf)))...)
+		}
 		k, err := sysRead(fd, buf[got:])
 		if errors.Is(err, unix.EINTR) {
 			continue
@@ -179,6 +183,11 @@ func (d *disk) readDir(n *node) ([]string, string) {
 		return nil, r
 	}
 	defer closeFD(fd)
+	return d.list(fd)
+}
+
+// list reads the names of an open directory under the same caps.
+func (d *disk) list(fd int) ([]string, string) {
 	room := max(0, min(maxDirEntries, maxRunEntries-d.entries))
 	var names []string
 	buf := make([]byte, 8192)

@@ -7,7 +7,7 @@ import (
 )
 
 // validate checks f against the exam's machine items; a request (machineItems nil, request true)
-// carries no labels and is checked for item codes only.
+// carries no labels, is checked for item codes only, and may hold no checks when it has watch paths (R81).
 func (f *File) validate(is *issues, machineItems []string, request bool) {
 	if n := len(f.Watch); n > MaxWatch {
 		is.add("", "watch", "needs at most %d paths, got %d", MaxWatch, n)
@@ -22,9 +22,16 @@ func (f *File) validate(is *issues, machineItems []string, request bool) {
 			is.add("", field, "%q appears twice", p)
 		}
 		seenWatch[p] = true
+		for _, q := range f.Watch {
+			if strings.HasPrefix(p, q+"/") {
+				is.add("", field, "%q is inside watch path %q (watch paths must not nest)", p, q)
+			}
+		}
 	}
-	if n := len(f.Checks); n < 1 || n > MaxChecks {
-		is.add("", "checks", "needs 1 to %d checks, got %d", MaxChecks, len(f.Checks))
+	switch n := len(f.Checks); {
+	case n == 0 && request && len(f.Watch) > 0:
+	case n < 1 || n > MaxChecks:
+		is.add("", "checks", "needs 1 to %d checks, got %d", MaxChecks, n)
 	}
 	machine := map[string]bool{}
 	for _, c := range machineItems {
