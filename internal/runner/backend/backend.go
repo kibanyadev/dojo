@@ -76,10 +76,12 @@ type Disk struct {
 	DetachedAt time.Time
 }
 
-// CheckTimeout is a check's default timeout and MaxCheckSpec the largest request it carries (3.14).
+// CheckTimeout is a check's default timeout, MaxCheckTimeout its cap (kept well under the reaper's 10-minute
+// checker cutoff) and MaxCheckSpec the largest request it carries (3.14).
 const (
-	CheckTimeout = 60 * time.Second
-	MaxCheckSpec = 256 << 10
+	CheckTimeout    = 60 * time.Second
+	MaxCheckTimeout = 5 * time.Minute
+	MaxCheckSpec    = 256 << 10
 )
 
 // CheckRequest is the request JSON for dojo-check; a zero Timeout means CheckTimeout.

@@ -5022,6 +5022,23 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   refused. Afterwards no container, network or volume labeled `checker` is left, and the disk keeps its seven volumes
   and marker; a request `dojo-check` refuses tears down the same way. Checker create to answer took 0.8 s on Docker
   Desktop. `dojo-check`'s own drop to uid 65534 is R75's test, not repeated here.
+- **Built in PR 6b (2026-12-12), the reaper's checker backstop.** `container.Backend.ReapCheckers(ctx, before)` and
+  the reaper's `C` field: every sweep (60 s) removes checkers created more than `reaper.CheckerAge` (10 minutes)
+  ago, a bound a 60 s check never nears, and logs each removal (`checker` name) at warn level; a failure is logged
+  at error level and retried by the next sweep. It selects by labels, never by name alone: a container, network or
+  keys volume must carry this scope and `dojo.kind` `checker`, and its name must be the one its `dojo.machine` label
+  gives (`dojo-m-<uuid>`, keys volume `-keys`), so another scope's checker, an unlabeled object with a checker's
+  name, a lab, an exam machine and a disk's seven evidence volumes and marker (no kind label, other names) are never
+  candidates. The container goes first, forced, then the network and the keys volume through the same
+  `removeChecker` as `CheckDisk`'s teardown. A network or keys volume whose container is gone is reaped by its
+  own age; one whose container is still young is spared, because the network is made seconds before it. An
+  unreadable creation time is never reaped. The sweep runs even when the machine list fails. Unit tests cover the
+  age boundary (exactly 10 minutes stays), scope, labels, a leaked checker of a real detached disk going while that
+  disk's seven evidence volumes and marker stay, partial leftovers and a removal error retried; `CheckDisk` caps a
+  request's timeout at `backend.MaxCheckTimeout` (5 minutes), so a checker's whole life (30 s wait, the check, 30 s
+  teardown) stays under the cutoff, a relation a test pins; the live test (`TestReapLeakedCheckers`) leaks a started checker and a network with a keys volume, shows a
+  young one survives, then that a later cutoff removes exactly those, leaves another scope's volume and the disk's
+  seven volumes and marker, and finds nothing on a second pass.
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.
