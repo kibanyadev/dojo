@@ -30,6 +30,8 @@ type Runner interface {
 	SetKeys(ctx context.Context, id string, keys []string) error
 	Destroy(ctx context.Context, id string) error
 	Disconnect(ctx context.Context, id string) error
+	DeleteDisk(ctx context.Context, id string) error
+	ListDisks(ctx context.Context) ([]runnerapi.Disk, error)
 	Sessions(ctx context.Context) ([]runnerapi.Session, error)
 	Terminal(ctx context.Context, id string, cols, rows int) (*websocket.Conn, error)
 }

@@ -4762,7 +4762,7 @@ object's `defend` is `{"preparing": true}` until the questions exist, and `close
 plus 30 minutes.
 
 **The teardown worker (R82).** Every 60 seconds each API task claims up to 10 due rows with `next_at`
-null or past (`FOR UPDATE SKIP LOCKED`, `next_at = now() + 5 minutes` as the lease), and calls `DELETE
+null or past (`FOR UPDATE SKIP LOCKED`, `next_at = now() + 20 minutes` as the lease, longer than a batch of 10 calls at 90 s), and calls `DELETE
 /v1/disks/{id}` outside the transaction. `204` sets `done_at`; `409 in_use` or a failure adds one to `tries`
 and sets `next_at` to 1, 5, 15 and 60 minutes later, then hourly, never giving up. Once an hour each API task runs the
 orphan sweep (idempotent, so tasks need no coordination): it calls `GET /v1/disks` and, for each disk detached more than an hour ago, inserts a row with
@@ -5061,6 +5061,22 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   line, and the client reads the 409 code (`ErrKindMismatch`, new `ErrInUse`, else `ErrFull`). Route limits 90, 120, 50
   and 10 s, client deadlines 100, 130, 60 and 15 s. The disk id is a canonical UUID like a machine's. Live test
   `TestDiskRoutesOverMutualTLS` calls the four routes on the real runner over mTLS (the disk calls on a real detached disk are PR 5 and 6's tests).
+- **Built in PR 9 (2026-12-12), the teardown worker.** `TeardownWorker` (`internal/server/teardown.go`, queries in
+  `repo/queries/teardown.sql`) starts in `cmd/dojo-api` with the other runner workers (so only when `DOJO_RUNNER_URL`
+  is set) and ticks every 60 seconds. The lease is one statement: due rows (the attempt gone, `voided` or `lost`, or
+  `published` 7 days and 1 hour back with no open appeal; the attempt is read without a lock) ordered by `next_at`,
+  10 at a time, `FOR UPDATE OF tj SKIP LOCKED`, `next_at` set 20 minutes on (longer than 10 calls at 90 s). `DELETE /v1/disks/{id}` runs outside every
+  lock with a 90 second bound; `204` and the runner's 404 (`ErrNotFound`) set `done_at`, anything else, `409 in_use`
+  included, adds a try, records `last_error` (one line, 500 characters, the in-use case as a fixed text) and waits
+  1, 5, 15 and 60 minutes, then 60 minutes for good. A row with `detached_at` null is due like any other, so a void
+  whose machine still runs retries on `in_use` until the destroy ends. The orphan sweep runs in the same loop once an
+  hour (first pass at start): disks detached over an hour ago (a disk with no detach time is skipped) get a row with
+  `attempt_id` null, or a done row is reopened (`done_at`, `next_at`, `last_error` null, `tries` 0); an open row is
+  never touched. A2's attempts list adds a line under the state while the attempt's row is open (`Evidence kept until
+  <published_at + 7 days 1 hour>.`, the pending text before publication, `Evidence is being deleted.` for a void or
+  a loss); A3 (`/flags`) adds a "Kept evidence" section with the open rows of 5 or more tries and the open rows detached
+  over 21 days ago that are not due. `server.Runner` gained `DeleteDisk` and `ListDisks`. The ITs run the worker in
+  the test process and keep the compose API's out with a trigger on `teardown_jobs` for application name `dojo-api`.
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.
