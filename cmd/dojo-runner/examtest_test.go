@@ -313,7 +313,7 @@ func TestExamTestArgs(t *testing.T) {
 		{"no variant", nil, good, "usage"},
 		{"extra arg", []string{"-variant", "d", "x"}, good, "usage"},
 		{"not local", []string{"-variant", "d"}, map[string]string{"DOJO_ENV": "pro", "DOJO_SCOPE": "x"}, "DOJO_ENV=local"},
-		{"missing dir", []string{"-variant", filepath.Join(t.TempDir(), "none")}, good, "no such file"},
+		{"missing dir", []string{"-variant", filepath.Join(t.TempDir(), "none")}, good, "setup.sh"}, // the OS error text differs on Windows,
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
