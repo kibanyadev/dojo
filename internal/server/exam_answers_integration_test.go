@@ -86,8 +86,11 @@ func TestExamAnswerRoutes(t *testing.T) {
 	if code, out := answerCode(ada, "reply", strings.Repeat("a", 20001)); code != 400 || !strings.Contains(out, "bad_request") {
 		t.Fatalf("too long: %d %s", code, out)
 	}
-	if code, _ := answerCode(ada, "brief", strings.Repeat("é", 20000)); code != 200 {
-		t.Fatalf("20000 characters: %d", code)
+	if code, _ := answerCode(ada, "brief", strings.Repeat("é", 12288)); code != 200 {
+		t.Fatalf("24576 bytes: %d", code)
+	}
+	if code, out := answerCode(ada, "brief", strings.Repeat("世", 20000)); code != 400 || !strings.Contains(out, "bad_request") {
+		t.Fatalf("20000 three-byte characters: %d %s", code, out)
 	}
 
 	asOwner(t, "UPDATE exam_attempts SET state = 'paused', paused_at = now() WHERE id = '"+attempt+"'")

@@ -140,7 +140,7 @@ func TestE2EM5bHostedLabsWithGatewayTerminalAndHours(t *testing.T) {
 		for _, kind := range []string{"network", "volume"} {
 			for _, n := range scopeObjects(t, kind) {
 				t.Errorf("%s left behind: %s", kind, n)
-				if id, ok := strings.CutPrefix(strings.TrimSuffix(n, "-state"), "dojo-m-"); ok {
+				if id, ok := machineIDOfObject(n); ok {
 					_ = curlRunner{t: t}.Destroy(context.Background(), id)
 				}
 			}

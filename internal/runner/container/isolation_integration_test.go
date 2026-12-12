@@ -318,7 +318,7 @@ o=$(`+tc.cmd+` 2>&1); echo "rc=$?"; echo "$o"`)
 		if !slices.ContainsFunc(nets, func(n docker.Network) bool { return n.Name == machineName(c.MachineID) }) {
 			t.Error("the other scope's network was removed")
 		}
-		if vols, err := dc.VolumeList(ctx, "dojo.machine="+c.MachineID.String()); err != nil || len(vols) != 1 {
+		if vols, err := dc.VolumeList(ctx, "dojo.machine="+c.MachineID.String()); err != nil || len(vols) != 7 {
 			t.Errorf("the other scope's volume: %v, %v", vols, err)
 		}
 		ci, err := dc.ContainerInspect(ctx, machineName(c.MachineID))

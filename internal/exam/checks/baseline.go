@@ -42,6 +42,14 @@ func ParseBaseline(file string, raw []byte, watch []string) (Baseline, error) {
 		return nil, fmt.Errorf("%s: more than one JSON value", file)
 	}
 	is := &issues{file: file}
+	b.validate(is, watch)
+	if err := is.err(); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func (b Baseline) validate(is *issues, watch []string) {
 	want := map[string]bool{}
 	for _, p := range watch {
 		want[p] = true
@@ -61,10 +69,6 @@ func ParseBaseline(file string, raw []byte, watch []string) (Baseline, error) {
 		}
 		b[p].validate(is, p, true)
 	}
-	if err := is.err(); err != nil {
-		return nil, err
-	}
-	return b, nil
 }
 
 func (e Entry) validate(is *issues, field string, top bool) {
