@@ -321,3 +321,59 @@ func TestSweepAnnouncesOnlySuccessfulDestroys(t *testing.T) {
 		t.Fatalf("OnDestroy = %v, want only %s", got, good.MachineID)
 	}
 }
+
+type fakeCheckers struct {
+	cutoffs []time.Time
+	removed []string
+	err     error
+}
+
+func (f *fakeCheckers) ReapCheckers(_ context.Context, before time.Time) ([]string, error) {
+	f.cutoffs = append(f.cutoffs, before)
+	return f.removed, f.err
+}
+
+// R73: a checker older than ten minutes is removed by every sweep, each removal logged.
+func TestSweepRemovesOldCheckersAndLogsEach(t *testing.T) {
+	var buf bytes.Buffer
+	c := &fakeCheckers{removed: []string{"dojo-m-a", "dojo-m-b"}}
+	r := newReaper(&fakeMachines{}, &buf)
+	r.C = c
+	r.Sweep(context.Background())
+	if len(c.cutoffs) != 1 || !c.cutoffs[0].Equal(epoch.Add(-10*time.Minute)) {
+		t.Fatalf("cutoffs = %v", c.cutoffs)
+	}
+	if out := buf.String(); strings.Count(out, "removed a checker") != 2 || !strings.Contains(out, "dojo-m-a") || !strings.Contains(out, "dojo-m-b") {
+		t.Fatalf("log = %q", out)
+	}
+}
+
+func TestSweepLogsACheckerFailureAndSweepsAgain(t *testing.T) {
+	var buf bytes.Buffer
+	c := &fakeCheckers{err: errors.New("net stuck")}
+	r := newReaper(&fakeMachines{}, &buf)
+	r.C = c
+	r.Sweep(context.Background())
+	r.Sweep(context.Background())
+	if len(c.cutoffs) != 2 || !strings.Contains(buf.String(), "removing checkers failed") || !strings.Contains(buf.String(), "net stuck") {
+		t.Fatalf("cutoffs %v, log %q", c.cutoffs, buf.String())
+	}
+}
+
+func TestSweepRemovesCheckersWhenTheMachineListFails(t *testing.T) {
+	var buf bytes.Buffer
+	c := &fakeCheckers{}
+	r := newReaper(&fakeMachines{listErr: errors.New("down")}, &buf)
+	r.C = c
+	r.Sweep(context.Background())
+	if len(c.cutoffs) != 1 {
+		t.Fatalf("cutoffs = %v", c.cutoffs)
+	}
+}
+
+// A checker lives at most its readiness wait, the longest check and its teardown; the reaper must never meet one alive.
+func TestCheckerAgeOutlivesTheLongestCheck(t *testing.T) {
+	if life := 30*time.Second + backend.MaxCheckTimeout + 30*time.Second; life >= CheckerAge {
+		t.Fatalf("a checker can live %s, too close to CheckerAge %s", life, CheckerAge)
+	}
+}

@@ -41,6 +41,7 @@ type fakeEngine struct {
 	delay     time.Duration // slept in NetworkCreate, so concurrent Creates overlap
 	updates   []updateCall
 	updateErr map[string]error
+	volAt     map[string]string // a volume's CreatedAt when it is not the default
 }
 
 type updateCall struct {
@@ -133,7 +134,7 @@ func (f *fakeEngine) VolumeInspect(_ context.Context, n string) (docker.Volume, 
 	if !f.vols[n] {
 		return docker.Volume{}, &docker.APIError{Status: http.StatusNotFound}
 	}
-	return docker.Volume{Name: n, Labels: f.volLabels[n], CreatedAt: "2026-12-11T09:00:00Z"}, nil
+	return docker.Volume{Name: n, Labels: f.volLabels[n], CreatedAt: f.volCreated(n)}, nil
 }
 
 func (f *fakeEngine) VolumeList(_ context.Context, labels ...string) ([]docker.Volume, error) {
@@ -148,10 +149,17 @@ func (f *fakeEngine) VolumeList(_ context.Context, labels ...string) ([]docker.V
 			match = match && l[k] == v
 		}
 		if match {
-			out = append(out, docker.Volume{Name: n, Labels: l, CreatedAt: "2026-12-11T09:00:00Z"})
+			out = append(out, docker.Volume{Name: n, Labels: l, CreatedAt: f.volCreated(n)})
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeEngine) volCreated(n string) string {
+	if at, ok := f.volAt[n]; ok {
+		return at
+	}
+	return "2026-12-11T09:00:00Z"
 }
 
 func (f *fakeEngine) ContainerStop(_ context.Context, id string) error {
@@ -261,6 +269,9 @@ func (f *fakeEngine) ContainerRemove(ctx context.Context, id string) error {
 	defer f.mu.Unlock()
 	f.log("ctr remove %s", id)
 	if _, ok := f.ctrs[id]; ok {
+		if err := f.removeErr["ctr"]; err != nil {
+			return err
+		}
 		delete(f.ctrs, id)
 		return nil
 	}
@@ -272,8 +283,18 @@ func (f *fakeEngine) ContainerList(_ context.Context, labels ...string) ([]docke
 	defer f.mu.Unlock()
 	f.log("ctr list %s", strings.Join(labels, ","))
 	var out []docker.ListedContainer
+next:
 	for name, c := range f.ctrs {
-		l := docker.ListedContainer{ID: c.ID, Names: []string{"/" + name}, Created: 1796119200, State: "running", Labels: c.Config.Labels}
+		for _, want := range labels {
+			if k, v, _ := strings.Cut(want, "="); c.Config.Labels[k] != v {
+				continue next
+			}
+		}
+		created := int64(1796119200)
+		if at, err := time.Parse(time.RFC3339Nano, c.Created); err == nil {
+			created = at.Unix()
+		}
+		l := docker.ListedContainer{ID: c.ID, Names: []string{"/" + name}, Created: created, State: "running", Labels: c.Config.Labels}
 		l.NetworkSettings.Networks = c.NetworkSettings.Networks
 		out = append(out, l)
 	}
