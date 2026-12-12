@@ -112,6 +112,18 @@ func (a *App) telemetryBegin(name string) bool {
 	return true
 }
 
+type flushDeadlineKey struct{}
+
+// flushContext bounds a flush: the deadline Run set for the whole end of the command if there is
+// one, else telemetryTimeout from now. A canceled command ctx does not cancel it.
+func flushContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	d, ok := ctx.Value(flushDeadlineKey{}).(time.Time)
+	if !ok {
+		d = time.Now().Add(telemetryTimeout)
+	}
+	return context.WithDeadline(context.WithoutCancel(ctx), d)
+}
+
 // telemetryEnd queues the finished command and tries to send. Nothing here fails the command.
 func (a *App) telemetryEnd(ctx context.Context, name string, took time.Duration, runErr error) {
 	if !a.telemetryActive() { // re-checked: the command itself (login) may have switched it off
@@ -156,7 +168,7 @@ func (a *App) flushTelemetry(ctx context.Context, q state.Queue) {
 	q.RetryAfter = time.Time{}
 	api := a.telemetryAPI()
 	token, _ := state.LoadToken()
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), telemetryTimeout)
+	fctx, cancel := flushContext(ctx)
 	defer cancel()
 	for len(q.Events) > 0 {
 		n := min(telemetryBatch, len(q.Events))

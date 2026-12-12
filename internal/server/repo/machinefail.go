@@ -17,8 +17,8 @@ const MaxMachineTries = 2
 
 // guardedMachine runs one guarded update on the row a worker read (state, step and runner_id unchanged) and
 // sends the owner's event in the same transaction: `event: machine` for a lab, `event: exam` for an exam machine.
-// It reports whether the guard held. An update that ends an exam machine (ends) locks the attempt first, the order
-// of every exam transaction (attempt, then machine), and puts an attempt that was preparing back to preflight in the
+// It reports whether the guard held. An update that ends an exam machine (ends) locks the learner (KEY SHARE) and then
+// the attempt, the order of every exam transaction (#422), and puts an attempt that was preparing back to preflight in the
 // same transaction (R50): the clock never started, so nothing counts.
 func (s *Store) guardedMachine(ctx context.Context, l MachineLease, sql string, newState string, ends bool, args ...any) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
@@ -28,12 +28,14 @@ func (s *Store) guardedMachine(ctx context.Context, l MachineLease, sql string, 
 	defer func() { _ = tx.Rollback(ctx) }()
 	attemptState := "preparing"
 	if ends && l.AttemptID.Valid {
-		err := tx.QueryRow(ctx, `SELECT state FROM exam_attempts WHERE id = $1 FOR UPDATE`, l.AttemptID).Scan(&attemptState)
-		if errors.Is(err, pgx.ErrNoRows) {
-			attemptState = "" // a canceled attempt: its row is gone and the machine row is all that is left
-		} else if err != nil {
-			return false, fmt.Errorf("lock attempt: %w", err)
+		state, ok, err := lockExamAttempt(ctx, tx, l.LearnerID, l.AttemptID)
+		if err != nil {
+			return false, err
 		}
+		if !ok {
+			state = "" // a canceled attempt or a deleted learner: the machine row is all that is left, if any
+		}
+		attemptState = state
 	}
 	var owner pgtype.UUID
 	err = tx.QueryRow(ctx, sql, append([]any{l.ID, l.State, l.Step, l.RunnerID}, args...)...).Scan(&owner)

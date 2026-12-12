@@ -116,19 +116,42 @@ func (s *Store) RunMachineTimers(ctx context.Context, limit int) ([]TimerEnding,
 	return out, errors.Join(errs...)
 }
 
-// stopExamRows is a stopping timer for exam machines. The rows' attempts are locked first, in id order, and only
-// rows whose attempt was locked are moved: the lock order of every exam transaction is attempt, then machine. An
-// attempt that was preparing goes back to preflight in the same transaction (R50); another state (a running
-// attempt whose machine expired) is left for the sweeper (R68).
+// stopExamRows is a stopping timer for exam machines. The learners of the due rows are locked first (KEY SHARE, in id
+// order), then their attempts in id order, and only rows whose attempt was locked are moved: the lock order of every
+// exam transaction is learner, attempt, machine (#422). An attempt that was preparing goes back to preflight in the
+// same transaction (R50); another state (a running attempt whose machine expired) is left for the sweeper (R68).
 func (s *Store) stopExamRows(ctx context.Context, t machineTimer, limit int) ([]TimerEnding, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	due := `SELECT attempt_id FROM machines WHERE kind = 'exam' AND learner_id IS NOT NULL AND attempt_id IS NOT NULL AND ` + t.stopWhere + `
-    ORDER BY created_at, id LIMIT $1`
-	rows, err := tx.Query(ctx, `SELECT id, state FROM exam_attempts WHERE id IN (`+due+`) ORDER BY id FOR UPDATE`, limit)
+	due, err := tx.Query(ctx, `SELECT learner_id, attempt_id FROM machines WHERE kind = 'exam' AND learner_id IS NOT NULL AND attempt_id IS NOT NULL AND `+t.stopWhere+`
+    ORDER BY created_at, id LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("find due: %w", err)
+	}
+	var dueLearners, dueAttempts []pgtype.UUID
+	for due.Next() {
+		var l, a pgtype.UUID
+		if err := due.Scan(&l, &a); err != nil {
+			due.Close()
+			return nil, fmt.Errorf("find due: %w", err)
+		}
+		dueLearners, dueAttempts = append(dueLearners, l), append(dueAttempts, a)
+	}
+	due.Close()
+	if err := due.Err(); err != nil {
+		return nil, fmt.Errorf("find due: %w", err)
+	}
+	if len(dueAttempts) == 0 {
+		return nil, nil
+	}
+	learners, err := lockLearnersShared(ctx, tx, dueLearners)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT id, state FROM exam_attempts WHERE id = ANY($1::uuid[]) AND learner_id = ANY($2::uuid[]) ORDER BY id FOR UPDATE`, dueAttempts, learners)
 	if err != nil {
 		return nil, fmt.Errorf("lock attempts: %w", err)
 	}

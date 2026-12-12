@@ -3851,9 +3851,10 @@ of R10.
 Reaching `ready` sets `ready_at` and `expires_at` (`ready_at` plus 30 minutes, R55) and sends `event:
 exam`, not `lab.started`: the 3.8 lab events are for tickets. An exam row entering `stopping`, `failed` or
 `destroyed` with any `end_reason` but `canceled` and `voided` while its attempt is `preparing` moves the attempt to
-`preflight` in the same transaction (R50). Lock order for every exam transaction (publish, void, submit, the sweeper, the worker): the learner row, then the attempt row, then the machine row; the R50 path locks the attempt before the machine, as `void_attempt` and the submit transaction do. The session opens (`OpenHostedSession`, for a lab and for an exam machine) and the scoring write (`FinishExamScore`) take the learner `FOR KEY SHARE` first, because `delete_learner` holds the learner and then deletes the attempts and machines (#361); each has an integration test against a held `delete_learner` transaction. Two paths still lock the attempt first, `guardedMachine` (timers) and `LoseMachines` (reconciler); they are tracked in #422. The 3.11 timers
+`preflight` in the same transaction (R50). Lock order for every exam transaction (publish, void, submit, the sweeper, the worker): the learner row, then the attempt row, then the machine row; the R50 path locks the attempt before the machine, as `void_attempt` and the submit transaction do. The session opens (`OpenHostedSession`, for a lab and for an exam machine) and the scoring write (`FinishExamScore`) take the learner `FOR KEY SHARE` first, because `delete_learner` holds the learner and then deletes the attempts and machines (#361); each has an integration test against a held `delete_learner` transaction. The 3.11 timers
 add: an `exam` row past `expires_at` moves to `stopping` with `expired`; the idle step of the activity
 poll and the quota timer skip `exam` rows (R55).
+The exam timers, `guardedMachine` (a write that ends an exam machine), `LoseMachines` (the reconciler) and the browser terminal take the learner `FOR KEY SHARE` first (#422); a batch locks its learners in id order, then its attempts in id order, then the machines.
 
 **Flags (seeded by 00038 and 00039).** Read fresh where used; a missing or malformed value reads as 0 or
 closed, except `pass_review_required`, which reads as `true`.
