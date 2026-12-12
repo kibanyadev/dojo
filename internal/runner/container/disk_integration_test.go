@@ -243,6 +243,45 @@ func TestInsideRunnerDisks(t *testing.T) {
 		}
 	})
 
+	t.Run("a detached disk refuses Create and a foreign volume refuses DeleteDisk", func(t *testing.T) {
+		inst, name := create()
+		if err := be.Stop(ctx, inst); err != nil {
+			t.Fatal(err)
+		}
+		d, err := be.DetachDisk(ctx, inst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := be.Destroy(ctx, inst); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := be.Create(ctx, backend.Spec{ID: inst.MachineID, Kind: backend.KindExam}); !errors.Is(err, backend.ErrDiskDetached) {
+			t.Fatalf("Create over a detached disk = %v", err)
+		}
+		if vols := volumesOf(ctx, t, dc, inst.MachineID); len(vols) != 8 {
+			t.Fatalf("after the refused Create: %d volumes, want 7 and the marker", len(vols))
+		}
+		etc := volumeName(name, "/etc")
+		if err := dc.VolumeRemove(ctx, etc); err != nil {
+			t.Fatal(err)
+		}
+		if err := dc.VolumeCreate(ctx, etc, map[string]string{"dojo.scope": scope + "-other", "dojo.machine": inst.MachineID.String(), "dojo.path": "/etc"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := be.DeleteDisk(ctx, d); !errors.Is(err, ErrForeign) {
+			t.Fatalf("DeleteDisk with a foreign volume = %v", err)
+		}
+		if n := len(volumesOf(ctx, t, dc, inst.MachineID)); n != 8 {
+			t.Fatalf("after the refused DeleteDisk: %d volumes, want 8", n)
+		}
+		if err := dc.VolumeRemove(ctx, etc); err != nil {
+			t.Fatal(err)
+		}
+		if err := be.DeleteDisk(ctx, d); err != nil {
+			t.Fatalf("DeleteDisk after the foreign volume went: %v", err)
+		}
+	})
+
 	t.Run("a machine never detached loses its volumes on Destroy", func(t *testing.T) {
 		inst, _ := create()
 		if err := be.DeleteDisk(ctx, backend.Disk{ID: inst.MachineID.String()}); !errors.Is(err, backend.ErrInUse) {

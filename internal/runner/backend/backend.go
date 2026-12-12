@@ -25,6 +25,9 @@ const StopGrace = 30 * time.Second
 // ErrKindMismatch is returned by Create when a machine already runs under the id with another kind.
 var ErrKindMismatch = errors.New("backend: a machine of another kind exists under this id")
 
+// ErrDiskDetached is returned by Create when a detached disk exists under the id: its volumes would be mounted writable.
+var ErrDiskDetached = errors.New("backend: a detached disk exists under this id")
+
 // Kinds of machine: a lab for an item, an exam machine for an attempt (R51).
 const (
 	KindLab  = "lab"
