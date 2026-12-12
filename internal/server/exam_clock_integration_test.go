@@ -52,7 +52,7 @@ func TestExamPollOpensTheSessionAndStartsTheClock(t *testing.T) {
 		{ID: runner, Sessions: 1, FirstSessionAt: first, LastActivityAt: ts(-60)},
 		{ID: bobRunner, Sessions: 1, FirstSessionAt: first, LastActivityAt: ts(-60)}}}
 	p := activityPoller(t, rn)
-	if res, err := p.Poll(context.Background()); err != nil || res.Opened != 2 {
+	if res, err := pollRan(t, p); err != nil || res.Opened != 2 {
 		t.Fatalf("poll: %+v %v", res, err)
 	}
 	if got := dbq(t, "SELECT state||'|'||(quota_ends_at IS NULL)||'|'||(last_activity_at IS NOT NULL) FROM machines WHERE id = '"+machine+"'"); got != "running|true|true" {
@@ -71,7 +71,7 @@ func TestExamPollOpensTheSessionAndStartsTheClock(t *testing.T) {
 	// Another report changes neither the clock nor the session.
 	before := dbq(t, "SELECT started_at||'|'||deadline FROM exam_attempts WHERE id = '"+attempt+"'")
 	rn.out[0].LastActivityAt = ts(-5)
-	if _, err := p.Poll(context.Background()); err != nil {
+	if _, err := pollRan(t, p); err != nil {
 		t.Fatal(err)
 	}
 	if got := dbq(t, "SELECT started_at||'|'||deadline FROM exam_attempts WHERE id = '"+attempt+"'"); got != before {
@@ -101,7 +101,7 @@ func TestExamPollKeepsARunningClockAndIgnoresAPausedOne(t *testing.T) {
 	asOwner(t, "UPDATE exam_attempts SET state = 'running', started_at = now() - interval '10 minutes', deadline = now() + interval '170 minutes' WHERE id = '"+attempt+"'")
 	before := dbq(t, "SELECT started_at||'|'||deadline FROM exam_attempts WHERE id = '"+attempt+"'")
 	rn := &sessionsRunner{out: []runnerapi.Session{{ID: runner, Sessions: 1, FirstSessionAt: ts(-30), LastActivityAt: ts(-30)}}}
-	if _, err := activityPoller(t, rn).Poll(context.Background()); err != nil {
+	if _, err := pollRan(t, activityPoller(t, rn)); err != nil {
 		t.Fatal(err)
 	}
 	if got := dbq(t, "SELECT state FROM machines WHERE id = '"+machine+"'"); got != "running" {
@@ -121,13 +121,13 @@ func TestExamMachineIsNeverStoppedForIdleOrQuota(t *testing.T) {
 	t.Cleanup(func() { asOwner(t, "UPDATE system_flags SET value = '"+was+"'::jsonb WHERE key = 'free_hosted_h'") })
 	rn := &sessionsRunner{out: []runnerapi.Session{{ID: runner, Sessions: 1, FirstSessionAt: ts(-30), LastActivityAt: ts(-30)}}}
 	p := activityPoller(t, rn)
-	if _, err := p.Poll(context.Background()); err != nil {
+	if _, err := pollRan(t, p); err != nil {
 		t.Fatal(err)
 	}
 	asOwner(t, "UPDATE machines SET last_activity_at = now() - interval '2 hours' WHERE id = '"+machine+"'")
 	asOwner(t, "UPDATE hosted_sessions SET started_at = now() - interval '5 hours' WHERE machine_id = '"+machine+"'")
 	rn.out = nil
-	res, err := p.Poll(context.Background())
+	res, err := pollRan(t, p)
 	if err != nil || res.Idle != 0 {
 		t.Fatalf("idle: %+v %v", res, err)
 	}
