@@ -202,6 +202,7 @@ type ExamAttempt struct {
 	RetryAfter        pgtype.Timestamptz
 	VoidedAt          pgtype.Timestamptz
 	LostAt            pgtype.Timestamptz
+	DefendOpenedAt    pgtype.Timestamptz
 }
 
 type ExamAttemptRubric struct {
