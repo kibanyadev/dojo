@@ -302,8 +302,13 @@ func TestDestroy(t *testing.T) {
 	if err := b.Destroy(context.Background(), inst); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ctr inspect " + name, "net disconnect " + name + " runnerself", "ctr remove " + name, "net remove " + name, "vol inspect " + name + "-disk", "vol remove " + name + "-state"}
-	for _, p := range []string{"etc", "var", "srv", "home", "root", "opt", "usr-local"} {
+	want := []string{"ctr inspect " + name, "net disconnect " + name + " runnerself", "ctr remove " + name, "net remove " + name, "vol inspect " + name + "-disk", "vol inspect " + name + "-state"}
+	paths := []string{"etc", "var", "srv", "home", "root", "opt", "usr-local"}
+	for _, p := range paths {
+		want = append(want, "vol inspect "+name+"-"+p)
+	}
+	want = append(want, "vol remove "+name+"-state")
+	for _, p := range paths {
 		want = append(want, "vol remove "+name+"-"+p)
 	}
 	if strings.Join(e.calls, "|") != strings.Join(want, "|") {
@@ -520,7 +525,9 @@ func TestDeleteDisk(t *testing.T) {
 		t.Fatalf("DeleteDisk of a bad id = %v", err)
 	}
 	// A machine never detached: its leftovers go once the container is gone.
-	e.vols[name+"-etc"], e.vols[name+"-state"] = true, true
+	own := map[string]string{"dojo.scope": "dojo-it", "dojo.machine": inst.MachineID.String()}
+	e.vols[name+"-etc"], e.volLabels[name+"-etc"] = true, map[string]string{"dojo.scope": "dojo-it", "dojo.machine": inst.MachineID.String(), "dojo.path": "/etc"}
+	e.vols[name+"-state"], e.volLabels[name+"-state"] = true, own
 	if err := b.DeleteDisk(ctx, disk); err != nil || len(e.vols) != 0 {
 		t.Fatalf("DeleteDisk of leftovers = %v, vols %v", err, e.vols)
 	}
@@ -623,7 +630,7 @@ func TestDestroyChecksTheScope(t *testing.T) {
 	}
 	// Not found is done, and still clears a network and volume an earlier attempt left.
 	id2 := uuid.New()
-	e.vols[machineName(id2)+"-state"] = true
+	e.vols[machineName(id2)+"-state"], e.volLabels[machineName(id2)+"-state"] = true, map[string]string{"dojo.scope": "dojo-it", "dojo.machine": id2.String()}
 	if err := b.Destroy(context.Background(), backend.Instance{MachineID: id2}); err != nil || len(e.vols) != 0 {
 		t.Fatalf("Destroy of a missing container = %v, vols %v", err, e.vols)
 	}
