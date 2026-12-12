@@ -123,6 +123,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	record := a.telemetryBegin(name)
 	t0 := a.now()
 	err := a.run(ctx, args)
+	ctx = context.WithValue(ctx, flushDeadlineKey{}, time.Now().Add(telemetryTimeout))
 	if record {
 		a.telemetryEnd(ctx, name, a.now().Sub(t0), err)
 	}

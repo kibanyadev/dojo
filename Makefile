@@ -1,4 +1,4 @@
-.PHONY: build verify lint test test-integration e2e vuln tools sqlc sqlc-check dev down prune flag admin-bootstrap catalog-load
+.PHONY: build verify lint test test-dojo-check test-integration e2e vuln tools sqlc sqlc-check dev down prune flag admin-bootstrap catalog-load
 
 # Pinned tool versions, installed into the repo (never a shared bin) so the local gate and CI
 # run exactly the same ones. They are built for this machine; GOOS only changes what they check.
@@ -75,6 +75,13 @@ lint: $(GOLANGCI_LINT)
 
 test:
 	go test -race -count=1 -cover ./...
+
+# Needs Docker. dojo-check's Linux tests as root in the Debian golang image, so the privilege drop runs
+# (R75); DAC_READ_SEARCH is the one capability it keeps, which Docker does not grant by default.
+DOJO_CHECK_TEST_IMAGE := golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+test-dojo-check:
+	docker run --rm --cap-add DAC_READ_SEARCH -v "$(CURDIR)":/src -w /src -e GOFLAGS=-buildvcs=false \
+		$(DOJO_CHECK_TEST_IMAGE) go test -race -count=1 ./cmd/dojo-check/... ./internal/exam/checks/...
 
 # Needs Docker. Starts the stack from a clean state, tests it, and always tears it down.
 # -p 1: the packages share one database (the operators table is global), so they run one at a time.
