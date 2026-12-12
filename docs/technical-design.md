@@ -5047,6 +5047,14 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   exists for the id, and with `ErrForeign` when the marker is another scope's or machine's, before it sweeps or
   makes anything. The probe's `dojo.machine` label is now its own name instead of `probe`, so its cleanup passes the
   same check.
+- **Built in fix #451 (2026-12-12), checker teardown without the reaper.** `removeChecker` retries a transient
+  `ContainerInspect` (three tries) and removes nothing until the container's scope and `dojo.kind=checker` labels
+  were read or the container is gone; a persistent error is returned for the reaper. Each step has its own bounded
+  context and the container goes first, so a stalled `NetworkDisconnect` (5 s) cannot starve a removal. The
+  per-id lock waits on a channel (`lockCtx`), so a canceled `CheckDisk` returns `ctx.Err()` and makes nothing; Create,
+  Stop, DetachDisk, DeleteDisk and Destroy use the same wait. The backend keeps the names of the checkers it runs
+  (registered before the network is made, forgotten after teardown) and `ReapCheckers` skips them at any age,
+  so a wall-clock jump cannot reap a live check; a checker leaked by a crashed runner is not registered and still goes.
 ||||||| a94f19c
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the

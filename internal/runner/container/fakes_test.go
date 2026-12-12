@@ -21,27 +21,29 @@ import (
 
 // fakeEngine is an in-memory Docker: it keeps the objects it was asked to make and logs every call.
 type fakeEngine struct {
-	mu        sync.Mutex
-	calls     []string
-	nets      []docker.Network
-	vols      map[string]bool
-	volLabels map[string]map[string]string
-	stopErr   error
-	ctrs      map[string]*docker.ContainerInfo
-	specs     []docker.MachineSpec
-	checkers  []docker.CheckerSpec
-	probes    map[string]bool // containers created with a Cmd: they run it and exit
-	archives  map[string][]byte
-	failNet   []error // returned by successive NetworkCreate calls before one succeeds
-	failStart error
-	exitCode  int // exit code a started container with a Cmd reports
-	removeErr map[string]error
-	onStart   func()        // runs when a container starts, before it is marked running
-	onVolRm   func(string)  // runs at the start of VolumeRemove, outside the fake's lock
-	delay     time.Duration // slept in NetworkCreate, so concurrent Creates overlap
-	updates   []updateCall
-	updateErr map[string]error
-	volAt     map[string]string // a volume's CreatedAt when it is not the default
+	mu              sync.Mutex
+	calls           []string
+	nets            []docker.Network
+	vols            map[string]bool
+	volLabels       map[string]map[string]string
+	stopErr         error
+	ctrs            map[string]*docker.ContainerInfo
+	specs           []docker.MachineSpec
+	checkers        []docker.CheckerSpec
+	probes          map[string]bool // containers created with a Cmd: they run it and exit
+	archives        map[string][]byte
+	failNet         []error // returned by successive NetworkCreate calls before one succeeds
+	failStart       error
+	exitCode        int // exit code a started container with a Cmd reports
+	removeErr       map[string]error
+	onStart         func()        // runs when a container starts, before it is marked running
+	onVolRm         func(string)  // runs at the start of VolumeRemove, outside the fake's lock
+	delay           time.Duration // slept in NetworkCreate, so concurrent Creates overlap
+	updates         []updateCall
+	updateErr       map[string]error
+	volAt           map[string]string // a volume's CreatedAt when it is not the default
+	inspectErrs     []error           // returned by successive ContainerInspect calls before one succeeds
+	stallDisconnect bool              // NetworkDisconnect blocks until its context ends
 }
 
 type updateCall struct {
@@ -93,6 +95,10 @@ func (f *fakeEngine) NetworkConnect(_ context.Context, n, c string) error {
 }
 
 func (f *fakeEngine) NetworkDisconnect(ctx context.Context, n, c string) error {
+	if f.stallDisconnect {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -255,6 +261,11 @@ func (f *fakeEngine) ContainerInspect(_ context.Context, id string) (docker.Cont
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log("ctr inspect %s", id)
+	if len(f.inspectErrs) > 0 {
+		e := f.inspectErrs[0]
+		f.inspectErrs = f.inspectErrs[1:]
+		return docker.ContainerInfo{}, e
+	}
 	if c, ok := f.ctrs[id]; ok {
 		return *c, nil
 	}

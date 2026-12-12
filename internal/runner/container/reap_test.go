@@ -215,3 +215,23 @@ type listFails struct{ *fakeEngine }
 func (listFails) ContainerList(context.Context, ...string) ([]docker.ListedContainer, error) {
 	return nil, errList
 }
+
+func TestReapCheckersSparesALiveCheckerOfThisRunnerHoweverOld(t *testing.T) {
+	e := newFake()
+	b := newTestBackend(t, e, okCtl())
+	live := plant(e, "dojo-it", "cnv", 3*time.Hour)
+	leaked := plant(e, "dojo-it", "cnv", 3*time.Hour)
+	b.liveMu.Lock()
+	b.liveCheckers[live] = struct{}{}
+	b.liveMu.Unlock()
+	got, err := reap(t, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != leaked {
+		t.Fatalf("removed %v, want only %s", got, leaked)
+	}
+	if _, ok := e.ctrs[live]; !ok || len(leftovers(e)) != 3 {
+		t.Fatalf("the live checker was touched: %v", leftovers(e))
+	}
+}
