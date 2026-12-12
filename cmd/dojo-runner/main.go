@@ -27,7 +27,7 @@ import (
 // apiWriteTimeout is the create route's 150 s plus a margin for the answer.
 const apiWriteTimeout = routes.CreateTimeout + 15*time.Second
 
-const usage = "usage: dojo-runner serve|healthcheck|certs"
+const usage = "usage: dojo-runner serve|healthcheck|certs|exam-test"
 
 type config struct {
 	Env     string
@@ -52,6 +52,9 @@ func main() {
 func run(args []string, getenv func(string) string) error {
 	if len(args) > 0 && args[0] == "certs" {
 		return certs(args[1:], os.Stdout, os.Chown)
+	}
+	if len(args) > 0 && args[0] == "exam-test" {
+		return examTest(args[1:], getenv, os.Stdout)
 	}
 	if len(args) != 1 {
 		return errors.New(usage)
