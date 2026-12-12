@@ -219,6 +219,9 @@ func (v *User) validate(is *issues, id, f string) {
 		}
 	}
 	checkNames(is, id, f+"groups", v.Groups)
+	if v.Exists != nil && !*v.Exists && (v.Shell != "" || v.Home != "" || v.Groups != nil || v.Locked != nil) {
+		is.add(id, f+"exists", "false takes no other field")
+	}
 }
 
 func (v *Group) validate(is *issues, id, f string) {
@@ -226,6 +229,9 @@ func (v *Group) validate(is *issues, id, f string) {
 		is.add(id, f+"name", "%q is not a group name", v.Name)
 	}
 	checkNames(is, id, f+"members", v.Members)
+	if v.Exists != nil && !*v.Exists && v.Members != nil {
+		is.add(id, f+"exists", "false takes no other field")
+	}
 }
 
 func (v *Unit) validate(is *issues, id, f string) {

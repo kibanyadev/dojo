@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/kibanyadev/dojo/cmd/dojo-check/internal/drop"
@@ -93,33 +92,11 @@ func run(stdin io.Reader, stdout, stderr io.Writer, root string, start time.Time
 	return exitOK
 }
 
-// supported refuses what a later PR builds: the guest's accounts (owner and group names, user, group, unit)
-// and the diff, so a request never gets an empty changes list for a watch it did not read.
+// supported refuses what a later PR builds: the diff, so a request never gets an empty changes list for a
+// watch it did not read.
 func supported(req *checks.Request) error {
 	if len(req.Watch) > 0 {
 		return errors.New("watch paths are not supported yet")
 	}
-	for _, c := range req.Checks {
-		alts := c.Any
-		if alts == nil {
-			alts = []checks.Assertion{c.Assertion}
-		}
-		for _, a := range alts {
-			if a.User != nil || a.Group != nil || a.Unit != nil {
-				return fmt.Errorf("check %s: user, group and unit assertions are not supported yet", c.ID)
-			}
-			if a.Is != nil && (!numeric(a.Is.Owner) || !numeric(a.Is.Group)) {
-				return fmt.Errorf("check %s: owner and group names are not supported yet", c.ID)
-			}
-		}
-	}
 	return nil
-}
-
-func numeric(s string) bool {
-	if s == "" {
-		return true
-	}
-	_, err := strconv.ParseUint(s, 10, 64)
-	return err == nil
 }
