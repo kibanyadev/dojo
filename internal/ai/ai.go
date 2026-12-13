@@ -24,6 +24,8 @@ var (
 	ErrInputTooLarge = errors.New("ai: input over the token cap")
 	// ErrInvalidReply means the model's reply broke the strict schema.
 	ErrInvalidReply = errors.New("ai: invalid reply")
+	// ErrReviewsPaused means ai_reviews_enabled is off: an exam score waits for it without counting a try (R80).
+	ErrReviewsPaused = errors.New("ai: reviews are paused")
 )
 
 // SystemPrompt holds the rules. The learner's text never reaches it.

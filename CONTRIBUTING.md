@@ -59,9 +59,10 @@ table PR adds its grant rows (allowed and refused) to `grantCases` in `internal/
   stack run `make flag KEY=pass_review_required VALUE=false` to see a pass published. `min_cli_version` (default
   `"0.0.0"`) is the version `dojo exam check` must meet; it is not on A3 and `make flag` takes only booleans
   and integers, so set it in SQL. `make flag` bypasses the A3 limits, so keep the slot and pool order yourself.
-- The API scores submitted exams with the scorer named by `DOJO_EXAM_SCORER`. The only value is `standin` (also the
-  default, and what compose sets): a deterministic scorer that the API accepts only when `DOJO_ENV=local`. Any other
-  value stops the API at start with an error; the real checker arrives with M6b.
+- The API scores submitted exams with the scorer named by `DOJO_EXAM_SCORER`. `checker` is the default: machine items
+  go through the runner's check on the attempt's evidence disk and rubric items through the review adapter. `standin`
+  (what compose sets) is a deterministic scorer that the API accepts only when `DOJO_ENV=local`. Any other value stops
+  the API at start with an error.
 - The operator service (`cmd/dojo-admin`, code in `internal/admin/`, ADR 0002) is the `admin` compose service,
   published only on `127.0.0.1:8090` and never behind Caddy. It answers only requests whose `Host` is
   `127.0.0.1:8090` (421 otherwise); set `ADMIN_PORT` to move the host port. `make dev` and

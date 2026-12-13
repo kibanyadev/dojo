@@ -18,11 +18,15 @@ type Attempt struct {
 	Rubrics                          map[string][]Criterion
 	Answers                          map[string]string
 	Bundle                           Bundle
+	DiskID                           string // the attempt's detached evidence disk; empty when none
 	Machine                          *Machine
 }
 
 // Item is one scored item of the exam.
-type Item struct{ Code, Kind, Part, Title string }
+type Item struct {
+	Code, Kind, Part, Title string
+	Message                 string // the message of the item's part, the review prompt of a rubric item (R80)
+}
 
 // Criterion is one line of a rubric item's rubric.
 type Criterion struct {

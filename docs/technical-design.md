@@ -5166,6 +5166,25 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   (was `maxCriterionID`; `criterionRE` is now built from it): 14,851 estimated tokens, under 15,000; a second test checks the 1,800 byte wrapper allowance against the
   real `SystemPrompt` and message frame. `CountReviewCallsToday` adds `AND item_id NOT LIKE 'exam:%'` and an IT inserts exam rows
   that do not count. PR 14 keeps the checker scorer, `rubric_result`, the paused path and the exam `ai_reviews` writes.
+- **Built in PR 14 (2026-12-13), the checker scorer.** `server.CheckerScorer` (`internal/server/examchecker.go`) is the `checker`
+  scorer; `ParseExamScorer` now takes it and returns it for an empty or `checker` value (the default), and `standin` is still
+  refused unless `DOJO_ENV=local`. One `CheckDisk` call carries every check of the bundle's `checks.yaml` with no watch paths and
+  an empty baseline (the bundle is opened by `openExamBundle`, shared with the defend step); each machine item passes when all
+  its checks do, takes its labels from the file into `internal_output` (one JSON line per check) and the two summaries of R79. A
+  runner failure, a `404` disk, an answer `ParseAnswer` refuses or a machine item with no check fails the whole `Score`. Each
+  rubric item goes through `score.RubricItem`, now shared with the stand-in: it writes `{"criteria": [{id, text, required, met,
+  evidence}]}`, skips the call for an empty answer and fails the item (not the Score) over the input cap. `score.Attempt` gains
+  `DiskID`, the attempt's detached `teardown_jobs.resource_id`, read with the attempt. Each adapter call is written to
+  `ai_reviews` by `Store.RecordExamReview` (`item_id` `exam:<variant id>:<item code>`, `submit_count` 1, learner and org read from
+  the attempt) as it happens, so a Score that fails later still records what it spent; a failed write is logged and never fails
+  the Score. While `ai_reviews_enabled` is off, `Score` answers `ai.ErrReviewsPaused` before any runner or adapter call, and only
+  when some rubric item has an answer to review; the worker then calls `Store.DeferExamScore`, which moves `score_next_at` 15
+  minutes on and leaves `score_tries` alone. The stand-in does not read the flag. Compose keeps `DOJO_EXAM_SCORER=standin` (the
+  M6a ITs need its machine result) and `compose.it.yaml` pins it; the checker is tested in process: the fixture variant's
+  solution and its wrong fix on a real exam machine, a detached disk and the real checker through the runner, the `404`
+  retry, the paused path and the exam rows of `ai_reviews` that the daily count ignores. The review prompt is the part's message: `score.Item.Message` is filled from the snapshot's
+  `variant.parts` by the item's part. The flag is read again before each rubric item's call, so a pause taken during the machine
+  check stops further calls (within the flag's 30 second cache, as for written work). An answered rubric item with no part message fails the whole `Score` rather than send an empty prompt. Deviation: `ParseExamScorer` gained the `*CheckerScorer` parameter.
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.

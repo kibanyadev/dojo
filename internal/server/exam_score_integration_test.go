@@ -291,13 +291,19 @@ func (m memBundles) Get(context.Context, string, int64) ([]byte, error) { return
 // scoreSeedWithBundle seeds a submitted attempt whose snapshot points at the fixture variant's real bundle and authored questions.
 func scoreSeedWithBundle(t *testing.T, l string) (string, memBundles) {
 	t.Helper()
+	return scoreSeedWithBundleAnswers(t, l, nil)
+}
+
+// scoreSeedWithBundleAnswers is scoreSeedWithBundle with the attempt's saved answers.
+func scoreSeedWithBundleAnswers(t *testing.T, l string, answers map[string]string) (string, memBundles) {
+	t.Helper()
 	b, err := catalog.BuildExamBundle(os.DirFS("../catalog/testdata/catalog"), "support-l1/day-01")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cols := "'et-role/day-01', '{\"items\":[{\"code\":\"fixes\",\"kind\":\"machine\"},{\"code\":\"reply\",\"kind\":\"rubric\"},{\"code\":\"brief\",\"kind\":\"rubric\"}],\"pass_items\":2," +
-		"\"variant\":{\"bundle_key\":\"" + b.Key() + "\",\"bundle_sha256\":\"" + b.SHA256 + "\",\"bundle_bytes\":" + strconv.Itoa(len(b.Data)) + ",\"defend\":[\"a\",\"b\",\"c\"]}}'::jsonb"
-	return scoreSeedSnap(t, l, nil, cols), memBundles{data: b.Data}
+	cols := "'et-role/day-01', '{\"items\":[{\"code\":\"fixes\",\"kind\":\"machine\"},{\"code\":\"reply\",\"kind\":\"rubric\",\"part\":\"ticket\"},{\"code\":\"brief\",\"kind\":\"rubric\",\"part\":\"brief\"}],\"pass_items\":2," +
+		"\"variant\":{\"bundle_key\":\"" + b.Key() + "\",\"bundle_sha256\":\"" + b.SHA256 + "\",\"bundle_bytes\":" + strconv.Itoa(len(b.Data)) + ",\"parts\":{\"ticket\":{\"body\":\"The printer on floor 2\"},\"brief\":{\"body\":\"A vague brief\"}},\"defend\":[\"a\",\"b\",\"c\"]}}'::jsonb"
+	return scoreSeedSnap(t, l, answers, cols), memBundles{data: b.Data}
 }
 
 // R81: the scoring worker's first step writes the questions from the disk's diff, once, and then scores.

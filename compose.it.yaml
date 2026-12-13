@@ -14,6 +14,8 @@ services:
       # The review worker never ticks in the API: older tests expect a submit to stay pending, and the
       # review tests run the worker in process against the same database.
       DOJO_REVIEW_INTERVAL_SECONDS: "3600"
+      # The M6a tests rely on the stand-in's machine result; the checker scorer is tested in process (R79).
+      DOJO_EXAM_SCORER: standin
       # Same for the push worker: the push tests run it in process with a clock they control.
       DOJO_PUSH_INTERVAL_SECONDS: "3600"
       # Expiry tests call ExpireLabs in process; the API's own sweep must not race them.

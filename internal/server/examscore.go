@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/kibanyadev/dojo/internal/catalog"
+	"github.com/kibanyadev/dojo/internal/ai"
 	"github.com/kibanyadev/dojo/internal/exam/checks"
 	"github.com/kibanyadev/dojo/internal/exam/score"
 	"github.com/kibanyadev/dojo/internal/server/repo"
@@ -27,6 +27,9 @@ const (
 	examDefendTimeout = 90 * time.Second
 )
 
+// examPausedDelay is the wait while reviews are paused; it counts no try (R80).
+const examPausedDelay = 15 * time.Minute
+
 // examScoreDelays is the wait after the n-th failed scoring (design 3.13); the fifth failure waits for an operator.
 var examScoreDelays = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
 
@@ -36,6 +39,7 @@ type ExamScoreStore interface {
 	ReadExamScoreAttempt(ctx context.Context, l repo.ExamScoreLease) (score.Attempt, bool, error)
 	FinishExamScore(ctx context.Context, l repo.ExamScoreLease, results []score.ItemResult) (bool, error)
 	FailExamScore(ctx context.Context, l repo.ExamScoreLease, delaySeconds float64) (bool, error)
+	DeferExamScore(ctx context.Context, l repo.ExamScoreLease, delaySeconds float64) (bool, error)
 	ReadExamDefendPlan(ctx context.Context, l repo.ExamScoreLease) (repo.ExamDefendPlan, error)
 	OpenExamDefend(ctx context.Context, l repo.ExamScoreLease, questions []string) (bool, error)
 }
@@ -54,11 +58,13 @@ type ExamScoreWorker struct {
 	Bundles BundleSource
 }
 
-// ParseExamScorer picks the scorer of DOJO_EXAM_SCORER (R44): standin, the default, only when DOJO_ENV is local.
-// The checker arrives with M6b; an unknown value is refused.
-func ParseExamScorer(get func(string) string) (score.Scorer, error) {
+// ParseExamScorer picks the scorer of DOJO_EXAM_SCORER (R44, R79): checker, the default, which is the one given, or
+// standin, only when DOJO_ENV is local. An unknown value is refused.
+func ParseExamScorer(get func(string) string, checker *CheckerScorer) (score.Scorer, error) {
 	switch name := strings.TrimSpace(get("DOJO_EXAM_SCORER")); name {
-	case "", "standin":
+	case "", "checker":
+		return checker, nil
+	case "standin":
 		if get("DOJO_ENV") != "local" {
 			return nil, errors.New("DOJO_EXAM_SCORER standin needs DOJO_ENV=local")
 		}
@@ -127,6 +133,11 @@ func (w *ExamScoreWorker) one(ctx context.Context, l repo.ExamScoreLease) (bool,
 	if err == nil {
 		err = checkExamResults(a, results)
 	}
+	if errors.Is(err, ai.ErrReviewsPaused) {
+		slog.Info("exam scoring waits for the paused reviews")
+		_, err := w.Store.DeferExamScore(ctx, l, examPausedDelay.Seconds())
+		return false, err
+	}
 	if err != nil {
 		slog.Warn("exam scoring failed", "tries", l.Tries+1)
 		_, err := w.Store.FailExamScore(ctx, l, examScoreDelay(l.Tries))
@@ -181,16 +192,9 @@ func (w *ExamScoreWorker) defendQuestions(ctx context.Context, p repo.ExamDefend
 	}
 	ctx, cancel := context.WithTimeout(ctx, examDefendTimeout)
 	defer cancel()
-	data, err := w.Bundles.Get(ctx, p.Bundle.Key, p.Bundle.Bytes)
+	opened, err := openExamBundle(ctx, w.Bundles, p.Bundle.Key, p.Bundle.SHA256, p.Bundle.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("read bundle: %w", err)
-	}
-	if int64(len(data)) != p.Bundle.Bytes {
-		return nil, errors.New("exam bundle is not the size its snapshot recorded")
-	}
-	opened, err := catalog.ReadExamBundle(data, p.Bundle.SHA256)
-	if err != nil {
-		return nil, fmt.Errorf("read bundle: %w", err)
+		return nil, err
 	}
 	raw, ok := opened.File("checks/" + checks.FileName)
 	if !ok {
