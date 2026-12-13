@@ -80,8 +80,8 @@ func str(raw json.RawMessage, field string, min, max int) (string, error) {
 // validateReply checks the model's text against the schema of section 3.10 and returns the review in
 // rubric order, with each criterion's text copied from the rubric.
 func validateReply(text string, rubric []Criterion, body string) (Result, error) {
-	if len(text) > maxReplyBytes {
-		return Result{}, invalid("reply over %d bytes", maxReplyBytes)
+	if len(text) > MaxReplyBytes {
+		return Result{}, invalid("reply over %d bytes", MaxReplyBytes)
 	}
 	top, err := exactObject([]byte(text), "criteria", "next_step")
 	if err != nil {

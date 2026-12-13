@@ -128,10 +128,12 @@ func TestSubmitDailyCapIntegration(t *testing.T) {
 		return v.Item.Work.ReviewState
 	}
 
-	// Calls that never reached the model and calls of earlier days do not count.
+	// Calls that never reached the model, calls of earlier days and exam reviews do not count.
 	calls(25, "error", "0 seconds")
 	calls(25, "ok", "2 days")
 	calls(19, "ok", "0 seconds")
+	asOwner(t, "INSERT INTO ai_reviews (org_id, learner_id, item_id, submit_count, model, tokens_in, tokens_out, outcome) "+
+		"SELECT org_id, id, 'exam:variant-1:essay', 1, 'standin', 1, 1, 'ok' FROM learners l, generate_series(1, 25) WHERE github_id = 1001")
 	if got := submit(); got != "pending" {
 		t.Fatalf("19 counted calls: %q", got)
 	}
