@@ -76,6 +76,9 @@ type examView struct {
 	Result struct {
 		Result string `json:"result"`
 	} `json:"result"`
+	Appeal *struct {
+		State string `json:"state"`
+	} `json:"appeal"`
 }
 
 // examAPI calls the exams API as the signed-in learner.
@@ -545,7 +548,11 @@ func examStatusLine(at *examView) string {
 	case "grade_pending":
 		return head + "submitted. Checking your pass."
 	case "published", "appealed":
-		return head + "result: " + strings.ReplaceAll(at.Result.Result, "_", " ") + ". See the details on the exam page."
+		line := head + "result: " + strings.ReplaceAll(at.Result.Result, "_", " ") + ". See the details on the exam page."
+		if at.State == "appealed" || (at.Appeal != nil && at.Appeal.State == "open") {
+			line += " Appeal open."
+		}
+		return line
 	case "voided":
 		return head + "voided. You can start again with dojo exam check."
 	case "lost":

@@ -44,7 +44,7 @@ export function minutesSeconds(seconds: number): string {
 
 /** Seconds left to answer defend, on the server's clock; 0 once `closes_at` has passed even while `closed` still lags. */
 export function defendLeft(a: ExamAttempt, receivedAt: number, now: number): number | null {
-  const ends = a.defend?.closes_at;
+  const ends = a.defend && !a.defend.preparing ? a.defend.closes_at : undefined;
   if (!ends || !a.server_now) return null;
   return Math.max(0, Math.round((Date.parse(ends) - (Date.parse(a.server_now) + (now - receivedAt))) / 1000));
 }
