@@ -5185,6 +5185,21 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   retry, the paused path and the exam rows of `ai_reviews` that the daily count ignores. The review prompt is the part's message: `score.Item.Message` is filled from the snapshot's
   `variant.parts` by the item's part. The flag is read again before each rubric item's call, so a pause taken during the machine
   check stops further calls (within the flag's 30 second cache, as for written work). An answered rubric item with no part message fails the whole `Score` rather than send an empty prompt. Deviation: `ParseExamScorer` gained the `*CheckerScorer` parameter.
+
+- **Built in PR 21 (2026-12-13), the learner's appeal.** L6 Not yet shows an Appeal card (`Published.tsx`). While
+  `result.appeal_until` is set and the attempt has no appeal: "Think a part was marked wrong? You can appeal once,
+  until 21 February 2027, 10:00. A person reads your answers and the grade." (the learner's own time zone), a reason
+  box and Send appeal, checked before sending (empty after trimming, over 1,000 characters counted as characters, a
+  control character other than a line break) and posted to `POST /v1/exams/attempts/{id}/appeal`; the answer replaces
+  the cached attempt, and `appeal_closed` or `appeal_exists` show their message and reload. An open appeal reads
+  "Appeal sent on 15 February. A person will review it." with the learner's reason; an upheld one "We reviewed your appeal.
+  The result stands." with the note; a Not yet with no appeal and no `appeal_until` says "The time to appeal is over."
+  An overturned appeal is the R4 pass with "Changed after your appeal." and the note. The attempt object's `defend`
+  is now a union, `{"preparing": true}` or the open block, with `defendOpen()` as the one narrowing; while submitted
+  and preparing, the defend page shows "Preparing your questions." with no boxes and the page polls every 10 seconds
+  as a fallback to the exam event. `dojo status` appends " Appeal open." to the published or appealed result line
+  while the appeal is `open`. Deviation: the one-line "once per attempt, within 7 days" rule under Practice is gone,
+  because the Appeal card carries the deadline; the closed-window copy is not in the spec.
 - **Built in PR 18 (2026-12-13), the A1 queue.** `internal/admin/review.go`: `GET /review` lists the `grade_pending` attempts oldest
   `submitted_at` first (role, variant, submitted, waiting for, effective items passed of the snapshot's items) and the `open` appeals
   oldest first (first 120 characters of the reason), with no learner name and no audit row. `GET /review/attempts/{id}` runs in
