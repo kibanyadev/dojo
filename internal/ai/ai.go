@@ -16,11 +16,11 @@ import (
 const (
 	MaxInputTokens  = 6000
 	MaxOutputTokens = 800
-	maxReplyBytes   = 16 << 10
+	MaxReplyBytes   = 16 << 10
 )
 
 var (
-	// ErrInputTooLarge means the request is over MaxInputTokens; no call was made.
+	// ErrInputTooLarge means the request is over the input cap; no call was made.
 	ErrInputTooLarge = errors.New("ai: input over the token cap")
 	// ErrInvalidReply means the model's reply broke the strict schema.
 	ErrInvalidReply = errors.New("ai: invalid reply")
@@ -36,11 +36,30 @@ Reply with JSON only, exactly {"criteria":[{"id":"","met":false,"evidence":"","n
 type Criterion struct{ ID, Text string }
 
 // Request is what a review needs. Delimiter is set by Review and names the block that holds Body.
+// MaxInputTokens and MaxOutputTokens are per-call caps; zero means the written-work defaults.
 type Request struct {
-	Prompt    string
-	Rubric    []Criterion
-	Body      string
-	Delimiter string
+	Prompt          string
+	Rubric          []Criterion
+	Body            string
+	Delimiter       string
+	MaxInputTokens  int
+	MaxOutputTokens int
+}
+
+// InputCap is the estimated-token cap on this call's input.
+func (r Request) InputCap() int {
+	if r.MaxInputTokens > 0 {
+		return r.MaxInputTokens
+	}
+	return MaxInputTokens
+}
+
+// OutputCap is the token cap on this call's reply.
+func (r Request) OutputCap() int {
+	if r.MaxOutputTokens > 0 {
+		return r.MaxOutputTokens
+	}
+	return MaxOutputTokens
 }
 
 // RawReply is what an Adapter returns before the check: the model's text and what the call spent.
@@ -74,7 +93,7 @@ type Result struct {
 }
 
 // Adapter calls a model. An implementation builds its messages with SystemPrompt and UserMessage and
-// limits the output to MaxOutputTokens.
+// limits the output to req.OutputCap().
 type Adapter interface {
 	Review(ctx context.Context, req Request) (RawReply, error)
 }
@@ -115,7 +134,7 @@ func Review(ctx context.Context, a Adapter, req Request) (Result, Usage, error) 
 	for strings.Contains(req.Body, req.Delimiter) {
 		req.Delimiter = newDelimiter()
 	}
-	if EstimateTokens(SystemPrompt+userMessage(req)) > MaxInputTokens {
+	if EstimateTokens(SystemPrompt+userMessage(req)) > req.InputCap() {
 		return Result{}, Usage{}, ErrInputTooLarge
 	}
 	raw, err := a.Review(ctx, req)

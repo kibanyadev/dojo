@@ -16,25 +16,25 @@ import (
 
 // Exam content formats and limits from section 3.13.
 const (
-	ExamsDir         = "exams"
-	ExamFileName     = "exam.yaml"
-	VariantFileName  = "variant.yaml"
-	ExamKindMachine  = "machine"
-	ExamKindRubric   = "rubric"
-	MaxExamParts     = 6
-	MaxExamItems     = 8
-	MaxExamTitle     = 80
-	MaxExamCriteria  = 12
-	MaxExamCriterion = 200
-	MaxDefendChars   = 300
-	DefendQuestions  = 3
-	maxExamCodeLen   = 24
-	maxCriterionID   = 32
+	ExamsDir            = "exams"
+	ExamFileName        = "exam.yaml"
+	VariantFileName     = "variant.yaml"
+	ExamKindMachine     = "machine"
+	ExamKindRubric      = "rubric"
+	MaxExamParts        = 6
+	MaxExamItems        = 8
+	MaxExamTitle        = 80
+	MaxExamCriteria     = 12
+	MaxExamCriterion    = 200
+	MaxDefendChars      = 300
+	DefendQuestions     = 3
+	maxExamCodeLen      = 24
+	MaxCriterionIDBytes = 32
 )
 
 var (
 	examCodeRE  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
-	criterionRE = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+	criterionRE = regexp.MustCompile(fmt.Sprintf(`^[a-z0-9-]{1,%d}$`, MaxCriterionIDBytes))
 )
 
 // ExamPart is one part of the work day, in the order the strip shows them.
@@ -253,7 +253,7 @@ func checkExamRubric(is *issues, field string, rubric []ExamCriterion) {
 		f := fmt.Sprintf("%s[%d]", field, i)
 		switch {
 		case !criterionRE.MatchString(c.ID):
-			is.add(f+".id", "%q must match [a-z0-9-]{1,%d}", c.ID, maxCriterionID)
+			is.add(f+".id", "%q must match [a-z0-9-]{1,%d}", c.ID, MaxCriterionIDBytes)
 		case ids[c.ID]:
 			is.add(f+".id", "%q appears twice", c.ID)
 		}

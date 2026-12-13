@@ -39,3 +39,9 @@ const (
 	MaxDefendChars = 2000
 	MaxDefendBytes = 8 << 10
 )
+
+// The exam rubric review's own caps (R80): estimated input tokens (ai.EstimateTokens) and reply tokens.
+const (
+	ExamReviewInputTokens  = 15000
+	ExamReviewOutputTokens = 5500
+)
