@@ -5219,6 +5219,46 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   rather than failing the page. The attempt page carries no banner. The API's `SpendAlarm` (`internal/server/spendalarm.go`,
   sqlc `ExamMachineSeconds`) checks every 5 minutes and logs `exam_spend_alarm` at error level once per task per UTC
   day, kept in memory, so a restart may log twice in a day; a missing or malformed flag reads as off.
+- **Built in PR 22 (2026-12-13), the M6b end-to-end.** `TestE2EM6bTheWorkDayChecked` walks the done-line on the
+  fixture catalog and the real container backend and checker with three learners. The fixture variant now watches three
+  paths (`printer.conf`, `notes.conf`, the directory `spool.d`) and carries a third check (`spool-kept`).
+  Ada's clean day changes all three, so all three defend questions name a changed file; her pass waits in
+  `grade_pending` and is confirmed in A1 (audited). Bob's wrong fix is a Not yet with E3 and its appeal line, appealed,
+  overturned through the real `dojo-admin` routes (session, CSRF, two overrides), with the role pass, the later
+  attempt voided and the corrected E2 in Mailpit. Cy plants the run C content on the checked and watched paths and powers
+  off before submit. The evidence disk of a published attempt is deleted by the compose teardown worker once the window
+  ends and not before. The stack pins the stand-in scorer for the M6a tests, so the test holds the compose scoring worker
+  quiet with a database trigger and runs the same `ExamScoreWorker` with the `CheckerScorer` in process.
+  The R89 list is asserted as follows.
+  - No route out: from inside Ada's machine the internet, a public resolver, the API, Postgres, the runner's mTLS and
+    gateway ports, the operator service and another exam machine are all unreachable. Each internal target is first shown
+    to accept a connection from the API's own network namespace, so a wrong port cannot pass.
+  - No access after submit or during a pause: sockets are opened on the parent test and kept across stages. A pause cuts
+    Ada's open terminal and a fresh one and a save are refused; after the resume a fresh terminal opens, which is the
+    control for the refusals. With the machine worker and sweeper held quiet, Ada's submit cuts her open terminal (in under a
+    second) while her container is still running, and a fresh terminal gets an HTTP 4xx before the machine is destroyed.
+  - A stop the learner cannot hold: Ada's unit hangs on stop. A `docker events` stream shows the container die with exit
+    code 137 (the kill) 25 to 38 s after the stop is released, so the 30 s grace is both the lower and the upper bound.
+  - A late write: Bob is held `running` past his deadline (sweeper quiet), so the 409 from the API and the SQL refusals
+    come from the deadline guard, not from a state change.
+  - Hostile content: Cy's printer.conf is a symlink into the checker's tree and notes.conf a FIFO (both type changes),
+    and `spool.d` holds 5,000 entries including a loop, a magic link, a FIFO, a sparse 10 GiB file, a setuid binary,
+    control characters and the marker. The checker's reasons are `not_regular`, `wrong_type` and `too_many_entries`, it
+    answers within 60 s, and the defend questions name the type changes and the changed directory. The marker, `dojo-check`
+    and `ForceCommand` are searched in every row of the exam result, defend, attempt, appeal, review, mail and teardown
+    tables and in every mail Mailpit holds; the planted marker is also searched in every compose service log. Each search
+    has a positive control.
+  - No check content on the machine: names and texts are searched on the root and on each of the seven mounted volumes,
+    with every scanner's exit status read and a control that finds a file by name and a key by text.
+  - Poweroff: Cy's container is observed stopped before submit; the disk is still detached and the attempt is not `lost`.
+  - The injected answer: the stand-in's word rule refuses it (a model is not in this stack); a pass waits for A1 either way.
+
+  Limits: the scorer in this test is the real `CheckerScorer` in process, because `compose.it.yaml` pins the stand-in; the
+    run-wide entry and read caps, the four-changes-per-path cap and resolution through a loop or a magic link as an
+    intermediate path component are in the `dojo-check` unit tests (the test's loop and magic link sit as entries of a
+    directory whose listing is refused, so nothing resolves them); the checker container is removed after each run, so its own log is not searched; and VM
+    isolation, IMDS and instance-role absence, security groups, a crafted filesystem against the checker's kernel and EBS
+    detach and attach stay with the M0b EC2 isolation test, which reruns this list.
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.

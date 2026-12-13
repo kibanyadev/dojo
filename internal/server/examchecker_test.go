@@ -21,8 +21,8 @@ func (f *fakeExamReviews) RecordExamReview(_ context.Context, attempt, item stri
 }
 
 const (
-	checkerAllPass = `{"version":1,"results":[{"id":"queue-ready","passed":true,"reason":"ok"},{"id":"conf-perms","passed":true,"reason":"ok"}],"changes":[],"duration_ms":5}`
-	checkerOneFail = `{"version":1,"results":[{"id":"queue-ready","passed":true,"reason":"ok"},{"id":"conf-perms","passed":false,"reason":"wrong_mode"}],"changes":[],"duration_ms":5}`
+	checkerAllPass = `{"version":1,"results":[{"id":"queue-ready","passed":true,"reason":"ok"},{"id":"conf-perms","passed":true,"reason":"ok"},{"id":"spool-kept","passed":true,"reason":"ok"}],"changes":[],"duration_ms":5}`
+	checkerOneFail = `{"version":1,"results":[{"id":"queue-ready","passed":true,"reason":"ok"},{"id":"conf-perms","passed":false,"reason":"wrong_mode"},{"id":"spool-kept","passed":true,"reason":"ok"}],"changes":[],"duration_ms":5}`
 )
 
 func checkerFixture(t *testing.T, answer string) (*CheckerScorer, *fakeDefendDisks, *fakeExamReviews, score.Attempt) {
@@ -50,7 +50,8 @@ func TestCheckerScoresTheMachineItemFromTheDisk(t *testing.T) {
 	}
 	m := rs[0]
 	wantOut := `{"id":"queue-ready","label":"The printer queue is no longer stuck","passed":true,"reason":"ok"}` + "\n" +
-		`{"id":"conf-perms","label":"printer.conf kept its owner and mode","passed":true,"reason":"ok"}`
+		`{"id":"conf-perms","label":"printer.conf kept its owner and mode","passed":true,"reason":"ok"}` + "\n" +
+		`{"id":"spool-kept","label":"The spool directory kept its queue file","passed":true,"reason":"ok"}`
 	if !m.Passed || m.LearnerSummary != "Every fix held on the machine." || m.InternalOutput != wantOut || string(m.RubricResult) != "{}" {
 		t.Fatalf("machine item: %+v", m)
 	}
@@ -175,7 +176,7 @@ func TestCheckerReadsTheFlagBeforeEachRubricCall(t *testing.T) {
 }
 
 func TestCheckerFailsOnADuplicateOrUnknownCheckID(t *testing.T) {
-	dup := `{"version":1,"results":[{"id":"queue-ready","passed":true,"reason":"ok"},{"id":"queue-ready","passed":true,"reason":"ok"},{"id":"conf-perms","passed":true,"reason":"ok"}],"changes":[],"duration_ms":5}`
+	dup := `{"version":1,"results":[{"id":"queue-ready","passed":true,"reason":"ok"},{"id":"queue-ready","passed":true,"reason":"ok"},{"id":"conf-perms","passed":true,"reason":"ok"},{"id":"spool-kept","passed":true,"reason":"ok"}],"changes":[],"duration_ms":5}`
 	unknown := `{"version":1,"results":[{"id":"queue-ready","passed":true,"reason":"ok"},{"id":"conf-perms","passed":true,"reason":"ok"},{"id":"nope","passed":true,"reason":"ok"}],"changes":[],"duration_ms":5}`
 	for name, answer := range map[string]string{"duplicate id": dup, "unknown id": unknown} {
 		t.Run(name, func(t *testing.T) {
