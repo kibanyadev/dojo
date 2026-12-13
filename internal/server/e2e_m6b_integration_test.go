@@ -75,7 +75,24 @@ func m6bServiceIPs(t *testing.T, service string) []string {
 // each refused target really listens.
 func m6bOpenFromStack(t *testing.T, addrs []string) map[string]bool {
 	t.Helper()
-	args := append([]string{"run", "--rm", "--network", "container:" + m6bServiceID(t, "api"), "--label", "dojo.scope=" + composeProject(t),
+	return m6bOpenFrom(t, "container:"+m6bServiceID(t, "api"), addrs)
+}
+
+// m6bGatewayNetwork is the compose network the SSH gateway listens on; only the runner is on it, and Linux keeps
+// bridge networks apart, so the gateway listener's control probes from a container on this network.
+func m6bGatewayNetwork(t *testing.T) string {
+	t.Helper()
+	name := strings.TrimSpace(sh(t, "docker", "network", "ls", "--filter", "label=dojo.network=gateway",
+		"--filter", "label=com.docker.compose.project="+composeProject(t), "--format", "{{.Name}}"))
+	if name == "" || strings.Contains(name, "\n") {
+		t.Fatalf("control: want one gateway network, got %q", name)
+	}
+	return name
+}
+
+func m6bOpenFrom(t *testing.T, network string, addrs []string) map[string]bool {
+	t.Helper()
+	args := append([]string{"run", "--rm", "--network", network, "--label", "dojo.scope=" + composeProject(t),
 		"--entrypoint", "bash", "dojo-lab:local", "-c", `for a in "$@"; do if timeout 4 bash -c "exec 3<>/dev/tcp/$a" 2>/dev/null; then echo "open $a"; fi; done`, "probe"}, addrs...)
 	out := sh(t, "docker", args...)
 	open := map[string]bool{}
@@ -531,6 +548,15 @@ END $$`)
 			addrs = append(addrs, l.addr)
 		}
 		open := m6bOpenFromStack(t, addrs)
+		var gw []string
+		for _, l := range listens {
+			if l.what == "the gateway listener" {
+				gw = append(gw, l.addr)
+			}
+		}
+		for a := range m6bOpenFrom(t, m6bGatewayNetwork(t), gw) {
+			open[a] = true
+		}
 		seen := map[string]bool{}
 		for _, l := range listens {
 			if open[l.addr] {
