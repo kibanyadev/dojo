@@ -71,11 +71,24 @@ func m6bServiceIPs(t *testing.T, service string) []string {
 	return ips
 }
 
-// m6bOpenFromStack returns the addresses a probe in the API's own network namespace connects to: the control that
-// each refused target really listens.
-func m6bOpenFromStack(t *testing.T, addrs []string) map[string]bool {
+// m6bServiceNets maps each network a compose service is on to its address there.
+func m6bServiceNets(t *testing.T, service string) map[string]string {
 	t.Helper()
-	args := append([]string{"run", "--rm", "--network", "container:" + m6bServiceID(t, "api"), "--label", "dojo.scope=" + composeProject(t),
+	nets := map[string]string{}
+	for _, f := range strings.Fields(sh(t, "docker", "inspect", "-f", "{{range $n, $v := .NetworkSettings.Networks}}{{$n}}={{$v.IPAddress}} {{end}}", m6bServiceID(t, service))) {
+		if n, ip, ok := strings.Cut(f, "="); ok && ip != "" {
+			nets[n] = ip
+		}
+	}
+	if len(nets) == 0 {
+		t.Fatalf("no network for %s", service)
+	}
+	return nets
+}
+
+func m6bOpenFrom(t *testing.T, network string, addrs []string) map[string]bool {
+	t.Helper()
+	args := append([]string{"run", "--rm", "--network", network, "--label", "dojo.scope=" + composeProject(t),
 		"--entrypoint", "bash", "dojo-lab:local", "-c", `for a in "$@"; do if timeout 4 bash -c "exec 3<>/dev/tcp/$a" 2>/dev/null; then echo "open $a"; fi; done`, "probe"}, addrs...)
 	out := sh(t, "docker", args...)
 	open := map[string]bool{}
@@ -526,11 +539,24 @@ END $$`)
 		for _, ip := range bobIPs {
 			targets = append(targets, target{"another exam machine", ip + "/22"})
 		}
-		var addrs []string
-		for _, l := range listens {
-			addrs = append(addrs, l.addr)
+		// Linux keeps bridge networks apart, so each address is probed from a container on its own network.
+		open := map[string]bool{}
+		for _, svc := range []string{"api", "db", "runner", "admin"} {
+			for n, ip := range m6bServiceNets(t, svc) {
+				var on []string
+				for _, l := range listens {
+					if strings.HasPrefix(l.addr, ip+"/") {
+						on = append(on, l.addr)
+					}
+				}
+				if len(on) == 0 {
+					continue
+				}
+				for a := range m6bOpenFrom(t, n, on) {
+					open[a] = true
+				}
+			}
 		}
-		open := m6bOpenFromStack(t, addrs)
 		seen := map[string]bool{}
 		for _, l := range listens {
 			if open[l.addr] {
