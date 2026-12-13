@@ -85,6 +85,11 @@ type ReviewAttempt struct {
 	Defend                                        []DefendAnswer
 	AppealReason, AppealState                     string
 	YouPublished                                  bool
+	// AppealID, PassItems and Form feed the A1 actions: the open appeal's id, the items needed to pass
+	// and the JSON of the form the operator sees, sent back as `expected`.
+	AppealID  string
+	PassItems int
+	Form      string
 }
 
 // ReviewStore is the A1 data. Attempt writes its audit row in the transaction that reads.
@@ -92,6 +97,7 @@ type ReviewStore interface {
 	Queue(ctx context.Context) (ReviewQueue, error)
 	// Attempt returns ErrNotFound for an unknown id.
 	Attempt(ctx context.Context, op Operator, id string) (ReviewAttempt, error)
+	ReviewActions
 }
 
 // PGReview is the ReviewStore over a pgx pool connected as dojo_admin.
@@ -150,8 +156,9 @@ func firstRunes(s string, n int) string {
 }
 
 type snapshot struct {
-	Items   []struct{ Code, Kind, Part, Title string }
-	Variant struct {
+	PassItems int `json:"pass_items"`
+	Items     []struct{ Code, Kind, Part, Title string }
+	Variant   struct {
 		Parts map[string]struct{ Body string }
 	}
 }
@@ -201,6 +208,7 @@ func (a *ReviewAttempt) load(ctx context.Context, tx pgx.Tx, raw []byte) error {
 		override                    *bool
 	}
 	results := map[string]result{}
+	form := reviewForm{State: a.State, Items: map[string]formItem{}}
 	rows, err := tx.Query(ctx, `SELECT i.item_code, i.passed, i.rubric_result, i.learner_summary, i.internal_output,
 		i.override_passed, coalesce(o.github_login, ''), coalesce(i.override_note, '')
 		FROM exam_item_results i LEFT JOIN operators o ON o.id = i.overridden_by WHERE i.attempt_id = $1::uuid`, a.ID)
@@ -215,11 +223,20 @@ func (a *ReviewAttempt) load(ctx context.Context, tx pgx.Tx, raw []byte) error {
 			return err
 		}
 		results[code] = r
+		form.Items[code] = formItem{Passed: r.passed, Override: r.override}
+		if r.override != nil {
+			form.Items[code] = formItem{Passed: *r.override, Override: r.override}
+		}
 	}
 	rows.Close()
 	if rows.Err() != nil {
 		return rows.Err()
 	}
+	fb, err := json.Marshal(form)
+	if err != nil {
+		return err
+	}
+	a.Form, a.PassItems = string(fb), snap.PassItems
 	answers := map[string]string{}
 	if err := collect(ctx, tx, `SELECT item_code, body FROM exam_artifacts WHERE attempt_id = $1::uuid`, a.ID, func(r pgx.Rows) error {
 		var code, body string
@@ -256,7 +273,7 @@ func (a *ReviewAttempt) load(ctx context.Context, tx pgx.Tx, raw []byte) error {
 	}); err != nil {
 		return err
 	}
-	err = tx.QueryRow(ctx, `SELECT reason, state FROM exam_appeals WHERE attempt_id = $1::uuid`, a.ID).Scan(&a.AppealReason, &a.AppealState)
+	err = tx.QueryRow(ctx, `SELECT id::text, reason, state FROM exam_appeals WHERE attempt_id = $1::uuid`, a.ID).Scan(&a.AppealID, &a.AppealReason, &a.AppealState)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -306,6 +323,49 @@ func (a ReviewAttempt) SubmittedAt() string {
 	return stamp(*a.Submitted)
 }
 func (a ReviewAttempt) Used() string { return duration(a.UsedS) }
+
+// Effective is the item's result with the operator's decision applied.
+func (i ReviewItem) Effective() bool {
+	if i.Override != nil {
+		return *i.Override
+	}
+	return i.Passed
+}
+
+// CanOverride is true while the attempt waits for a person.
+func (a ReviewAttempt) CanOverride() bool { return a.State == "grade_pending" || a.State == "appealed" }
+
+// CanPublish is true for a waiting pass whose every item has a result.
+func (a ReviewAttempt) CanPublish() bool {
+	if a.State != "grade_pending" || a.PassItems < 1 || len(a.Items) == 0 {
+		return false
+	}
+	for _, it := range a.Items {
+		if !it.Scored {
+			return false
+		}
+	}
+	return true
+}
+
+// CanResolve is true for an open appeal on an appealed attempt.
+func (a ReviewAttempt) CanResolve() bool {
+	return a.State == "appealed" && a.AppealState == "open" && a.AppealID != ""
+}
+
+// PublishLabel names the result the effective items give.
+func (a ReviewAttempt) PublishLabel() string {
+	n := 0
+	for _, it := range a.Items {
+		if it.Effective() {
+			n++
+		}
+	}
+	if n >= a.PassItems {
+		return "Publish: pass"
+	}
+	return "Publish: not yet"
+}
 
 // OverrideLabel is the operator's decision as the page prints it.
 func (i ReviewItem) OverrideLabel() string {
@@ -357,15 +417,38 @@ var reviewPage = template.Must(template.New("review").Parse(layoutTemplates + `{
 {{else}}{{if .Unreadable}}<p class="note">The stored result could not be read.</p>{{end}}{{if .Checks}}<div class="table-wrap" role="region" aria-label="Machine checks" tabindex="0"><table><caption>Machine checks</caption>
 <thead><tr><th scope="col">Check</th><th scope="col">Result</th><th scope="col">Reason</th></tr></thead>
 <tbody>{{range .Checks}}<tr><td>{{.Label}}</td><td>{{if .Passed}}Passed{{else}}Failed{{end}}</td><td>{{if .Reason}}{{.Reason}}{{else}}-{{end}}</td></tr>
-{{end}}</tbody></table></div>{{end}}{{end}}</section>
+{{end}}</tbody></table></div>{{end}}{{end}}
+{{if and $.A.CanOverride .Scored}}<form class="stack" method="post" action="/review/attempts/{{$.A.ID}}/items/{{.Code}}">
+<input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="expected" value="{{$.A.Form}}">
+<fieldset><legend>Your decision</legend>
+<label><input type="radio" name="passed" value="true" required> Passed</label>
+<label><input type="radio" name="passed" value="false"> Not yet</label>
+<label><input type="radio" name="passed" value="clear"> Clear my decision</label></fieldset>
+<div class="field"><label for="note-{{.Code}}">Note (required for Passed and Not yet, kept in the audit log)</label>
+<textarea id="note-{{.Code}}" name="note" rows="3" cols="60" maxlength="1000"></textarea>
+<span class="hint">1 to 1,000 characters. Do not put personal data in the note.</span></div>
+<button class="btn" type="submit">Save decision</button></form>{{end}}</section>
 {{end}}
+{{if .A.CanPublish}}<section class="card" aria-labelledby="publish"><h2 id="publish">Publish</h2>
+<form class="stack" method="post" action="/review/attempts/{{.A.ID}}/publish">
+<input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="expected" value="{{.A.Form}}">
+<button class="btn" type="submit">{{.A.PublishLabel}}</button></form></section>{{end}}
 {{if .A.Defend}}<section class="card" aria-labelledby="defend"><h2 id="defend">Defend answers</h2>
 <p class="hint">Feedback only. Never scored. Written by the learner.</p>
 {{range .A.Defend}}<h3>{{.Question}}</h3><pre class="learner">{{.Answer}}</pre>
 {{end}}</section>{{end}}
 {{if .A.AppealReason}}<section class="card" aria-labelledby="appeal"><h2 id="appeal">Appeal</h2>
 <p>State: {{.A.AppealState}}</p>
-<p class="hint">Written by the learner</p><pre class="learner">{{.A.AppealReason}}</pre></section>{{end}}
+<p class="hint">Written by the learner</p><pre class="learner">{{.A.AppealReason}}</pre>
+{{if .A.CanResolve}}<form class="stack" method="post" action="/review/appeals/{{.A.AppealID}}">
+<input type="hidden" name="csrf_token" value="{{.CSRF}}"><input type="hidden" name="expected" value="{{.A.Form}}">
+<fieldset><legend>Decision</legend>
+<label><input type="radio" name="decision" value="upheld" required> Upheld: the result stands</label>
+<label><input type="radio" name="decision" value="overturned"> Overturned: the attempt passes</label></fieldset>
+<div class="field"><label for="appeal-note">Note (the learner reads this note)</label>
+<textarea id="appeal-note" name="note" rows="4" cols="60" maxlength="1000" required></textarea>
+<span class="hint">1 to 1,000 characters. An overturn voids every later attempt of this learner and role.</span></div>
+<button class="btn btn-danger" type="submit">Resolve appeal</button></form>{{end}}</section>{{end}}
 {{template "foot" .}}`))
 
 type reviewUI struct{ Review ReviewStore }
