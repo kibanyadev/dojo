@@ -39,7 +39,7 @@ type MachineLease struct {
 const leaseMachinesSQL = `
 WITH due AS (
     SELECT id, lease_until IS NOT NULL AS reclaimed FROM machines
-    WHERE state IN ('creating', 'preparing', 'stopping')
+    WHERE state IN ('creating', 'preparing', 'checking', 'stopping')
       AND (lease_until IS NULL OR lease_until <= clock_timestamp())
     ORDER BY created_at, id LIMIT $1 FOR UPDATE SKIP LOCKED)
 UPDATE machines m SET lease_until = clock_timestamp() + interval '3 minutes'

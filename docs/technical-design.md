@@ -4740,9 +4740,7 @@ and moves the machine to `stopping` with `submitted`; the next step destroys it 
 `detached_at` is set even when the machine update touches no row: a void that already moved the machine to
 `stopping` (`void_attempt` covers `checking`, 00043:48-49), or `delete_learner`, which deletes the machine row
 (00040:92-94) and nulls the row's `attempt_id`, so the row is due and the teardown worker deletes the disk.
-Because the row predates the detach, neither race can strand a disk. On `404` the step does nothing more: the
-reconciler marks the machine row `lost` by the 3.11 rule, mass-loss guard included, and the sweeper's step 7
-moves the attempt to `lost` (R78), which makes the row due. Any other failure retries on the worker's
+Because the row predates the detach, neither race can strand a disk. On `404` the step destroys what the container left and fails the machine row `lost` itself (the reconciler's mass-loss guard never marks a row while the runner lists nothing), and the sweeper's step 7 moves the attempt to `lost` (R78), which makes the row due. Any other failure retries on the worker's
 backoff.
 
 **The scoring worker (R79, R81).** It claims as in 3.13, adding the condition that the attempt's
@@ -5101,6 +5099,39 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   a loss); A3 (`/flags`) adds a "Kept evidence" section with the open rows of 5 or more tries and the open rows detached
   over 21 days ago that are not due. `server.Runner` gained `DeleteDisk` and `ListDisks`. The ITs run the worker in
   the test process and keep the compose API's out with a trigger on `teardown_jobs` for application name `dojo-api`.
+- **Built in PR 10 (2026-12-12), submit to checking.** `submitExam` (`repo/examsweep.go`) inserts the teardown row
+  first (`INSERT ... SELECT 'disk', runner_id, attempt_id FROM machines` for the attempt's `ready`, `running` or `paused`
+  machine, `ON CONFLICT DO NOTHING`) and then moves that machine to `checking` (`end_reason` null, lease freed), in the
+  submit transaction the learner's route and the deadline step share. The order inside the transaction does not matter
+  for atomicity; what matters is that the row exists before the machine worker can call the runner, and an IT
+  (`TestTheTeardownRowExistsBeforeTheRunnerDetaches`) reads the row from inside the fake runner's `Detach`. The lease
+  takes `checking` rows; `MachineWorker.detach` calls the new `Runner.Detach` under a 2 minute bound (the client's own
+  100 s is shorter than the 3 minute lease) and then `Store.DetachExam` (`repo/examdetach.go`): learner (KEY SHARE),
+  attempt (FOR UPDATE), then `detached_at` on the row guarded on null (also when the learner, attempt or machine is
+  gone, so a void or `delete_learner` in between strands nothing) and the machine's move to `stopping` with `submitted`,
+  guarded on `checking` and the runner id. `ErrNotFound` ends the machine in the evidence step itself (`lostChecking`): the runner answers 404 only when
+  there is no container (an existing one is stopped and its disk marked, idempotently), so in all but one case the disk was never kept (a detach whose answer was lost and whose container
+  the reaper removed hours later also lands here, and the teardown row deletes that disk); an empty or reset runner
+  loses every `checking` attempt in one tick, accepted because `checking` lasts seconds and `Destroy` refuses foreign objects;
+  the worker has the runner `Destroy` what the container left, then `Store.LoseCheckingMachine` fails the row as
+  `lost` (the row the reconciler writes, ids cleared) in learner, attempt, machine lock order, and the sweeper's
+  step 7 loses the attempt (R78). The reconciler cannot be relied on here: its mass-loss guard never marks a row
+  while the runner lists zero instances, which would leave the attempt `submitted` and unscored forever. Any
+  other runner error keeps the lease, so the step retries every 3 minutes. Every result write of the machine
+  worker (this step, `stop`, `restart`, the create and prepare steps) takes its own 10 second bound after the
+  runner call returns: a bound made before the call is spent when the call takes longer (Detach may take its
+  whole 2 minutes, R71's forced stop 30 s), and the write would be refused until the next lease. The teardown
+  insert and the move to `checking` share the `runner_id IS NOT NULL` predicate; the insert stays `ON CONFLICT
+  DO NOTHING` because `dojo_api` has `INSERT` on `(kind, resource_id, attempt_id)` and `UPDATE` on none of those
+  (00045), so `DO UPDATE SET attempt_id` would be refused. The scoring lease (`LeaseExamScores`)
+  claims only an attempt whose row has `detached_at`. `LoseExamDue`, `loseExam` and the step 7 pick accept a
+  `submitted` attempt whose newest machine ended `lost` or `expired` and that has no row with `detached_at`;
+  `paused_s` gains 0 for it. The timers needed no change: expiry and suspension select `ready`, `running` and
+  `paused` only, and a test pins that a `checking` row survives both while a `ready` row of the same age does not.
+  `CheckDisk` has no caller in this PR (the defend step of PR 12 and the scorer of PR 14 are its first), so
+  `server.Runner` gained `Detach` only. The M6a ITs that read the machine after submit now expect `checking`
+  with no end reason, `TestSweeperMarksALostMachineOnce` expects the late attempt to be lost on the next pass, and
+  `scoreSeed` gives its attempt a detached row.
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.
