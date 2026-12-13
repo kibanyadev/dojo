@@ -22,7 +22,10 @@ type fakeFlags struct {
 	setErr error
 	sets   []flagSet
 	counts TeardownCounts
+	spend  ExamSpend
 }
+
+func (f *fakeFlags) ExamSpend(context.Context) (ExamSpend, error) { return f.spend, nil }
 
 func (f *fakeFlags) Teardown(context.Context) (TeardownCounts, error) { return f.counts, nil }
 

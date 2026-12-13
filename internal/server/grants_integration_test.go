@@ -501,7 +501,7 @@ var grantCases = []struct {
 	{"dojo_admin", "INSERT INTO notification_prefs (org_id) SELECT id FROM orgs WHERE false", false},
 	{"dojo_admin", "UPDATE notification_prefs SET push = true WHERE false", false},
 	// system_flags, written_work and ai_reviews (migration 00027): flags are read-only for dojo_api; dojo_admin updates value and updated_at only (00036, A3);
-	// the review worker writes written_work and ai_reviews as dojo_api; dojo_admin has no grant on those two;
+	// the review worker writes written_work and ai_reviews as dojo_api; dojo_admin has no grant on written_work and reads four ai_reviews columns (00049);
 	// prune_ai_reviews() is owner-only.
 	{"dojo_api", "SELECT key, value, updated_at FROM system_flags", true},
 	{"dojo_admin", "SELECT key, value, updated_at FROM system_flags", true},
@@ -532,7 +532,6 @@ var grantCases = []struct {
 	{"dojo_api", "UPDATE ai_reviews SET outcome = 'ok' WHERE false", false},
 	{"dojo_api", "DELETE FROM ai_reviews WHERE false", false},
 	{"dojo_api", "TRUNCATE ai_reviews", false},
-	{"dojo_admin", "SELECT count(*) FROM ai_reviews", false},
 	{"dojo_admin", "INSERT INTO ai_reviews (org_id) SELECT id FROM orgs WHERE false", false},
 	{"dojo_api", "SELECT prune_ai_reviews()", false},
 	{"dojo_admin", "SELECT prune_ai_reviews()", false},
@@ -824,6 +823,18 @@ var grantCases = []struct {
 	{"dojo_api", `SELECT override_item(gen_random_uuid(), 'reply', true, 'n', gen_random_uuid(), '{"state": "grade_pending", "items": {}}')`, false},
 	{"dojo_api", `SELECT admin_publish_attempt(gen_random_uuid(), '{"state": "grade_pending", "items": {}}')`, false},
 	{"dojo_api", `SELECT resolve_appeal(gen_random_uuid(), 'upheld', 'n', gen_random_uuid(), '{"state": "appealed", "items": {}}')`, false},
+
+	// The R87 spend alarm (migration 00049): dojo_admin reads four columns of ai_reviews, none a learner or org id.
+	{"dojo_admin", "SELECT item_id, created_at, tokens_in, tokens_out FROM ai_reviews", true},
+	{"dojo_admin", "SELECT count(*) FROM ai_reviews WHERE item_id LIKE 'exam:%' AND created_at > now()", true},
+	{"dojo_admin", "SELECT learner_id FROM ai_reviews", false},
+	{"dojo_admin", "SELECT org_id FROM ai_reviews", false},
+	{"dojo_admin", "SELECT id FROM ai_reviews", false},
+	{"dojo_admin", "SELECT model FROM ai_reviews", false},
+	{"dojo_admin", "SELECT outcome FROM ai_reviews", false},
+	{"dojo_admin", "SELECT * FROM ai_reviews", false},
+	{"dojo_admin", "UPDATE ai_reviews SET tokens_in = 0 WHERE false", false},
+	{"dojo_admin", "DELETE FROM ai_reviews WHERE false", false},
 }
 
 // Connects by the container address: the image trusts loopback, other addresses use scram.

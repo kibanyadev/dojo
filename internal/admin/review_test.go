@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 type fakeReview struct {
 	q     ReviewQueue
+	spend ExamSpend
 	a     ReviewAttempt
 	err   error
 	views []string
@@ -36,6 +38,8 @@ func (f *fakeReview) Resolve(_ context.Context, op Operator, id, decision, note,
 	f.acts = append(f.acts, strings.Join([]string{"resolve", op.Login, id, decision, note, expected}, "|"))
 	return f.actErr
 }
+
+func (f *fakeReview) ExamSpend(context.Context) (ExamSpend, error) { return f.spend, nil }
 
 func (f *fakeReview) Queue(context.Context) (ReviewQueue, error) { return f.q, f.err }
 
@@ -128,5 +132,40 @@ func TestAttemptPageMarksAnUnreadableResult(t *testing.T) {
 	rec := e.do(http.MethodGet, "/review/attempts/"+someID, signedIn(t, e))
 	if !strings.Contains(rec.Body.String(), "The stored result could not be read.") {
 		t.Errorf("%d, no unreadable marker", rec.Code)
+	}
+}
+
+func TestQueueAndFlagsPagesShowTheSpendAlarmOnlyAtOrOverIt(t *testing.T) {
+	tests := []struct {
+		name  string
+		spend ExamSpend
+		want  bool
+	}{
+		{"below", ExamSpend{Seconds: 999*3600 + 3599, AlarmH: 1000}, false},
+		{"at", ExamSpend{Seconds: 1000 * 3600, AlarmH: 1000}, true},
+		{"over", ExamSpend{Seconds: 1203*3600 + 5, AlarmH: 1000}, true},
+		{"off", ExamSpend{Seconds: 9999 * 3600, AlarmH: 0}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.review.spend, e.flags.spend = tt.spend, tt.spend
+			e.flags.listed = []FlagRow{flagRow("hosted_labs_open", "true")}
+			for _, p := range []string{"/review", "/flags"} {
+				body := e.do(http.MethodGet, p, signedIn(t, e)).Body.String()
+				if got := strings.Contains(body, "Exam machines used"); got != tt.want {
+					t.Errorf("%s: banner shown = %v, want %v", p, got, tt.want)
+				}
+				if !strings.Contains(body, "Exam reviewer tokens this month") {
+					t.Errorf("%s: tokens missing", p)
+				}
+			}
+			if tt.want {
+				body := e.do(http.MethodGet, "/review", signedIn(t, e)).Body.String()
+				if !strings.Contains(body, "Exam machines used "+strconv.FormatInt(tt.spend.Hours(), 10)+" hours this month, over the alarm at 1000.") {
+					t.Errorf("banner text: %s", body)
+				}
+			}
+		})
 	}
 }

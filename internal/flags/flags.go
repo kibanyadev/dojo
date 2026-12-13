@@ -53,6 +53,14 @@ const (
 // for a missing row.
 func PassReviewRequired(raw []byte) bool { return string(bytes.TrimSpace(raw)) != "false" }
 
+// SpendAlarmKey is the flag of the exam spend alarm (design 3.14, R87).
+const SpendAlarmKey = "exam_spend_alarm_h"
+
+// SpendOver reports whether seconds of exam machine time reach alarmH hours; an alarm of 0 is off.
+func SpendOver(seconds int64, alarmH int) bool {
+	return alarmH > 0 && seconds >= int64(alarmH)*3600
+}
+
 // registry order is the display order on A3.
 var registry = []Def{
 	{"hosted_labs_open", KindBool, 0, 0, "Learners can start hosted labs. Reaches every API task within 30 seconds; running labs are not stopped when it closes."},
@@ -66,6 +74,7 @@ var registry = []Def{
 	{"exam_warm_pool_size", KindInt, 0, 20, "Spare exam machines kept running so an exam starts fast. Each costs money while it waits."},
 	{"pass_review_required", KindBool, 0, 0, "A pass waits for an operator before it is published. Keep it on until the prompt-injection eval set passes (section 2.7)."},
 	{"ai_reviews_enabled", KindBool, 0, 0, "Writing-task and feedback reviews. Reaches every API task within 30 seconds."},
+	{SpendAlarmKey, KindInt, 0, 100000, "Exam machine hours this month above which A1 and A3 show an alarm. 0 turns it off. It never stops an exam."},
 }
 
 // All returns the registry in display order.

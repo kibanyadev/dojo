@@ -54,6 +54,7 @@ type FlagRow struct {
 
 // FlagStore is the A3 data. Set writes the value and its audit row in one transaction.
 type FlagStore interface {
+	SpendReader
 	// List returns every row, registry keys first in registry order, with the last audited change.
 	List(ctx context.Context) ([]FlagRow, error)
 	// Get returns one row, or ErrNotFound.
@@ -262,9 +263,9 @@ type flagListRow struct {
 	Editable                 bool
 }
 
-var flagsPage = template.Must(template.New("flags").Parse(layoutTemplates + `{{template "head" .}}
+var flagsPage = template.Must(template.New("flags").Parse(layoutTemplates + spendTemplate + `{{template "head" .}}
 <h1>System switches</h1>
-{{if .Notice}}<p class="note" role="status">{{.Notice}}</p>{{end}}
+{{if .Notice}}<p class="note" role="status">{{.Notice}}</p>{{end}}{{template "spend" .}}
 <p class="hint">Every change needs a reason and is logged. Keys not listed as editable arrive with their milestone.</p>
 <table class="card"><thead><tr><th scope="col">Switch</th><th scope="col">Value</th><th scope="col">What it does</th><th scope="col">Last change</th><th scope="col">Action</th></tr></thead><tbody>
 {{range .Rows}}<tr><th scope="row"><code>{{.Key}}</code></th><td><code>{{.Value}}</code></td><td>{{.Effect}}</td><td>{{.Last}}</td>
@@ -329,7 +330,7 @@ func (u *flagsUI) list(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "lookup failed", http.StatusInternalServerError)
 		return
 	}
-	data := map[string]any{"Title": flagsTitle, "CSRF": csrfFrom(r.Context()), "Rows": out, "Teardown": counts}
+	data := map[string]any{"Title": flagsTitle, "CSRF": csrfFrom(r.Context()), "Rows": out, "Teardown": counts, "Spend": spendFor(ctx, r, u.Flags)}
 	q := r.URL.Query()
 	if v, err := flags.Parse(q.Get("changed"), q.Get("to")); err == nil {
 		data["Notice"] = fmt.Sprintf("Changed %s to %s.", q.Get("changed"), v.JSON())
