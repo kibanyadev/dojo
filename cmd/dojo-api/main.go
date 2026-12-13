@@ -164,7 +164,11 @@ func run(args []string) error {
 	}
 
 	go server.RunExamSweeper(ctx, &server.ExamSweeper{Store: store, Access: examAccess})
-	go server.RunExamScoreWorker(ctx, &server.ExamScoreWorker{Store: store, Scorer: examScorer})
+	scoreWorker := &server.ExamScoreWorker{Store: store, Scorer: examScorer, Bundles: objects}
+	if runner != nil {
+		scoreWorker.Runner = runner
+	}
+	go server.RunExamScoreWorker(ctx, scoreWorker)
 
 	pushCfg, err := server.ParsePush(os.Getenv)
 	if err != nil {

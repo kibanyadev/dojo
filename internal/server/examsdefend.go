@@ -23,7 +23,11 @@ type examDefendView struct {
 	Closed    bool     `json:"closed"`
 }
 
-func examDefendObject(d *repo.ExamDefend) examDefendView {
+// examDefendObject is the attempt object's defend block: {"preparing": true} until the questions exist (R81).
+func examDefendObject(d *repo.ExamDefend) any {
+	if d.Preparing {
+		return map[string]bool{"preparing": true}
+	}
 	return examDefendView{Questions: d.Questions, Answers: d.Answers, ClosesAt: d.ClosesAt.UTC().Format(time.RFC3339), Closed: d.Closed}
 }
 

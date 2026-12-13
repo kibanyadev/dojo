@@ -98,6 +98,7 @@ type ExamSweepStore interface {
 	StartExamClockDue(ctx context.Context, d repo.ExamDue) (bool, error)
 	ResumeExamDue(ctx context.Context, d repo.ExamDue) (bool, error)
 	SubmitExamDue(ctx context.Context, d repo.ExamDue) (bool, error)
+	OpenExamDefendDue(ctx context.Context, d repo.ExamDue) (bool, error)
 	CloseExamDefend(ctx context.Context, d repo.ExamDue) (bool, error)
 	PublishExam(ctx context.Context, d repo.ExamDue) (string, error)
 	LoseExamDue(ctx context.Context, d repo.ExamDue) (bool, error)
@@ -172,8 +173,8 @@ func (b *rowBackoff) ok(key string) {
 
 // ExamSweepResult counts what one pass moved, by step.
 type ExamSweepResult struct {
-	Skipped                                                      bool // another task holds the lock
-	Started, Resumed, Synced, Submitted, Closed, Published, Lost int
+	Skipped                                                                    bool // another task holds the lock
+	Started, Resumed, Synced, Submitted, DefendOpened, Closed, Published, Lost int
 }
 
 // RunExamSweeper passes every examSweepEvery until ctx ends; a failed pass is logged and the next one tries again.
@@ -245,6 +246,7 @@ func (s *ExamSweeper) Pass(ctx context.Context) (ExamSweepResult, error) {
 	each(pctx, "clock", work.Start, &res.Started, func(d repo.ExamDue) (bool, error) { return s.Store.StartExamClockDue(pctx, d) })
 	each(pctx, "resume", work.Resume, &res.Resumed, func(d repo.ExamDue) (bool, error) { return s.Store.ResumeExamDue(pctx, d) })
 	each(pctx, "deadline", work.Deadline, &res.Submitted, func(d repo.ExamDue) (bool, error) { return s.Store.SubmitExamDue(pctx, d) })
+	each(pctx, "defend_open", work.DefendOpen, &res.DefendOpened, func(d repo.ExamDue) (bool, error) { return s.Store.OpenExamDefendDue(pctx, d) })
 	each(pctx, "defend", work.Defend, &res.Closed, func(d repo.ExamDue) (bool, error) { return s.Store.CloseExamDefend(pctx, d) })
 	each(pctx, "publish", work.Publish, &res.Published, func(d repo.ExamDue) (bool, error) {
 		state, err := s.Store.PublishExam(pctx, d)

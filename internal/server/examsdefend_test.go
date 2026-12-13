@@ -31,6 +31,15 @@ func TestExamAttemptObjectDrawsDefend(t *testing.T) {
 	}
 }
 
+func TestExamAttemptObjectDefendPreparing(t *testing.T) {
+	v := submittedView(false)
+	v.Defend = &repo.ExamDefend{Questions: []string{}, Answers: []string{}, Preparing: true}
+	rec := examCall(examsHandler(&fakeExams{view: v, found: true}, NewRateLimits(1)), http.MethodGet, "/v1/exams/current", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"defend":{"preparing":true}`) {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestExamSaveDefendAnswers(t *testing.T) {
 	saved := time.Date(2027, 2, 14, 10, 41, 2, 0, time.UTC)
 	cases := []struct {
