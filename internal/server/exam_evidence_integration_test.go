@@ -35,7 +35,17 @@ type evidenceRunner struct {
 	onDetach func(id string)
 	ids      []string
 	bounded  bool
+	freed    []string // runner ids Destroy was asked to free
 }
+
+func (r *evidenceRunner) Destroy(_ context.Context, id string) error {
+	r.mu.Lock()
+	r.freed = append(r.freed, id)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *evidenceRunner) List(context.Context) ([]runnerapi.Machine, error) { return nil, nil }
 
 func (r *evidenceRunner) Detach(ctx context.Context, id string) (runnerapi.Disk, error) {
 	r.mu.Lock()
@@ -194,7 +204,7 @@ func TestEvidenceStepRetriesAFailedDetach(t *testing.T) {
 	rn := &evidenceRunner{err: runnerapi.ErrUnavailable}
 	w, _ := evidenceWorker(t, rn)
 	free := func() { asOwner(t, "UPDATE machines SET lease_until = NULL WHERE id = '"+machine+"'") }
-	for _, e := range []error{runnerapi.ErrUnavailable, runnerapi.ErrTimeout, runnerapi.ErrNotFound} {
+	for _, e := range []error{runnerapi.ErrUnavailable, runnerapi.ErrTimeout} {
 		rn.set(e)
 		if n, err := w.Tick(context.Background()); err != nil || n != 0 {
 			t.Fatalf("%v: tick %d %v", e, n, err)
@@ -211,7 +221,7 @@ func TestEvidenceStepRetriesAFailedDetach(t *testing.T) {
 	if got := dbq(t, "SELECT state||'|'||end_reason FROM machines WHERE id = '"+machine+"'"); got != "stopping|submitted" {
 		t.Fatalf("machine: %s", got)
 	}
-	if len(rn.ids) != 4 {
+	if len(rn.ids) != 3 {
 		t.Fatalf("detach calls: %v", rn.ids)
 	}
 }
@@ -389,5 +399,36 @@ func TestTimersSkipACheckingMachine(t *testing.T) {
 	}
 	if got := dbq(t, "SELECT state FROM machines WHERE id = '"+bobM+"'"); got != "stopping" {
 		t.Errorf("control, a ready machine of the same age: %s", got)
+	}
+}
+
+// R71, R78: a checking machine whose runner answers 404, with the runner listing nothing (so the reconciler's mass-loss
+// guard would never take it), ends lost in the evidence step, the runner frees what it left, and the sweeper loses the
+// attempt; the disk row is then due.
+func TestEvidenceStepEndsAMachineTheRunnerNoLongerHasAsLost(t *testing.T) {
+	attempt, machine, runner, _ := submittedExam(t)
+	rn := &evidenceRunner{err: runnerapi.ErrNotFound}
+	w, _ := evidenceWorker(t, rn)
+	if n, err := w.Tick(context.Background()); err != nil || n != 1 {
+		t.Fatalf("tick: %d %v", n, err)
+	}
+	if got := dbq(t, "SELECT state||'|'||end_reason||'|'||(runner_id IS NULL)||'|'||(lease_until IS NULL) FROM machines WHERE id = '"+machine+"'"); got != "failed|lost|true|true" {
+		t.Fatalf("machine: %s", got)
+	}
+	if len(rn.freed) != 1 || rn.freed[0] != runner {
+		t.Fatalf("destroyed: %v, want [%s]", rn.freed, runner)
+	}
+	if got := dbq(t, "SELECT detached_at IS NULL FROM teardown_jobs WHERE attempt_id = '"+attempt+"'"); got != "t" {
+		t.Fatalf("row: %s", got)
+	}
+	s, _ := sweeperWith(t, &accessRunner{})
+	if res := sweep(t, s); res.Lost != 1 {
+		t.Fatalf("sweeper: %+v", res)
+	}
+	if got := dbq(t, "SELECT state||'|'||(submitted_at IS NOT NULL) FROM exam_attempts WHERE id = '"+attempt+"'"); got != "lost|true" {
+		t.Fatalf("attempt: %s", got)
+	}
+	if n, err := w.Tick(context.Background()); err != nil || n != 0 {
+		t.Fatalf("second tick: %d %v", n, err)
 	}
 }

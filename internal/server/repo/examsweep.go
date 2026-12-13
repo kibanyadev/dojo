@@ -459,7 +459,7 @@ ON CONFLICT DO NOTHING`, attempt); err != nil {
 		return false, fmt.Errorf("teardown row: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE machines SET state = 'checking', lease_until = NULL, updated_at = now()
-WHERE attempt_id = $1 AND kind = 'exam' AND state IN ('ready', 'running', 'paused')`, attempt); err != nil {
+WHERE attempt_id = $1 AND kind = 'exam' AND state IN ('ready', 'running', 'paused') AND runner_id IS NOT NULL`, attempt); err != nil {
 		return false, fmt.Errorf("check machine: %w", err)
 	}
 	return false, notifyExam(ctx, tx, learner, attempt, "submitted")
