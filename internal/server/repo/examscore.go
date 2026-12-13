@@ -86,9 +86,11 @@ func (s *Store) ReadExamScoreAttempt(ctx context.Context, l ExamScoreLease) (sco
 	var snap ExamSnapshot
 	var raw, rubrics []byte
 	var id, learner, role string
-	err := s.pool.QueryRow(ctx, `SELECT id::text, learner_id::text, role_id::text, variant_id, submitted_at, def_snapshot, exam_rubrics(id)
+	err := s.pool.QueryRow(ctx, `SELECT id::text, learner_id::text, role_id::text, variant_id, submitted_at, def_snapshot, exam_rubrics(id),
+    coalesce((SELECT resource_id FROM teardown_jobs tj WHERE tj.attempt_id = exam_attempts.id AND tj.detached_at IS NOT NULL
+        ORDER BY tj.created_at, tj.id LIMIT 1), '')
 FROM exam_attempts WHERE id = $1 AND state = 'submitted' AND provisional_result IS NULL`, l.Attempt).
-		Scan(&id, &learner, &role, &a.VariantID, &a.SubmittedAt, &raw, &rubrics)
+		Scan(&id, &learner, &role, &a.VariantID, &a.SubmittedAt, &raw, &rubrics, &a.DiskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, false, nil
 	}
@@ -101,8 +103,14 @@ FROM exam_attempts WHERE id = $1 AND state = 'submitted' AND provisional_result 
 	a.ID, a.LearnerID, a.RoleID = id, learner, role
 	a.PassItems = int(snap.PassItems)
 	a.Bundle = score.Bundle{Key: snap.Variant.BundleKey, SHA256: snap.Variant.BundleSHA256, Bytes: int64(snap.Variant.BundleBytes)}
+	var messages map[string]struct {
+		Body string `json:"body"`
+	}
+	if len(snap.Variant.Parts) > 0 && json.Unmarshal(snap.Variant.Parts, &messages) != nil {
+		return a, false, errors.New("read attempt: unreadable messages")
+	}
 	for _, it := range snap.Items {
-		a.Items = append(a.Items, score.Item{Code: it.Code, Kind: it.Kind, Part: it.Part, Title: it.Title})
+		a.Items = append(a.Items, score.Item{Code: it.Code, Kind: it.Kind, Part: it.Part, Title: it.Title, Message: messages[it.Part].Body})
 	}
 	a.Rubrics = map[string][]score.Criterion{}
 	if len(rubrics) > 0 {
@@ -196,4 +204,40 @@ WHERE id = $1 AND score_tries = $2 AND provisional_result IS NULL`, l.Attempt, l
 		return false, nil
 	}
 	return true, commitExam(ctx, tx)
+}
+
+// DeferExamScore moves the retry of a scoring that must wait for an operator's switch (paused reviews) without counting
+// a try, guarded on the tries the lease read and on the attempt still waiting for a result. It reports whether it wrote.
+func (s *Store) DeferExamScore(ctx context.Context, l ExamScoreLease, delaySeconds float64) (bool, error) {
+	tx, err := s.beginScoreTx(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	state, ok, err := lockExamAttempt(ctx, tx, l.Learner, l.Attempt)
+	if err != nil || !ok || state != "submitted" {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE exam_attempts SET score_next_at = now() + make_interval(secs => $3::float8), updated_at = now()
+WHERE id = $1 AND score_tries = $2 AND provisional_result IS NULL`, l.Attempt, l.Tries, delaySeconds)
+	if err != nil {
+		return false, fmt.Errorf("score deferral: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	return true, commitExam(ctx, tx)
+}
+
+const insertExamReviewSQL = `
+INSERT INTO ai_reviews (org_id, learner_id, item_id, submit_count, model, tokens_in, tokens_out, outcome)
+SELECT org_id, learner_id, $2, 1, $3, $4, $5, $6 FROM exam_attempts WHERE id = $1`
+
+// RecordExamReview writes one ai_reviews row for an exam rubric call (item_id exam:<variant>:<item>); it never counts
+// toward the daily cap and holds no text. An attempt deleted meanwhile writes nothing.
+func (s *Store) RecordExamReview(ctx context.Context, attempt, item string, c ReviewCall) error {
+	if _, err := s.pool.Exec(ctx, insertExamReviewSQL, attempt, item, c.Model, c.TokensIn, c.TokensOut, c.Outcome); err != nil {
+		return fmt.Errorf("record exam review: %w", err)
+	}
+	return nil
 }

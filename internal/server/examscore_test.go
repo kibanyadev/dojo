@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kibanyadev/dojo/internal/ai"
 	"github.com/kibanyadev/dojo/internal/catalog"
 	"github.com/kibanyadev/dojo/internal/exam/score"
 	"github.com/kibanyadev/dojo/internal/server/repo"
@@ -20,6 +22,7 @@ type fakeScoreStore struct {
 	missing  bool
 	finished [][]score.ItemResult
 	failed   []float64
+	deferred []float64
 	readErr  error
 	plan     repo.ExamDefendPlan
 	planErr  error
@@ -38,6 +41,11 @@ func (f *fakeScoreStore) FinishExamScore(_ context.Context, _ repo.ExamScoreLeas
 }
 func (f *fakeScoreStore) FailExamScore(_ context.Context, _ repo.ExamScoreLease, d float64) (bool, error) {
 	f.failed = append(f.failed, d)
+	return true, nil
+}
+
+func (f *fakeScoreStore) DeferExamScore(_ context.Context, _ repo.ExamScoreLease, d float64) (bool, error) {
+	f.deferred = append(f.deferred, d)
 	return true, nil
 }
 
@@ -103,6 +111,17 @@ func TestExamScoreWorkerFailures(t *testing.T) {
 	}
 }
 
+func TestExamScoreWorkerPausedReviewsWaitWithoutCountingATry(t *testing.T) {
+	st := &fakeScoreStore{leases: []repo.ExamScoreLease{{Tries: 2}}, attempt: scoreAttempt()}
+	w := &ExamScoreWorker{Store: st, Scorer: stubScorer{err: fmt.Errorf("scoring: %w", ai.ErrReviewsPaused)}}
+	if n, err := w.Tick(context.Background()); err != nil || n != 0 {
+		t.Fatalf("tick: %d %v", n, err)
+	}
+	if len(st.failed) != 0 || len(st.finished) != 0 || len(st.deferred) != 1 || st.deferred[0] != (15*time.Minute).Seconds() {
+		t.Fatalf("failed %v finished %d deferred %v", st.failed, len(st.finished), st.deferred)
+	}
+}
+
 func TestExamScoreWorkerSkipsAGoneAttempt(t *testing.T) {
 	st := &fakeScoreStore{leases: []repo.ExamScoreLease{{}}, missing: true}
 	w := &ExamScoreWorker{Store: st, Scorer: stubScorer{err: errors.New("must not be called")}}
@@ -123,21 +142,24 @@ func TestExamScoreWorkerStopsOnCancel(t *testing.T) {
 
 func TestParseExamScorer(t *testing.T) {
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	checker := &CheckerScorer{}
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
-		ok   bool
+		want score.Scorer
 		msg  string
 	}{
-		{"default in local", map[string]string{"DOJO_ENV": "local"}, true, ""},
-		{"standin in local", map[string]string{"DOJO_ENV": "local", "DOJO_EXAM_SCORER": " standin "}, true, ""},
-		{"standin outside local", map[string]string{"DOJO_ENV": "pre"}, false, "needs DOJO_ENV=local"},
-		{"standin with no env", map[string]string{}, false, "needs DOJO_ENV=local"},
-		{"unknown", map[string]string{"DOJO_ENV": "local", "DOJO_EXAM_SCORER": "checker"}, false, "not available"},
+		{"default is the checker", map[string]string{"DOJO_ENV": "pre"}, checker, ""},
+		{"default in local is the checker", map[string]string{"DOJO_ENV": "local"}, checker, ""},
+		{"checker named", map[string]string{"DOJO_ENV": "pro", "DOJO_EXAM_SCORER": " checker "}, checker, ""},
+		{"standin in local", map[string]string{"DOJO_ENV": "local", "DOJO_EXAM_SCORER": " standin "}, score.Standin{}, ""},
+		{"standin outside local", map[string]string{"DOJO_ENV": "pre", "DOJO_EXAM_SCORER": "standin"}, nil, "needs DOJO_ENV=local"},
+		{"standin with no env", map[string]string{"DOJO_EXAM_SCORER": "standin"}, nil, "needs DOJO_ENV=local"},
+		{"unknown", map[string]string{"DOJO_ENV": "local", "DOJO_EXAM_SCORER": "bedrock"}, nil, "not available"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := ParseExamScorer(env(tc.env))
-			if tc.ok != (err == nil) || (tc.ok && s == nil) || (!tc.ok && !strings.Contains(err.Error(), tc.msg)) {
+			s, err := ParseExamScorer(env(tc.env), checker)
+			if tc.msg == "" && (err != nil || s != tc.want) || tc.msg != "" && (err == nil || !strings.Contains(err.Error(), tc.msg)) {
 				t.Fatalf("got %v %v", s, err)
 			}
 		})
