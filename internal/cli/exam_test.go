@@ -297,6 +297,8 @@ func TestStatusShowsTheExamLine(t *testing.T) {
 		{att("submitted", ""), "Exam: Support L1, submitted. Checking your work."},
 		{att("lost", ""), "Exam: Support L1, machine lost, does not count."},
 		{att("published", `,"result":{"result":"not_yet"}`), "Exam: Support L1, result: not yet. See the details on the exam page."},
+		{att("appealed", `,"result":{"result":"not_yet"},"appeal":{"state":"open"}`), "Exam: Support L1, result: not yet. See the details on the exam page. Appeal open."},
+		{att("published", `,"result":{"result":"not_yet"},"appeal":{"state":"upheld"}`), "Exam: Support L1, result: not yet. See the details on the exam page."},
 	} {
 		e := examEnv(t, &fakeExam{current: []string{c.body}})
 		if err := e.run(t, "status"); err != nil || !strings.Contains(e.out.String(), c.want+"\n") {
