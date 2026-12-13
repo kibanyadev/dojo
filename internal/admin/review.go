@@ -97,6 +97,7 @@ type ReviewStore interface {
 	Queue(ctx context.Context) (ReviewQueue, error)
 	// Attempt returns ErrNotFound for an unknown id.
 	Attempt(ctx context.Context, op Operator, id string) (ReviewAttempt, error)
+	SpendReader
 	ReviewActions
 }
 
@@ -378,8 +379,8 @@ func (i ReviewItem) OverrideLabel() string {
 // HasOverride is true when an operator decided this item.
 func (i ReviewItem) HasOverride() bool { return i.Override != nil }
 
-var queuePage = template.Must(template.New("queue").Parse(layoutTemplates + `{{template "head" .}}
-<h1>Review queue</h1>
+var queuePage = template.Must(template.New("queue").Parse(layoutTemplates + spendTemplate + `{{template "head" .}}
+<h1>Review queue</h1>{{template "spend" .}}
 <section class="card" aria-labelledby="passes"><h2 id="passes">Passes to confirm</h2>
 {{if .Q.Passes}}<div class="table-wrap" role="region" aria-label="Passes to confirm" tabindex="0"><table><caption>Oldest first. Times are UTC.</caption>
 <thead><tr><th scope="col">Role</th><th scope="col">Work day</th><th scope="col">Submitted</th><th scope="col">Waiting for</th><th scope="col">Items passed</th><th scope="col">Open</th></tr></thead>
@@ -462,7 +463,7 @@ func (u *reviewUI) queue(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "lookup failed", http.StatusInternalServerError)
 		return
 	}
-	render(w, http.StatusOK, queuePage, map[string]any{"Title": "Review queue", "CSRF": csrfFrom(r.Context()), "Q": q})
+	render(w, http.StatusOK, queuePage, map[string]any{"Title": "Review queue", "CSRF": csrfFrom(r.Context()), "Q": q, "Spend": spendFor(ctx, r, u.Review)})
 }
 
 func (u *reviewUI) attempt(w http.ResponseWriter, r *http.Request) {

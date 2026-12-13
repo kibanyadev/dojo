@@ -22,6 +22,7 @@ func TestRegistryKeys(t *testing.T) {
 		"max_exam_machines":       {KindInt, 0, 100},
 		"exam_warm_pool_size":     {KindInt, 0, 20},
 		"pass_review_required":    {KindBool, 0, 0},
+		"exam_spend_alarm_h":      {KindInt, 0, 100000},
 	}
 	if len(All()) != len(want) {
 		t.Fatalf("registry has %d keys, want %d", len(All()), len(want))
@@ -262,5 +263,27 @@ func TestPassReviewRequiredReadsTrueUnlessFalse(t *testing.T) {
 	}
 	if !PassReviewRequired(nil) {
 		t.Error("a missing value must read true")
+	}
+}
+
+func TestSpendOver(t *testing.T) {
+	tests := []struct {
+		name    string
+		seconds int64
+		alarmH  int
+		want    bool
+	}{
+		{"below", 1000*3600 - 1, 1000, false},
+		{"at", 1000 * 3600, 1000, true},
+		{"over", 1000*3600 + 1, 1000, true},
+		{"off at 0", 5000 * 3600, 0, false},
+		{"none used", 0, 1, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := SpendOver(tt.seconds, tt.alarmH); got != tt.want {
+				t.Errorf("SpendOver(%d, %d) = %v, want %v", tt.seconds, tt.alarmH, got, tt.want)
+			}
+		})
 	}
 }

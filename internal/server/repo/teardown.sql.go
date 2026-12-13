@@ -27,6 +27,20 @@ func (q *Queries) AdoptOrphanDisk(ctx context.Context, resourceID string) (int64
 	return result.RowsAffected(), nil
 }
 
+const examMachineSeconds = `-- name: ExamMachineSeconds :one
+SELECT coalesce(sum(coalesce(seconds, greatest(0, extract(epoch FROM now() - started_at))::bigint)), 0)::bigint AS seconds
+FROM hosted_sessions
+WHERE counted_as = 'exam' AND started_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+`
+
+// This UTC month's exam machine seconds: closed sessions as recorded, open ones to now (R87).
+func (q *Queries) ExamMachineSeconds(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, examMachineSeconds)
+	var seconds int64
+	err := row.Scan(&seconds)
+	return seconds, err
+}
+
 const failTeardownJob = `-- name: FailTeardownJob :execrows
 UPDATE teardown_jobs SET tries = tries + 1, next_at = now() + make_interval(secs => $1::float8),
     last_error = left($2::text, 500), updated_at = now()

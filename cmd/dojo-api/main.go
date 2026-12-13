@@ -167,6 +167,7 @@ func run(args []string) error {
 		go server.RunActivityPoller(ctx, &server.ActivityPoller{Store: store, Runner: runner}, activityEvery)
 	}
 
+	go server.RunSpendAlarm(ctx, &server.SpendAlarm{Store: store.Queries()})
 	go server.RunExamSweeper(ctx, &server.ExamSweeper{Store: store, Access: examAccess})
 	scoreWorker := &server.ExamScoreWorker{Store: store, Scorer: examScorer, Bundles: objects}
 	if runner != nil {

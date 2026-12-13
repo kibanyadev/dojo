@@ -29,3 +29,9 @@ INSERT INTO teardown_jobs (kind, resource_id) VALUES ('disk', $1)
 ON CONFLICT (kind, resource_id) DO UPDATE
 SET done_at = NULL, next_at = NULL, tries = 0, last_error = NULL, updated_at = now()
 WHERE teardown_jobs.done_at IS NOT NULL;
+
+-- name: ExamMachineSeconds :one
+-- This UTC month's exam machine seconds: closed sessions as recorded, open ones to now (R87).
+SELECT coalesce(sum(coalesce(seconds, greatest(0, extract(epoch FROM now() - started_at))::bigint)), 0)::bigint AS seconds
+FROM hosted_sessions
+WHERE counted_as = 'exam' AND started_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
