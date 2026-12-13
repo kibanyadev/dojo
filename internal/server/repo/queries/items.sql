@@ -34,10 +34,11 @@ SET draft = EXCLUDED.draft, draft_saved_at = now(), body = EXCLUDED.body,
     submitted_at = now(), submit_count = written_work.submit_count + 1, review_state = EXCLUDED.review_state,
     review_tries = 0, review_next_at = now(), updated_at = now();
 
--- The hidden daily cap: this learner's review calls of the current UTC day that reached the model.
+-- The hidden daily cap: this learner's written-work review calls of the current UTC day that reached the
+-- model. Exam reviews (item_id 'exam:...') never count (R80).
 -- name: CountReviewCallsToday :one
 SELECT count(*) FROM ai_reviews
-WHERE learner_id = $1 AND outcome IN ('ok', 'invalid')
+WHERE learner_id = $1 AND outcome IN ('ok', 'invalid') AND item_id NOT LIKE 'exam:%'
   AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
 
 -- name: GetSystemFlag :one

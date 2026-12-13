@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/kibanyadev/dojo/internal/ai"
+	"github.com/kibanyadev/dojo/internal/exam/limits"
 )
 
 const (
@@ -76,7 +77,7 @@ func standinRubric(ctx context.Context, it Item, rubric []Criterion, body string
 	passed := true
 	var rev ai.Result
 	if strings.TrimSpace(body) != "" {
-		req := ai.Request{Prompt: it.Title, Body: body}
+		req := ai.Request{Prompt: it.Title, Body: body, MaxInputTokens: limits.ExamReviewInputTokens, MaxOutputTokens: limits.ExamReviewOutputTokens}
 		for _, c := range rubric {
 			req.Rubric = append(req.Rubric, ai.Criterion{ID: c.ID, Text: c.Text})
 		}
