@@ -40,6 +40,18 @@ var m6aAnswers = map[string]string{
 	"handoff": "The state: the printer is fixed, the disk is still open.\nWatch the disk tonight.",
 }
 
+// m6aWaitDefend waits for the scoring worker to write the defend questions from the attempt's disk (R81): well inside the
+// sweeper's 2-minute fallback, so the fallback did not write them.
+func m6aWaitDefend(t *testing.T, attempt string) {
+	t.Helper()
+	eventually(t, 100*time.Second, "defend questions from the diff", func() bool {
+		return m6aAttempt(t, attempt, "(defend_opened_at IS NOT NULL)::text") == "true"
+	})
+	if got := m6aAttempt(t, attempt, "(defend_opened_at - submitted_at < interval '110 seconds')||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)"); got != "true|3" {
+		t.Fatalf("defend of %s: %s", attempt, got)
+	}
+}
+
 func m6aSQL(s string) string { return strings.ReplaceAll(s, "'", "''") }
 
 // m6aSeedFixtureExam replaces the hand-made exam rows of examUsers with the fixture catalog's Support L1 exam: its parts,
@@ -400,7 +412,7 @@ func TestE2EM6aTheWorkDay(t *testing.T) {
 	stage("the sweeper submits bob at the deadline", func(t *testing.T) {
 		asOwner(t, "UPDATE exam_attempts SET deadline = now() - interval '1 second' WHERE id = '"+bobAt+"'")
 		m6aWaitState(t, 60*time.Second, bobAt, "submitted")
-		if got := m6aAttempt(t, bobAt, "submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)"); got != "deadline|3" {
+		if got := m6aAttempt(t, bobAt, "submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)"); got != "deadline|0" {
 			t.Fatalf("bob submitted: %s", got)
 		}
 		waitDestroyed(t, bobMachine, "submitted", bobRunner)
@@ -414,7 +426,7 @@ func TestE2EM6aTheWorkDay(t *testing.T) {
 		if got := out.String()[seen:]; !strings.Contains(got, "Parts with an answer: ") || !strings.Contains(got, "Submitted. Checking your work.") {
 			t.Fatalf("submit output:\n%s", got)
 		}
-		if got := m6aAttempt(t, adaAt, "state||'|'||submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)"); got != "submitted|learner|3" {
+		if got := m6aAttempt(t, adaAt, "state||'|'||submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)"); got != "submitted|learner|0" {
 			t.Fatalf("ada submitted: %s", got)
 		}
 		seen = len(out.String())
@@ -426,6 +438,8 @@ func TestE2EM6aTheWorkDay(t *testing.T) {
 	})
 
 	stage("defend is answered by ada and skipped by bob", func(t *testing.T) {
+		m6aWaitDefend(t, adaAt)
+		m6aWaitDefend(t, bobAt)
 		if code, body := defendCode(ada, "1", "The queue was stuck, a new driver would not have cleared it."); code != 200 {
 			t.Fatalf("defend 1: %d %s", code, body)
 		}

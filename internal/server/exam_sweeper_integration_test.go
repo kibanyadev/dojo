@@ -149,7 +149,7 @@ func TestSweeperSubmitsAtTheDeadline(t *testing.T) {
 	if res := sweep(t, s); res.Submitted != 1 {
 		t.Fatalf("not submitted: %+v", res)
 	}
-	if got := dbq(t, "SELECT state||'|'||submit_reason||'|'||(submitted_at IS NOT NULL)||'|'||(SELECT string_agg(position||question, ',' ORDER BY position) FROM exam_defense WHERE attempt_id = a.id) FROM exam_attempts a WHERE id = '"+attempt+"'"); got != "submitted|deadline|true|1a,2b,3c" {
+	if got := dbq(t, "SELECT state||'|'||submit_reason||'|'||(submitted_at IS NOT NULL)||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)||'|'||(defend_opened_at IS NULL) FROM exam_attempts a WHERE id = '"+attempt+"'"); got != "submitted|deadline|true|0|true" {
 		t.Fatalf("attempt: %s", got)
 	}
 	if got := dbq(t, "SELECT state||'|'||coalesce(end_reason, '-') FROM machines WHERE id = '"+machine+"'"); got != "checking|-" {
@@ -192,7 +192,7 @@ func TestSubmitExamByTheLearnerAndALostMachine(t *testing.T) {
 	if err := store.SubmitExam(ctx, learner("1001")); err != nil {
 		t.Fatalf("submit: %v", err)
 	}
-	if got := dbq(t, "SELECT state||'|'||submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id) FROM exam_attempts a WHERE id = '"+adaA+"'"); got != "submitted|learner|3" {
+	if got := dbq(t, "SELECT state||'|'||submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id) FROM exam_attempts a WHERE id = '"+adaA+"'"); got != "submitted|learner|0" {
 		t.Fatalf("ada: %s", got)
 	}
 	if got := dbq(t, "SELECT state||'|'||coalesce(end_reason, '-') FROM machines WHERE id = '"+adaM+"'"); got != "checking|-" {
@@ -208,6 +208,61 @@ func TestSubmitExamByTheLearnerAndALostMachine(t *testing.T) {
 	}
 	if got := dbq(t, "SELECT state||'|'||(lost_at IS NOT NULL)||'|'||access||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)||'|'||(SELECT count(*) FROM inbox_items WHERE ref = a.id||':lost') FROM exam_attempts a WHERE id = '"+bobA+"'"); got != "lost|true|closed|0|1" {
 		t.Fatalf("bob: %s", got)
+	}
+}
+
+// R81: with no diff 2 minutes after submit the sweeper writes the authored three, once, and the 30 minutes run from then.
+func TestSweeperWritesTheAuthoredDefendAfterTwoMinutes(t *testing.T) {
+	us := examUsers(t, "ada", "bob")
+	asOwner(t, "UPDATE system_flags SET value = '5'::jsonb WHERE key = 'max_exam_machines'")
+	s, _ := sweeperWith(t, &accessRunner{})
+	submitted := func(u labUser, ago string) string {
+		a, _, _ := readyExam(t, u, 60)
+		asOwner(t, "UPDATE exam_attempts SET state = 'submitted', started_at = now() - interval '4 hours', deadline = now() - interval '1 hour', submitted_at = now() - interval '"+ago+"', submit_reason = 'learner' WHERE id = '"+a+"'")
+		asOwner(t, "UPDATE machines SET state = 'stopping', end_reason = 'submitted' WHERE attempt_id = '"+a+"'")
+		return a
+	}
+	young, old := submitted(us["ada"], "90 seconds"), submitted(us["bob"], "3 minutes")
+	if res := sweep(t, s); res.DefendOpened != 1 {
+		t.Fatalf("first pass: %+v", res)
+	}
+	if got := dbq(t, "SELECT (defend_opened_at IS NULL)||'|'||coalesce((SELECT string_agg(position||question, ',' ORDER BY position) FROM exam_defense WHERE attempt_id = a.id), '') FROM exam_attempts a WHERE id = '"+young+"'"); got != "true|" {
+		t.Fatalf("young attempt: %s", got)
+	}
+	if got := dbq(t, "SELECT (defend_opened_at IS NOT NULL)||'|'||coalesce((SELECT string_agg(position||question, ',' ORDER BY position) FROM exam_defense WHERE attempt_id = a.id), '') FROM exam_attempts a WHERE id = '"+old+"'"); got != "true|1a,2b,3c" {
+		t.Fatalf("old attempt: %s", got)
+	}
+	if res := sweep(t, s); res.DefendOpened != 0 {
+		t.Fatalf("second pass wrote again: %+v", res)
+	}
+	asOwner(t, "UPDATE exam_attempts SET submitted_at = now() - interval '3 minutes' WHERE id = '"+young+"'")
+	if res := sweep(t, s); res.DefendOpened != 1 {
+		t.Fatalf("young attempt after 3 minutes: %+v", res)
+	}
+}
+
+// R81: the window is 30 minutes from the questions, not from submit.
+func TestSweeperClosesDefendFromDefendOpenedAt(t *testing.T) {
+	us := examUsers(t, "ada", "bob")
+	asOwner(t, "UPDATE system_flags SET value = '5'::jsonb WHERE key = 'max_exam_machines'")
+	s, _ := sweeperWith(t, &accessRunner{})
+	submitted := func(u labUser) string {
+		a, _, _ := readyExam(t, u, 60)
+		asOwner(t, "UPDATE exam_attempts SET state = 'submitted', started_at = now() - interval '4 hours', deadline = now() - interval '1 hour', submitted_at = now() - interval '40 minutes', submit_reason = 'learner' WHERE id = '"+a+"'")
+		asOwner(t, "UPDATE machines SET state = 'stopping', end_reason = 'submitted' WHERE attempt_id = '"+a+"'")
+		openDefend(t, a)
+		return a
+	}
+	late, early := submitted(us["ada"]), submitted(us["bob"])
+	asOwner(t, "UPDATE exam_attempts SET defend_opened_at = now() - interval '31 minutes' WHERE id = '"+late+"'")
+	asOwner(t, "UPDATE exam_attempts SET defend_opened_at = now() - interval '5 minutes' WHERE id = '"+early+"'")
+	if res := sweep(t, s); res.Closed != 1 {
+		t.Fatalf("pass: %+v", res)
+	}
+	for id, want := range map[string]string{late: "true", early: "false"} {
+		if got := dbq(t, "SELECT (defend_closed_at IS NOT NULL)::text FROM exam_attempts WHERE id = '"+id+"'"); got != want {
+			t.Errorf("closed %s = %s, want %s", id, got, want)
+		}
 	}
 }
 
@@ -247,7 +302,7 @@ func TestSweeperClosesDefendAndPublishes(t *testing.T) {
 		t.Fatalf("young: %s", got)
 	}
 
-	asOwner(t, "UPDATE exam_attempts SET submitted_at = now() - interval '31 minutes' WHERE id = '"+young+"'")
+	asOwner(t, "UPDATE exam_attempts SET defend_opened_at = now() - interval '31 minutes' WHERE id = '"+young+"'")
 	asOwner(t, "UPDATE system_flags SET value = 'true'::jsonb WHERE key = 'pass_review_required'")
 	if res := sweep(t, s); res.Closed != 1 || res.Published != 0 {
 		t.Fatalf("second pass: %+v", res)

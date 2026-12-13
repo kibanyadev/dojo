@@ -5132,6 +5132,30 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   `server.Runner` gained `Detach` only. The M6a ITs that read the machine after submit now expect `checking`
   with no end reason, `TestSweeperMarksALostMachineOnce` expects the late attempt to be lost on the next pass, and
   `scoreSeed` gives its attempt a detached row.
+- **Built in PR 12 (2026-12-13), defend from the diff.** `submitExam` no longer writes the three `exam_defense` rows:
+  an attempt is `submitted` with `defend_opened_at` null, and the attempt object's `defend` is `{"preparing": true}`
+  (`ExamDefend.Preparing`, read from a null `defend_opened_at`) until the questions exist. The scoring worker's first
+  step is `openDefend` (`internal/server/examscore.go`): `repo.ReadExamDefendPlan` (plain reads: the attempt's detached
+  disk id from its `teardown_jobs` row, the snapshot's bundle reference and authored questions, and whether
+  `defend_opened_at` is still null), the bundle through the same `BundleSource` as the machine worker (size and
+  sha256 checked, R67), then `checks.ParseBundled` and `ParseBaseline` over `checks/`, a `check` call with `watch` and
+  `baseline` only (`ExamScoreWorker.Runner`, a `DiskChecker`, and `server.Runner` gained `CheckDisk`), `ParseAnswer`
+  and `checks.DefendQuestions` (`internal/exam/checks/defend.go`, the R81 template: the first change of each changed
+  watch path in watch order, up to three, the rest from the authored list from its start, "Describe what you did and
+  why." for a missing one, each cut at 300 characters). `repo.OpenExamDefend` writes the rows (`ON CONFLICT DO
+  NOTHING`) and `defend_opened_at` in one transaction, learner then attempt, guarded on `submitted` and null, and
+  sends the exam event so the page leaves "preparing". A variant with no `checks/` or no `watch` skips the disk and
+  takes the authored three; a missing runner or bundle store, a runner or parse failure is logged and counts for
+  nothing (no try is spent), and `Score` runs anyway. The sweeper's step 5 has two parts: `OpenExamDefendDue` writes the authored three
+  for a `submitted` attempt with `defend_opened_at` null 2 minutes after `submitted_at` (new result field
+  `DefendOpened`), and the close, the learner's close and the save route all run from `defend_opened_at` plus 30
+  minutes and refuse while it is null (`409 defend_closed`). The 2 minutes and the defend step's 90 seconds (bundle read and disk check) are separate
+  bounds: a slow runner loses to the fallback, never the other way. `checks.ParseBundled` is new: a stored bundle's
+  `checks.yaml` is parsed with the request's rules because no exam is at hand to name the machine items. Deviation
+  from the spec's wording: none in behavior; the authored questions fill the free slots from the start of the list,
+  not from the slot's own position. The M6a ITs that read the three rows at submit now expect none, the defend ITs open
+  the questions with a helper (`openDefend`), and `TestE2EM6a` waits for the compose worker's diff (within 110
+  seconds of submit, so the fallback did not write it) before it answers or skips.
 - **Built in PR 14a (2026-12-13), the review caps.** `ai.Request` gains `MaxInputTokens` and `MaxOutputTokens` (zero means the
   written-work defaults, read through `InputCap()` and `OutputCap()`); `ai.Review` checks the input against the request's cap, and
   `ai.Standin` cuts its reply at `OutputCap()` the way a model stops at `max_tokens`, so the cut reply is `ErrInvalidReply`. The exam

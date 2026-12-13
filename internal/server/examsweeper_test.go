@@ -39,6 +39,9 @@ func (f *fakeSweepStore) ResumeExamDue(context.Context, repo.ExamDue) (bool, err
 func (f *fakeSweepStore) SubmitExamDue(context.Context, repo.ExamDue) (bool, error) {
 	return f.step("deadline")
 }
+func (f *fakeSweepStore) OpenExamDefendDue(context.Context, repo.ExamDue) (bool, error) {
+	return f.step("defend_open")
+}
 func (f *fakeSweepStore) CloseExamDefend(context.Context, repo.ExamDue) (bool, error) {
 	return f.step("defend")
 }
@@ -107,16 +110,16 @@ func TestAFailedDisconnectStillRecordsTheKeyGone(t *testing.T) {
 func due(n int) []repo.ExamDue { return make([]repo.ExamDue, n) }
 
 func TestSweepRunsEveryStepInOrder(t *testing.T) {
-	st := &fakeSweepStore{locked: true, outcome: "published", work: repo.ExamSweepWork{Start: due(1), Resume: due(1), Deadline: due(2), Defend: due(1), Publish: due(1), Lost: due(1)}}
+	st := &fakeSweepStore{locked: true, outcome: "published", work: repo.ExamSweepWork{Start: due(1), Resume: due(1), Deadline: due(2), DefendOpen: due(1), Defend: due(1), Publish: due(1), Lost: due(1)}}
 	res, err := (&ExamSweeper{Store: st}).Pass(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"pick", "clock", "resume", "deadline", "deadline", "defend", "publish", "lost"}
+	want := []string{"pick", "clock", "resume", "deadline", "deadline", "defend_open", "defend", "publish", "lost"}
 	if !reflect.DeepEqual(st.log, want) {
 		t.Fatalf("order %v", st.log)
 	}
-	if res != (ExamSweepResult{Started: 1, Resumed: 1, Submitted: 2, Closed: 1, Published: 1, Lost: 1}) {
+	if res != (ExamSweepResult{Started: 1, Resumed: 1, Submitted: 2, DefendOpened: 1, Closed: 1, Published: 1, Lost: 1}) {
 		t.Fatalf("result %+v", res)
 	}
 }
