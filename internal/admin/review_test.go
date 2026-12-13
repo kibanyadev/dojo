@@ -13,6 +13,28 @@ type fakeReview struct {
 	a     ReviewAttempt
 	err   error
 	views []string
+	// actErr is returned by the three writes; acts records each call as "kind args".
+	actErr error
+	acts   []string
+}
+
+func (f *fakeReview) Override(_ context.Context, op Operator, id, item string, passed *bool, note, expected string) error {
+	p := "nil"
+	if passed != nil {
+		p = map[bool]string{true: "true", false: "false"}[*passed]
+	}
+	f.acts = append(f.acts, strings.Join([]string{"override", op.Login, id, item, p, note, expected}, "|"))
+	return f.actErr
+}
+
+func (f *fakeReview) Publish(_ context.Context, op Operator, id, expected string) error {
+	f.acts = append(f.acts, strings.Join([]string{"publish", op.Login, id, expected}, "|"))
+	return f.actErr
+}
+
+func (f *fakeReview) Resolve(_ context.Context, op Operator, id, decision, note, expected string) error {
+	f.acts = append(f.acts, strings.Join([]string{"resolve", op.Login, id, decision, note, expected}, "|"))
+	return f.actErr
 }
 
 func (f *fakeReview) Queue(context.Context) (ReviewQueue, error) { return f.q, f.err }

@@ -45,6 +45,9 @@ func New(ready Readiness, d Deps) http.Handler {
 			u := &reviewUI{Review: d.Review}
 			mux.HandleFunc("GET /review", s.authenticated(u.queue))
 			mux.HandleFunc("GET /review/attempts/{id}", s.authenticated(u.attempt))
+			mux.HandleFunc("POST /review/attempts/{id}/items/{code}", s.authenticated(u.override))
+			mux.HandleFunc("POST /review/attempts/{id}/publish", s.authenticated(u.publish))
+			mux.HandleFunc("POST /review/appeals/{id}", s.authenticated(u.resolve))
 		}
 		if d.Learners != nil {
 			l := &lookup{Learners: d.Learners}

@@ -5193,6 +5193,21 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   the answer, the criteria from `rubric_result` and the machine checks parsed from `internal_output` (a line that is not a check is
   skipped), the defend answers, the appeal reason and "You published this result" from the `exam.publish` audit rows. Every grant
   needed already exists (00038, 00039, 00047); no migration. No actions yet (PR 19). The R87 banner waits for PR 20. A stored result the page cannot read (no criteria in `rubric_result`, or `internal_output` with no check line) shows "The stored result could not be read." rather than an empty table, and the appeal shows its state.
+- **Built in PR 19 (2026-12-13), the A1 actions.** `internal/admin/review_actions.go`: `POST /review/attempts/{id}/items/{code}`
+  (`override_item`), `POST /review/attempts/{id}/publish` (`admin_publish_attempt`) and `POST /review/appeals/{id}`
+  (`resolve_appeal`), each behind the session and CSRF check, each a POST then a 303 to the attempt (the queue after a
+  resolve). The attempt page carries the forms: per item a Passed, Not yet or Clear choice and a note, a Publish button
+  worded from the effective items against the snapshot's `pass_items`, and an upheld or overturned choice with the note the
+  learner reads. Every form sends the `expected` JSON of R84, built by the page's own read from the `exam_item_results`
+  rows. The note is checked in the handler (1 to 1,000 characters, none for Clear). A stale `expected` (40001) shows a
+  409 page, "This attempt changed since you opened it. Nothing was written.", with a link to open it again; a
+  `check_violation` or a null answer from a function shows its message the same way. `admin.WithAuditRows` is new: the
+  action returns its audit rows after the call and they are written in the same transaction, which `WithAudit` cannot do
+  because the publish result and the voided ids are known only then. `resolve_appeal` writes `appeal.resolve` (target
+  `exam_appeal`) and one `exam.void` row per id in its `voided` list, reason "Overturn of an earlier attempt". Deviations:
+  the audit validator refuses a key with the same value in `before` and `after`, so the override row carries `item` in
+  `after` only and omits `passed` from `before` when the decision repeats; an upheld resolve records no `result` and an
+  overturn records `not_yet` to `passed`. No migration: 00048 already grants the three functions to `dojo_admin`.
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.
