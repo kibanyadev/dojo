@@ -5247,7 +5247,7 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   The R89 list is asserted as follows.
   - No route out: from inside Ada's machine the internet, a public resolver, the API, Postgres, the runner's mTLS and
     gateway ports, the operator service and another exam machine are all unreachable. Each internal target is first shown
-    to accept a connection from the API's own network namespace, so a wrong port cannot pass.
+    to accept a connection from a container on its own network, so a wrong port cannot pass.
   - No access after submit or during a pause: sockets are opened on the parent test and kept across stages. A pause cuts
     Ada's open terminal and a fresh one and a save are refused; after the resume a fresh terminal opens, which is the
     control for the refusals. With the machine worker and sweeper held quiet, Ada's submit cuts her open terminal (in under a

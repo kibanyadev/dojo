@@ -71,23 +71,19 @@ func m6bServiceIPs(t *testing.T, service string) []string {
 	return ips
 }
 
-// m6bOpenFromStack returns the addresses a probe in the API's own network namespace connects to: the control that
-// each refused target really listens.
-func m6bOpenFromStack(t *testing.T, addrs []string) map[string]bool {
+// m6bServiceNets maps each network a compose service is on to its address there.
+func m6bServiceNets(t *testing.T, service string) map[string]string {
 	t.Helper()
-	return m6bOpenFrom(t, "container:"+m6bServiceID(t, "api"), addrs)
-}
-
-// m6bGatewayNetwork is the compose network the SSH gateway listens on; only the runner is on it, and Linux keeps
-// bridge networks apart, so the gateway listener's control probes from a container on this network.
-func m6bGatewayNetwork(t *testing.T) string {
-	t.Helper()
-	name := strings.TrimSpace(sh(t, "docker", "network", "ls", "--filter", "label=dojo.network=gateway",
-		"--filter", "label=com.docker.compose.project="+composeProject(t), "--format", "{{.Name}}"))
-	if name == "" || strings.Contains(name, "\n") {
-		t.Fatalf("control: want one gateway network, got %q", name)
+	nets := map[string]string{}
+	for _, f := range strings.Fields(sh(t, "docker", "inspect", "-f", "{{range $n, $v := .NetworkSettings.Networks}}{{$n}}={{$v.IPAddress}} {{end}}", m6bServiceID(t, service))) {
+		if n, ip, ok := strings.Cut(f, "="); ok && ip != "" {
+			nets[n] = ip
+		}
 	}
-	return name
+	if len(nets) == 0 {
+		t.Fatalf("no network for %s", service)
+	}
+	return nets
 }
 
 func m6bOpenFrom(t *testing.T, network string, addrs []string) map[string]bool {
@@ -543,19 +539,23 @@ END $$`)
 		for _, ip := range bobIPs {
 			targets = append(targets, target{"another exam machine", ip + "/22"})
 		}
-		var addrs []string
-		for _, l := range listens {
-			addrs = append(addrs, l.addr)
-		}
-		open := m6bOpenFromStack(t, addrs)
-		var gw []string
-		for _, l := range listens {
-			if l.what == "the gateway listener" {
-				gw = append(gw, l.addr)
+		// Linux keeps bridge networks apart, so each address is probed from a container on its own network.
+		open := map[string]bool{}
+		for _, svc := range []string{"api", "db", "runner", "admin"} {
+			for n, ip := range m6bServiceNets(t, svc) {
+				var on []string
+				for _, l := range listens {
+					if strings.HasPrefix(l.addr, ip+"/") {
+						on = append(on, l.addr)
+					}
+				}
+				if len(on) == 0 {
+					continue
+				}
+				for a := range m6bOpenFrom(t, n, on) {
+					open[a] = true
+				}
 			}
-		}
-		for a := range m6bOpenFrom(t, m6bGatewayNetwork(t), gw) {
-			open[a] = true
 		}
 		seen := map[string]bool{}
 		for _, l := range listens {
