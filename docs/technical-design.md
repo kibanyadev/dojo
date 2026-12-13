@@ -5185,6 +5185,14 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
   retry, the paused path and the exam rows of `ai_reviews` that the daily count ignores. The review prompt is the part's message: `score.Item.Message` is filled from the snapshot's
   `variant.parts` by the item's part. The flag is read again before each rubric item's call, so a pause taken during the machine
   check stops further calls (within the flag's 30 second cache, as for written work). An answered rubric item with no part message fails the whole `Score` rather than send an empty prompt. Deviation: `ParseExamScorer` gained the `*CheckerScorer` parameter.
+- **Built in PR 18 (2026-12-13), the A1 queue.** `internal/admin/review.go`: `GET /review` lists the `grade_pending` attempts oldest
+  `submitted_at` first (role, variant, submitted, waiting for, effective items passed of the snapshot's items) and the `open` appeals
+  oldest first (first 120 characters of the reason), with no learner name and no audit row. `GET /review/attempts/{id}` runs in
+  `WithAudit` (`exam.review.view`, target `exam_attempt`) and shows the learner (linked to A2), role, variant, state, time used, extra
+  time, each snapshot item with its score, override and summary, the part message from `def_snapshot` (`variant.parts[part].body`),
+  the answer, the criteria from `rubric_result` and the machine checks parsed from `internal_output` (a line that is not a check is
+  skipped), the defend answers, the appeal reason and "You published this result" from the `exam.publish` audit rows. Every grant
+  needed already exists (00038, 00039, 00047); no migration. No actions yet (PR 19). The R87 banner waits for PR 20. A stored result the page cannot read (no criteria in `rubric_result`, or `internal_output` with no check line) shows "The stored result could not be read." rather than an empty table, and the appeal shows its state.
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.
