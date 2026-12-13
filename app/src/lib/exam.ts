@@ -69,11 +69,26 @@ export interface ExamPart {
 }
 
 /** The attempt's defend block from `submitted` on (3.13); `closed` lags `closes_at` by up to one sweeper pass. */
-export interface ExamDefend {
+export interface ExamDefendOpen {
+  preparing?: false;
   questions: string[];
   answers: string[];
   closes_at: string;
   closed: boolean;
+}
+
+/** The questions are written from the disk's diff after submit (PR 12); until then the block is only this flag. */
+export type ExamDefend = ExamDefendOpen | { preparing: true };
+
+export const defendOpen = (a: ExamAttempt): ExamDefendOpen | null => (a.defend && !a.defend.preparing ? a.defend : null);
+
+/** An appeal as the attempt object carries it (3.14, PR 17): `note` only once resolved and not empty. */
+export interface ExamAppeal {
+  state: 'open' | 'upheld' | 'overturned' | 'void';
+  reason: string;
+  created_at: string;
+  resolved_at: string | null;
+  note?: string | null;
 }
 
 export interface ExamResultItem {
@@ -92,6 +107,7 @@ export interface ExamResultBlock {
   published_at?: string | null;
   retry_after?: string | null;
   items?: ExamResultItem[];
+  appeal_until?: string | null;
 }
 
 /** The attempt object up to the machine block (3.13); later states add fields. */
@@ -110,6 +126,7 @@ export interface ExamAttempt {
   submitted_at?: string | null;
   defend?: ExamDefend | null;
   result?: ExamResultBlock | null;
+  appeal?: ExamAppeal | null;
 }
 
 export const fetchRules = (role: string) => getJSON<ExamRules>(`/v1/exams/${encodeURIComponent(role)}`);
@@ -128,6 +145,7 @@ export function examPollInterval(a: ExamAttempt | null | undefined, now = Date.n
   if (a.state === 'grade_pending') return EXAM_POLL_MS;
   if (a.state !== 'submitted') return false;
   const d = a.defend;
+  if (d?.preparing) return EXAM_POLL_MS;
   return !d || d.closed || Date.parse(d.closes_at) <= now ? EXAM_POLL_MS : false;
 }
 
@@ -139,7 +157,7 @@ export function useExam(role: string) {
   return { rules, current, attempt };
 }
 
-export type ExamFailure = 'exam_full' | 'lab_open' | 'not_eligible' | 'not_preflight' | 'exam_started' | 'exam_not_running' | 'exam_machine_lost' | 'pause_used' | 'no_pause' | 'exam_not_paused' | 'defend_closed' | 'signed_out' | 'rate_limited' | 'failed';
+export type ExamFailure = 'exam_full' | 'lab_open' | 'not_eligible' | 'not_preflight' | 'exam_started' | 'exam_not_running' | 'exam_machine_lost' | 'pause_used' | 'no_pause' | 'exam_not_paused' | 'defend_closed' | 'appeal_closed' | 'appeal_exists' | 'signed_out' | 'rate_limited' | 'failed';
 export type ExamResult = { ok: true; attempt: ExamAttempt | null } | { ok: false; reason: ExamFailure };
 
 /** R68, the lost copy of 3.13. */
@@ -157,6 +175,8 @@ export const EXAM_MESSAGES: Record<Exclude<ExamFailure, 'signed_out'>, string> =
   no_pause: 'This exam has no pause.',
   exam_not_paused: 'The clock is already running. Reloading.',
   defend_closed: 'The time to answer is over. Reloading.',
+  appeal_closed: 'The time to appeal is over. Reloading.',
+  appeal_exists: 'You already appealed this result. Reloading.',
   rate_limited: 'Too many tries in a row. Wait a minute and try again.',
   failed: 'Something went wrong. Please try again.',
 };
@@ -181,7 +201,7 @@ async function call(path: string, method: 'POST' | 'DELETE', body?: object): Pro
   if (res.status === 429) return { ok: false, reason: 'rate_limited' };
   if (res.status === 503) return { ok: false, reason: 'exam_full' };
   const code = res.status === 409 ? await errorCode(res) : '';
-  if (code === 'lab_open' || code === 'not_preflight' || code === 'exam_started' || code === 'exam_not_running' || code === 'exam_machine_lost' || code === 'pause_used' || code === 'no_pause' || code === 'exam_not_paused' || code === 'defend_closed') return { ok: false, reason: code };
+  if (code === 'lab_open' || code === 'not_preflight' || code === 'exam_started' || code === 'exam_not_running' || code === 'exam_machine_lost' || code === 'pause_used' || code === 'no_pause' || code === 'exam_not_paused' || code === 'defend_closed' || code === 'appeal_closed' || code === 'appeal_exists') return { ok: false, reason: code };
   return { ok: false, reason: 'failed' };
 }
 
@@ -197,6 +217,9 @@ export const pauseAttempt = () => call('/v1/exams/current/pause', 'POST');
 export const resumeAttempt = () => call('/v1/exams/current/resume', 'POST');
 /** POST /v1/exams/current/submit: the learner confirmed; `exam_machine_lost` means the attempt is now lost (R68). */
 export const submitAttempt = () => call('/v1/exams/current/submit', 'POST', { confirm: true });
+
+/** POST /v1/exams/attempts/{id}/appeal: one appeal per attempt, a reason of 1 to 1,000 characters; answers the appealed attempt. */
+export const appealAttempt = (id: string, reason: string) => call(`/v1/exams/attempts/${encodeURIComponent(id)}/appeal`, 'POST', { reason });
 
 /** POST /v1/exams/current/defend/close: send the answers (`skipped` false) or skip; answers the attempt. */
 export const closeDefend = (skipped: boolean) => call('/v1/exams/current/defend/close', 'POST', { skipped });

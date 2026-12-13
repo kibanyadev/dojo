@@ -2,13 +2,13 @@ import { useEffect, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useParams } from 'react-router';
 import { ExamFrame } from '../../components/ExamFrame';
-import { EXAM_KEY, LOST_MESSAGE, useExam, type ExamAttempt } from '../../lib/exam';
+import { defendOpen, EXAM_KEY, LOST_MESSAGE, useExam, type ExamAttempt } from '../../lib/exam';
 import { hhmm } from '../../lib/examClock';
 import { ME_KEY } from '../../lib/me';
 import { READ_MESSAGES, ReadError } from '../../lib/read';
 import { Mentor } from '../../components/Mentor';
 import { Headline } from '../Today';
-import { Defend } from './Defend';
+import { Defend, DefendPreparing } from './Defend';
 import { Published } from './Published';
 
 const card = 'flex flex-col gap-3 rounded-2xl border border-line bg-surface p-5';
@@ -38,7 +38,7 @@ function Steps({ rows }: { rows: Row[] }) {
 function Submitted({ attempt }: { attempt: ExamAttempt }) {
   const pass = attempt.state === 'grade_pending';
   const at = attempt.submitted_at ? hhmm(attempt.submitted_at) : '';
-  const skipped = attempt.defend?.answers.every((a) => a === '') ?? true;
+  const skipped = defendOpen(attempt)?.answers.every((a) => a === '') ?? true;
   const rows: Row[] = [
     { title: `Submitted${at ? ` · ${at}` : ''}`, note: 'Your answers are saved', state: 'done' },
     { title: 'Defend step closed', note: skipped ? 'Skipped. Feedback only, not scored' : 'Sent. Feedback only, not scored', state: 'done' },
@@ -140,7 +140,8 @@ export function ResultPage() {
       </Ended>,
     );
   }
-  const defend = attempt.state === 'submitted' && attempt.defend && !attempt.defend.closed;
+  if (attempt.state === 'submitted' && attempt.defend?.preparing) return <DefendPreparing role={role} parts={names} attempt={attempt} />;
+  const defend = attempt.state === 'submitted' && attempt.defend && !attempt.defend.preparing && !attempt.defend.closed;
   if (defend) return <Defend key={attempt.id} role={role} parts={names} attempt={attempt} receivedAt={current.dataUpdatedAt} />;
   return frame(
     <>
