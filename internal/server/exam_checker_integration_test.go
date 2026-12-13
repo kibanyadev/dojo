@@ -52,7 +52,7 @@ func (c curlRunner) CheckDisk(_ context.Context, id string, spec []byte) ([]byte
 	return []byte(out), nil
 }
 
-const checkerAllPassAnswer = `{"version":1,"results":[{"id":"queue-ready","passed":true,"reason":"ok"},{"id":"conf-perms","passed":true,"reason":"ok"}],"changes":[],"duration_ms":5}`
+const checkerAllPassAnswer = `{"version":1,"results":[{"id":"queue-ready","passed":true,"reason":"ok"},{"id":"conf-perms","passed":true,"reason":"ok"},{"id":"spool-kept","passed":true,"reason":"ok"}],"changes":[],"duration_ms":5}`
 
 func checkerWorker(t *testing.T, disks server.DiskChecker, bundles server.BundleSource) *server.ExamScoreWorker {
 	t.Helper()

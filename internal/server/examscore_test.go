@@ -186,7 +186,7 @@ func (f fakeObjectBundles) Get(context.Context, string, int64) ([]byte, error) {
 
 var authoredDefend = []string{"Authored one?", "Authored two?", "Authored three?"}
 
-// defendFixture is the fixture variant's real bundle (watch on /etc/exam-fixture/printer.conf) and a store holding a pending plan.
+// defendFixture is the fixture variant's real bundle (watch on printer.conf, notes.conf and spool.d) and a store holding a pending plan.
 func defendFixture(t *testing.T) (*fakeScoreStore, fakeObjectBundles) {
 	t.Helper()
 	b, err := catalog.BuildExamBundle(os.DirFS("../catalog/testdata/catalog"), "support-l1/day-01")
@@ -213,6 +213,20 @@ func TestExamScoreWorkerWritesDefendFromTheDiff(t *testing.T) {
 	}
 	if len(disks.calls) != 1 || !strings.HasPrefix(disks.calls[0], "disk-1 ") || strings.Contains(disks.calls[0], `"checks":null`) || strings.Contains(disks.calls[0], "queue-ready") {
 		t.Fatalf("check request %v", disks.calls)
+	}
+}
+
+func TestExamScoreWorkerDefendNamesEachChangedWatchPath(t *testing.T) {
+	st, bundles := defendFixture(t)
+	diff := `{"version":1,"results":[],"changes":[{"path":"/etc/exam-fixture/printer.conf","kind":"changed","from":1,"to":1},` +
+		`{"path":"/etc/exam-fixture/notes.conf","kind":"changed","from":2,"to":2},{"path":"/etc/exam-fixture/spool.d/queue","kind":"changed","from":1,"to":1}],"duration_ms":3}`
+	w := &ExamScoreWorker{Store: st, Scorer: stubScorer{res: goodResults()}, Runner: &fakeDefendDisks{answer: diff}, Bundles: bundles}
+	if _, err := w.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"Why did you change /etc/exam-fixture/printer.conf (line 1)?", "Why did you change /etc/exam-fixture/notes.conf (line 2)?", "Why did you change /etc/exam-fixture/spool.d/queue (line 1)?"}}
+	if !reflect.DeepEqual(st.opened, want) {
+		t.Fatalf("questions %q, want %q", st.opened, want)
 	}
 }
 
