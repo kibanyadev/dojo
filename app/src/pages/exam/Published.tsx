@@ -1,5 +1,9 @@
+import { useState, type FormEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import type { ExamAttempt, ExamResultItem } from '../../lib/exam';
+import { appealAttempt, EXAM_CURRENT_KEY, EXAM_KEY, EXAM_MESSAGES, type ExamAttempt, type ExamResultItem } from '../../lib/exam';
+import { hhmm } from '../../lib/examClock';
+import { ME_KEY } from '../../lib/me';
 import { Headline } from '../Today';
 
 const card = 'flex flex-col gap-3 rounded-2xl border border-line bg-surface p-5';
@@ -34,7 +38,117 @@ function Items({ items, passed }: { items: ExamResultItem[]; passed: number }) {
   );
 }
 
-const APPEAL_RULE = 'Think we got an item wrong? You can ask for a second look once per attempt, within 7 days of the result.';
+const dayMonth = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
+const longDay = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+const REASON_MAX = 1000;
+const REASON_HINT = 'Say which part you think was marked wrong, and why.';
+
+/** The server refuses control characters other than a line break (R85). */
+const hasControl = (s: string) => [...s].some((c) => {
+  const n = c.charCodeAt(0);
+  return (n < 32 && n !== 10 && n !== 13) || (n >= 127 && n <= 159);
+});
+
+function reasonProblem(raw: string): string {
+  const reason = raw.trim();
+  if (reason === '') return 'Write a reason before you send.';
+  if ([...reason].length > REASON_MAX) return 'Keep your reason to 1,000 characters.';
+  if (hasControl(reason)) return 'Remove the special characters from your reason and try again.';
+  return '';
+}
+
+function AppealForm({ attempt, until }: { attempt: ExamAttempt; until: string }) {
+  const client = useQueryClient();
+  const [reason, setReason] = useState('');
+  const [problem, setProblem] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function send(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    const bad = reasonProblem(reason);
+    setProblem(bad);
+    if (bad) return;
+    setBusy(true);
+    const result = await appealAttempt(attempt.id, reason.trim());
+    setBusy(false);
+    if (result.ok) {
+      if (result.attempt) client.setQueryData(EXAM_CURRENT_KEY, result.attempt);
+      return;
+    }
+    if (result.reason === 'signed_out') return client.setQueryData(ME_KEY, null);
+    if (result.reason === 'appeal_closed' || result.reason === 'appeal_exists') void client.invalidateQueries({ queryKey: EXAM_KEY });
+    setProblem(EXAM_MESSAGES[result.reason]);
+  }
+  return (
+    <form onSubmit={(e) => void send(e)} noValidate className="flex flex-col gap-3">
+      <p className="m-0 text-sm leading-[1.55] text-fg2">
+        Think a part was marked wrong? You can appeal once, until {longDay(until)}, {hhmm(until)}. A person reads your answers and the grade.
+      </p>
+      <label htmlFor="appeal-reason" className="text-sm font-bold">
+        Why do you think it was marked wrong?
+      </label>
+      <textarea
+        id="appeal-reason"
+        rows={4}
+        value={reason}
+        aria-describedby="appeal-hint appeal-problem"
+        aria-invalid={problem !== ''}
+        onChange={(e) => setReason(e.target.value)}
+        className="min-h-24 w-full resize-y rounded-[10px] border border-line bg-bg p-3 text-sm leading-normal text-fg"
+      />
+      <span id="appeal-hint" className="font-mono text-xs text-muted">
+        {REASON_HINT} {[...reason].length} of {REASON_MAX.toLocaleString('en-US')} characters.
+      </span>
+      <p id="appeal-problem" role="alert" className="m-0 text-sm font-semibold text-bad empty:hidden">
+        {problem}
+      </p>
+      <div>
+        <button type="submit" disabled={busy} className={`${primaryBtn} disabled:opacity-45`}>
+          {busy ? 'Sending...' : 'Send appeal'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function Note({ text }: { text?: string | null }) {
+  if (!text) return null;
+  return <p className="m-0 border-l-2 border-line pl-3 text-sm leading-[1.55] whitespace-pre-line text-fg2">{text}</p>;
+}
+
+/** L6 Appeal and Appeal decided (3.14): the form while the window is open, then what happened to it. */
+function Appeal({ attempt }: { attempt: ExamAttempt }) {
+  const appeal = attempt.appeal;
+  const until = attempt.result?.appeal_until;
+  let body;
+  if (appeal?.state === 'open' || (!appeal && attempt.state === 'appealed')) {
+    body = (
+      <>
+        <p className="m-0 text-sm leading-[1.55] text-fg2">{appeal ? `Appeal sent on ${dayMonth(appeal.created_at)}. ` : 'Appeal sent. '}A person will review it.</p>
+        {appeal?.reason && <p className="m-0 border-l-2 border-line pl-3 text-sm leading-[1.55] whitespace-pre-line text-fg2">{appeal.reason}</p>}
+      </>
+    );
+  } else if (appeal?.state === 'upheld') {
+    body = (
+      <>
+        <p className="m-0 text-sm leading-[1.55] text-fg2">We reviewed your appeal. The result stands.</p>
+        <Note text={appeal.note} />
+      </>
+    );
+  } else if (until && !appeal) {
+    body = <AppealForm attempt={attempt} until={until} />;
+  } else {
+    body = <p className="m-0 text-sm leading-[1.55] text-fg2">The time to appeal is over.</p>;
+  }
+  return (
+    <section aria-labelledby="exam-appeal" className={card}>
+      <h2 id="exam-appeal" className="m-0 text-base font-extrabold">
+        Appeal
+      </h2>
+      {body}
+    </section>
+  );
+}
 
 function NotYet({ attempt }: { attempt: ExamAttempt }) {
   const r = attempt.result!;
@@ -65,6 +179,7 @@ function NotYet({ attempt }: { attempt: ExamAttempt }) {
             ))}
             <p className="m-0 text-sm leading-[1.55] text-fg2">The defend step is feedback only and did not count. Your result is also in your email.</p>
           </section>
+          <Appeal attempt={attempt} />
         </div>
         <section aria-labelledby="exam-retry" className={card}>
           <div className="flex items-center justify-between gap-3">
@@ -79,7 +194,6 @@ function NotYet({ attempt }: { attempt: ExamAttempt }) {
               Practice
             </Link>
           </div>
-          <p className="m-0 text-[13px] leading-[1.55] text-muted">{attempt.state === 'appealed' ? 'Your appeal is with a person.' : APPEAL_RULE}</p>
         </section>
       </div>
     </>
@@ -115,7 +229,12 @@ function Passed({ attempt }: { attempt: ExamAttempt }) {
             </li>
           ))}
         </ul>
-        {attempt.state === 'appealed' && <p className="m-0 text-[13px] text-muted">Your appeal is with a person.</p>}
+        {attempt.appeal?.state === 'overturned' && (
+          <div className="flex flex-col gap-2">
+            <p className="m-0 text-sm font-bold">Changed after your appeal.</p>
+            <Note text={attempt.appeal.note} />
+          </div>
+        )}
         <div className="flex flex-wrap gap-3">
           <Link to="/record" className={primaryBtn}>
             See your track record
