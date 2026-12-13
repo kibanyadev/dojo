@@ -7,7 +7,7 @@ project:
   waiting: "the first learner (FP ASIR/SMR students)"
   monthly_cost: 0
   board: "https://github.com/orgs/kibanyadev/projects/3"
-  next_gate: "M6b: checker spike, outside-the-guest checks, rubric, passes pending review, operator A1 review queue, appeals (by 2027-02-28); M6a exam work day done 2026-12-06"
+  next_gate: "M7: AI hint button on the local AI stand-in, caps and output guard (by 2027-03-07); M6b checked exam work day done 2026-12-13"
   close_if: "no learner passes Support L1 by 2027-03-31, or local labs fail on typical student PCs and hosted machines cost more than the budget allows"
   merge: manual
 ---

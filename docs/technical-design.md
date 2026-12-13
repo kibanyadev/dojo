@@ -3628,7 +3628,7 @@ hosted hours; and deleting the account during an exam writes the tombstone.
 
 | # | Ruling | Why |
 |---|---|---|
-| R44 | Scoring goes through one seam, `internal/exam/score`: `Scorer.Score(ctx, Attempt) ([]ItemResult, error)`, an `ItemResult` being `{Code, Passed, RubricResult (json), LearnerSummary, InternalOutput}` and `Attempt` the type below ("The `Attempt` the scorer gets"), which already carries what M6b's checker reads. M6a ships one implementation, `standin`, chosen by `DOJO_EXAM_SCORER` (default `standin`); the API refuses to start with `standin` unless `DOJO_ENV=local`, and refuses an unknown value. M6b adds `checker` (machine items on the checker, rubric items through the review adapter of 1.4). | M6a reaches results and role passes without the checker or Bedrock, and M6b swaps an implementation, not a contract: the item rows, `provisional_result` and `publish_attempt` are the same. An operator-entered result would need A1 (M6b) and would put a person on every Not yet, against 2.7. |
+| R44 | Scoring goes through one seam, `internal/exam/score`: `Scorer.Score(ctx, Attempt) ([]ItemResult, error)`, an `ItemResult` being `{Code, Passed, RubricResult (json), LearnerSummary, InternalOutput}` and `Attempt` the type below ("The `Attempt` the scorer gets"), which already carries what M6b's checker reads. M6a ships one implementation, `standin`, chosen by `DOJO_EXAM_SCORER` (default `standin`; M6b adds `checker` and makes it the default); the API refuses to start with `standin` unless `DOJO_ENV=local`, and refuses an unknown value. M6b adds `checker` (machine items on the checker, rubric items through the review adapter of 1.4). | M6a reaches results and role passes without the checker or Bedrock, and M6b swaps an implementation, not a contract: the item rows, `provisional_result` and `publish_attempt` are the same. An operator-entered result would need A1 (M6b) and would put a person on every Not yet, against 2.7. |
 | R45 | The stand-in is deterministic and reads nothing from the machine (rules below). | As M4's AI stand-in: a test chooses the outcome by what it types. Reading the machine would fix a check format before the M6b spike decides it, and running checks inside the guest is what ADR 0001.3 rules out. |
 | R46 | In M6a the exam machine is destroyed at submit, its `/etc` state volume included. Stopping it for the checker (`machines.state` `checking`), keeping the root volume as evidence until the appeal window ends, and `teardown_jobs` arrive with M6b. Void and account deletion end the machine through `stopping` and the reconciler, as for labs. | Appeals, the only reader of the evidence, and `DetachDisk` are M6b; the stand-in needs nothing from the disk. M5a's worker and reconciler already guarantee every destroy, so a second queue would have nothing to do until a volume outlives its machine. |
 | R47 | M6a builds the `grade_pending` move and the learner's wait (L6 "Submitted. Checking your pass.", `dojo status`), not A1. Migration 00039 seeds `pass_review_required` `true` in every environment; the dev stack and tests turn it off with `make flag KEY=pass_review_required VALUE=false` or the migration-role connection. `admin_publish_attempt` lands with A1 in M6b, its only caller. | One migration for every environment, failing safe. Section 8's "the local compose seed turns it off" becomes a developer step, as `hosted_labs_open` was in M5a. A pass that waits with no queue is harmless where no learner exists. |
@@ -5274,6 +5274,21 @@ largest; a builder who finds one over about 300 lines splits it along its seams 
     directory whose listing is refused, so nothing resolves them); the checker container is removed after each run, so its own log is not searched; and VM
     isolation, IMDS and instance-role absence, security groups, a crafted filesystem against the checker's kernel and EBS
     detach and attach stay with the M0b EC2 isolation test, which reruns this list.
+
+**Closed 2026-12-13.** M6b is done on the local stack: `TestE2EM6bTheWorkDayChecked` walks the done-line and the R89
+escape list (PR 22). PR 6b (the reaper's checker backstop) was split out of PR 6 and PR 14a (the review caps)
+out of PR 14; fixes #448 and #451 landed between PRs. #405 (the exam terminal outside the parts' item
+list) is closed by #415. M0b keeps what M6b left out: the `ec2` backend, the checker AMI, EBS detach and attach, the
+AWS Budget and the Bedrock adapter; the M0b EC2 isolation test reruns the R89 list on real instances (limits above). Follow-ups still open:
+`exam.void` audit rows from an overturn carry no `before` state (`resolveEntries`, `internal/admin/review_actions.go`);
+`admin_publish_attempt` takes no operator id and no lock on the operator row, where `override_item` and `resolve_appeal` take
+it `FOR SHARE` (00048), so the function itself cannot refuse a just-revoked operator; a learner whose appeal was voided sees "The time to appeal is over." (`Published.tsx`
+shows it for any appeal state but open and upheld, and a voided appeal is `void`); the stand-in scorer ignores
+`ai_reviews_enabled`, so only the checker scorer pauses; the scoring lease is 5 minutes for a batch of two attempts, each
+with a 90 second defend step and a 2 minute `Score` bound (`internal/server/examscore.go`), so a slow second attempt can
+outlive it; the review adapter contract carries `OutputCap()` but only the stand-in reads it, so the Bedrock adapter of M0b
+must send it as `max_tokens`; `pass_review_required` stays on until a prompt-injection eval set exists (R83); and #365
+(split the API integration suite).
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.
