@@ -126,7 +126,7 @@ func TestExamSubmitRoute(t *testing.T) {
 	if code != 200 || attemptOf(t, out).State != "submitted" {
 		t.Fatalf("submit: %d %s", code, out)
 	}
-	if got := dbq(t, "SELECT state||'|'||submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)||'|'||(SELECT state||'/'||coalesce(end_reason, '-') FROM machines WHERE id = '"+machine+"') FROM exam_attempts a WHERE id = '"+attempt+"'"); got != "submitted|learner|3|checking/-" {
+	if got := dbq(t, "SELECT state||'|'||submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)||'|'||(SELECT state||'/'||coalesce(end_reason, '-') FROM machines WHERE id = '"+machine+"') FROM exam_attempts a WHERE id = '"+attempt+"'"); got != "submitted|learner|0|checking/-" {
 		t.Fatalf("after submit: %s", got)
 	}
 	if evs := examEvents(adaS, time.Second); len(evs) == 0 || !strings.Contains(evs[len(evs)-1], `"state":"submitted"`) {

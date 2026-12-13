@@ -150,6 +150,23 @@ func Parse(file string, raw []byte, machineItems []string) (*File, error) {
 	return &f, nil
 }
 
+// ParseBundled decodes the checks.yaml of a stored bundle, already validated by the catalog load, with the rules a
+// request is held to: no exam is at hand to name its machine items.
+func ParseBundled(file string, raw []byte) (*File, error) {
+	var f File
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&f); err != nil {
+		return nil, decodeError(file, raw, err)
+	}
+	is := &issues{file: file}
+	f.validate(is, nil, true)
+	if err := is.err(); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
 var lineRE = regexp.MustCompile(`line (\d+)`)
 
 // decodeError names the file and, when the line falls inside a check, its id.

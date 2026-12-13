@@ -3,10 +3,13 @@ package server
 import (
 	"context"
 	"errors"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kibanyadev/dojo/internal/catalog"
 	"github.com/kibanyadev/dojo/internal/exam/score"
 	"github.com/kibanyadev/dojo/internal/server/repo"
 )
@@ -18,6 +21,9 @@ type fakeScoreStore struct {
 	finished [][]score.ItemResult
 	failed   []float64
 	readErr  error
+	plan     repo.ExamDefendPlan
+	planErr  error
+	opened   [][]string
 }
 
 func (f *fakeScoreStore) LeaseExamScores(context.Context, int) ([]repo.ExamScoreLease, error) {
@@ -32,6 +38,14 @@ func (f *fakeScoreStore) FinishExamScore(_ context.Context, _ repo.ExamScoreLeas
 }
 func (f *fakeScoreStore) FailExamScore(_ context.Context, _ repo.ExamScoreLease, d float64) (bool, error) {
 	f.failed = append(f.failed, d)
+	return true, nil
+}
+
+func (f *fakeScoreStore) ReadExamDefendPlan(context.Context, repo.ExamScoreLease) (repo.ExamDefendPlan, error) {
+	return f.plan, f.planErr
+}
+func (f *fakeScoreStore) OpenExamDefend(_ context.Context, _ repo.ExamScoreLease, q []string) (bool, error) {
+	f.opened = append(f.opened, q)
 	return true, nil
 }
 
@@ -127,5 +141,116 @@ func TestParseExamScorer(t *testing.T) {
 				t.Fatalf("got %v %v", s, err)
 			}
 		})
+	}
+}
+
+type fakeDefendDisks struct {
+	answer string
+	err    error
+	calls  []string
+}
+
+func (f *fakeDefendDisks) CheckDisk(_ context.Context, id string, spec []byte) ([]byte, error) {
+	f.calls = append(f.calls, id+" "+string(spec))
+	return []byte(f.answer), f.err
+}
+
+type fakeObjectBundles struct {
+	data []byte
+	err  error
+}
+
+func (f fakeObjectBundles) Get(context.Context, string, int64) ([]byte, error) { return f.data, f.err }
+
+var authoredDefend = []string{"Authored one?", "Authored two?", "Authored three?"}
+
+// defendFixture is the fixture variant's real bundle (watch on /etc/exam-fixture/printer.conf) and a store holding a pending plan.
+func defendFixture(t *testing.T) (*fakeScoreStore, fakeObjectBundles) {
+	t.Helper()
+	b, err := catalog.BuildExamBundle(os.DirFS("../catalog/testdata/catalog"), "support-l1/day-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := repo.ExamDefendPlan{Pending: true, DiskID: "disk-1", Authored: authoredDefend,
+		Bundle: repo.ExamBundleRef{Key: b.Key(), SHA256: b.SHA256, Bytes: int64(len(b.Data))}}
+	return &fakeScoreStore{leases: []repo.ExamScoreLease{{}}, attempt: scoreAttempt(), plan: plan}, fakeObjectBundles{data: b.Data}
+}
+
+const defendDiff = `{"version":1,"results":[],"changes":[{"path":"/etc/exam-fixture/printer.conf","kind":"changed","from":1,"to":2}],"duration_ms":3}`
+
+func TestExamScoreWorkerWritesDefendFromTheDiff(t *testing.T) {
+	st, bundles := defendFixture(t)
+	disks := &fakeDefendDisks{answer: defendDiff}
+	w := &ExamScoreWorker{Store: st, Scorer: stubScorer{res: goodResults()}, Runner: disks, Bundles: bundles}
+	if n, err := w.Tick(context.Background()); err != nil || n != 1 {
+		t.Fatalf("tick: %d %v", n, err)
+	}
+	want := [][]string{{"Why did you change /etc/exam-fixture/printer.conf (lines 1 to 2)?", "Authored one?", "Authored two?"}}
+	if !reflect.DeepEqual(st.opened, want) {
+		t.Fatalf("questions %q, want %q", st.opened, want)
+	}
+	if len(disks.calls) != 1 || !strings.HasPrefix(disks.calls[0], "disk-1 ") || strings.Contains(disks.calls[0], `"checks":null`) || strings.Contains(disks.calls[0], "queue-ready") {
+		t.Fatalf("check request %v", disks.calls)
+	}
+}
+
+func TestExamScoreWorkerDefendEmptyDiffGivesTheAuthoredThree(t *testing.T) {
+	st, bundles := defendFixture(t)
+	w := &ExamScoreWorker{Store: st, Scorer: stubScorer{res: goodResults()}, Runner: &fakeDefendDisks{answer: `{"version":1,"results":[],"changes":[],"duration_ms":1}`}, Bundles: bundles}
+	if _, err := w.Tick(context.Background()); err != nil || !reflect.DeepEqual(st.opened, [][]string{authoredDefend}) {
+		t.Fatalf("opened %q, %v", st.opened, err)
+	}
+}
+
+func TestExamScoreWorkerDefendFailuresLeaveItToTheSweeper(t *testing.T) {
+	for name, tc := range map[string]struct {
+		disks   *fakeDefendDisks
+		noRun   bool
+		bundles func(fakeObjectBundles) fakeObjectBundles
+	}{
+		"runner error":     {disks: &fakeDefendDisks{err: errors.New("down")}},
+		"no runner":        {noRun: true},
+		"answer not valid": {disks: &fakeDefendDisks{answer: `{"version":1,"results":[],"changes":[{"path":"/etc/other","kind":"added"}],"duration_ms":1}`}},
+		"bundle error":     {disks: &fakeDefendDisks{}, bundles: func(fakeObjectBundles) fakeObjectBundles { return fakeObjectBundles{err: errors.New("gone")} }},
+		"bundle corrupt":   {disks: &fakeDefendDisks{}, bundles: func(b fakeObjectBundles) fakeObjectBundles { b.data = b.data[:len(b.data)-1]; return b }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, bundles := defendFixture(t)
+			if tc.bundles != nil {
+				bundles = tc.bundles(bundles)
+			}
+			w := &ExamScoreWorker{Store: st, Scorer: stubScorer{res: goodResults()}, Bundles: bundles}
+			if !tc.noRun {
+				w.Runner = tc.disks
+			}
+			if n, err := w.Tick(context.Background()); err != nil || n != 1 || len(st.opened) != 0 {
+				t.Fatalf("tick %d %v, opened %q: the score must still be written and no question invented", n, err, st.opened)
+			}
+		})
+	}
+}
+
+func TestExamScoreWorkerDefendNeedsABundleAndADisk(t *testing.T) {
+	st, bundles := defendFixture(t)
+	w := &ExamScoreWorker{Store: st, Runner: &fakeDefendDisks{answer: defendDiff}, Bundles: bundles}
+	for name, edit := range map[string]func(*repo.ExamDefendPlan){
+		"no bundle": func(p *repo.ExamDefendPlan) { p.Bundle.Key = "" },
+		"no disk":   func(p *repo.ExamDefendPlan) { p.DiskID = "" },
+	} {
+		plan := st.plan
+		edit(&plan)
+		if _, err := w.defendQuestions(context.Background(), plan); err == nil {
+			t.Errorf("%s: questions were written", name)
+		}
+	}
+}
+
+func TestExamScoreWorkerSkipsDefendWhenNotPending(t *testing.T) {
+	st, bundles := defendFixture(t)
+	st.plan.Pending = false
+	disks := &fakeDefendDisks{answer: defendDiff}
+	w := &ExamScoreWorker{Store: st, Scorer: stubScorer{res: goodResults()}, Runner: disks, Bundles: bundles}
+	if n, err := w.Tick(context.Background()); err != nil || n != 1 || len(disks.calls) != 0 || len(st.opened) != 0 {
+		t.Fatalf("tick %d %v, calls %v", n, err, disks.calls)
 	}
 }

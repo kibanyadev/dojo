@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/kibanyadev/dojo/internal/catalog"
+	"github.com/kibanyadev/dojo/internal/exam/checks"
 	"github.com/kibanyadev/dojo/internal/exam/score"
 	"github.com/kibanyadev/dojo/internal/server/repo"
 )
@@ -20,6 +23,8 @@ const (
 	examScoreBatch = 2
 	// examScoreTimeout bounds one Score call, well inside the 5-minute lease.
 	examScoreTimeout = 2 * time.Minute
+	// examDefendTimeout bounds the defend step (bundle read and disk check), inside the sweeper's 2-minute fallback.
+	examDefendTimeout = 90 * time.Second
 )
 
 // examScoreDelays is the wait after the n-th failed scoring (design 3.13); the fifth failure waits for an operator.
@@ -31,12 +36,22 @@ type ExamScoreStore interface {
 	ReadExamScoreAttempt(ctx context.Context, l repo.ExamScoreLease) (score.Attempt, bool, error)
 	FinishExamScore(ctx context.Context, l repo.ExamScoreLease, results []score.ItemResult) (bool, error)
 	FailExamScore(ctx context.Context, l repo.ExamScoreLease, delaySeconds float64) (bool, error)
+	ReadExamDefendPlan(ctx context.Context, l repo.ExamScoreLease) (repo.ExamDefendPlan, error)
+	OpenExamDefend(ctx context.Context, l repo.ExamScoreLease, questions []string) (bool, error)
+}
+
+// DiskChecker is the runner call the defend step makes on a detached disk (R81).
+type DiskChecker interface {
+	CheckDisk(ctx context.Context, id string, spec []byte) ([]byte, error)
 }
 
 // ExamScoreWorker scores submitted attempts (design 3.13). Publication stays with the exam sweeper.
 type ExamScoreWorker struct {
 	Store  ExamScoreStore
 	Scorer score.Scorer
+	// Runner and Bundles feed the defend step; without them it leaves the questions to the sweeper's fallback.
+	Runner  DiskChecker
+	Bundles BundleSource
 }
 
 // ParseExamScorer picks the scorer of DOJO_EXAM_SCORER (R44): standin, the default, only when DOJO_ENV is local.
@@ -98,6 +113,7 @@ func (w *ExamScoreWorker) Tick(ctx context.Context) (int, error) {
 }
 
 func (w *ExamScoreWorker) one(ctx context.Context, l repo.ExamScoreLease) (bool, error) {
+	w.openDefend(ctx, l)
 	a, found, err := w.Store.ReadExamScoreAttempt(ctx, l)
 	if err != nil || !found {
 		return false, err
@@ -139,4 +155,71 @@ func checkExamResults(a score.Attempt, rs []score.ItemResult) error {
 		}
 	}
 	return nil
+}
+
+// openDefend is the worker's first step (R81): while defend_opened_at is null, ask the checker for the changes of the
+// variant's watch paths and write the questions from them. A failure is logged and left to the sweeper's fallback.
+func (w *ExamScoreWorker) openDefend(ctx context.Context, l repo.ExamScoreLease) {
+	plan, err := w.Store.ReadExamDefendPlan(ctx, l)
+	if err == nil && plan.Pending {
+		var questions []string
+		if questions, err = w.defendQuestions(ctx, plan); err == nil {
+			_, err = w.Store.OpenExamDefend(ctx, l, questions)
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("exam defend questions not written from the disk", "error", err)
+	}
+}
+
+func (w *ExamScoreWorker) defendQuestions(ctx context.Context, p repo.ExamDefendPlan) ([]string, error) {
+	if w.Runner == nil || w.Bundles == nil {
+		return nil, errors.New("no runner to read the disk")
+	}
+	if p.Bundle.Key == "" || p.DiskID == "" {
+		return nil, errors.New("the attempt names no bundle or disk")
+	}
+	ctx, cancel := context.WithTimeout(ctx, examDefendTimeout)
+	defer cancel()
+	data, err := w.Bundles.Get(ctx, p.Bundle.Key, p.Bundle.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("read bundle: %w", err)
+	}
+	if int64(len(data)) != p.Bundle.Bytes {
+		return nil, errors.New("exam bundle is not the size its snapshot recorded")
+	}
+	opened, err := catalog.ReadExamBundle(data, p.Bundle.SHA256)
+	if err != nil {
+		return nil, fmt.Errorf("read bundle: %w", err)
+	}
+	raw, ok := opened.File("checks/" + checks.FileName)
+	if !ok {
+		return checks.DefendQuestions(nil, nil, p.Authored), nil
+	}
+	file, err := checks.ParseBundled(checks.FileName, raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(file.Watch) == 0 {
+		return checks.DefendQuestions(nil, nil, p.Authored), nil
+	}
+	rawBase, _ := opened.File("checks/" + checks.BaselineName)
+	baseline, err := checks.ParseBaseline(checks.BaselineName, rawBase, file.Watch)
+	if err != nil {
+		return nil, err
+	}
+	req := checks.Request{Version: checks.Version, Checks: []checks.Check{}, Watch: file.Watch, Baseline: baseline}
+	spec, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("check request: %w", err)
+	}
+	out, err := w.Runner.CheckDisk(ctx, p.DiskID, spec)
+	if err != nil {
+		return nil, fmt.Errorf("check disk: %w", err)
+	}
+	ans, err := checks.ParseAnswer(out, &req)
+	if err != nil {
+		return nil, err
+	}
+	return checks.DefendQuestions(ans.Changes, file.Watch, p.Authored), nil
 }

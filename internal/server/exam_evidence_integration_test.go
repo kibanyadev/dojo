@@ -133,8 +133,8 @@ func TestSubmitMovesTheMachineToCheckingAndWritesTheTeardownRow(t *testing.T) {
 	if got := dbq(t, "SELECT state FROM machines WHERE id = '"+cyM+"'"); got != "checking" {
 		t.Errorf("paused machine: %s", got)
 	}
-	if got := dbq(t, "SELECT count(*) FROM exam_defense WHERE attempt_id IN ('"+adaA+"', '"+bobA+"', '"+cyA+"')"); got != "9" {
-		t.Errorf("defend rows: %s", got)
+	if got := dbq(t, "SELECT count(*) FROM exam_defense WHERE attempt_id IN ('"+adaA+"', '"+bobA+"', '"+cyA+"')"); got != "0" {
+		t.Errorf("a submit writes no defend rows (R81): %s", got)
 	}
 	// A repeat inserts nothing and the claim of the scorer finds no detached disk yet.
 	if err := store.SubmitExam(context.Background(), learnerOf(t, "1001")); !errors.Is(err, repo.ErrExamNotRunning) {

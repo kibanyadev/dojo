@@ -145,6 +145,9 @@ func (f *fakeMachineRunner) Disconnect(context.Context, string) error {
 	return nil
 }
 func (f *fakeMachineRunner) DeleteDisk(context.Context, string) error { return nil }
+func (f *fakeMachineRunner) CheckDisk(context.Context, string, []byte) ([]byte, error) {
+	return nil, runnerapi.ErrUnavailable
+}
 func (f *fakeMachineRunner) ListDisks(context.Context) ([]runnerapi.Disk, error) {
 	return nil, nil
 }

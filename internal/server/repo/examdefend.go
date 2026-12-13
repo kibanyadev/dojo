@@ -21,15 +21,16 @@ type ExamDefend struct {
 	Questions, Answers []string
 	ClosesAt           time.Time
 	Closed             bool
+	Preparing          bool // the questions are not written yet (R81)
 }
 
 func (s *Store) examDefend(ctx context.Context, attempt pgtype.UUID) (*ExamDefend, error) {
 	d := &ExamDefend{Questions: []string{}, Answers: []string{}}
-	var closed pgtype.Timestamptz
-	if err := s.pool.QueryRow(ctx, `SELECT submitted_at + `+defendWindow+`, defend_closed_at FROM exam_attempts WHERE id = $1`, attempt).Scan(&d.ClosesAt, &closed); err != nil {
+	var closed, closes pgtype.Timestamptz
+	if err := s.pool.QueryRow(ctx, `SELECT defend_opened_at + `+defendWindow+`, defend_closed_at FROM exam_attempts WHERE id = $1`, attempt).Scan(&closes, &closed); err != nil {
 		return nil, fmt.Errorf("exam defend: %w", err)
 	}
-	d.Closed = closed.Valid
+	d.ClosesAt, d.Closed, d.Preparing = closes.Time, closed.Valid, !closes.Valid
 	rows, err := s.pool.Query(ctx, `SELECT question, answer FROM exam_defense WHERE attempt_id = $1 ORDER BY position`, attempt)
 	if err != nil {
 		return nil, fmt.Errorf("exam defend rows: %w", err)
@@ -63,7 +64,7 @@ func (s *Store) SaveExamDefend(ctx context.Context, learner pgtype.UUID, n int, 
 	var saved time.Time
 	err = tx.QueryRow(ctx, `UPDATE exam_defense d SET answer = $3, saved_at = clock_timestamp(), updated_at = now()
 FROM exam_attempts a WHERE a.id = $1 AND d.attempt_id = a.id AND d.position = $2 AND a.state = 'submitted'
-  AND a.defend_closed_at IS NULL AND a.submitted_at + `+defendWindow+` > clock_timestamp() RETURNING d.saved_at`, attempt, n, answer).Scan(&saved)
+  AND a.defend_closed_at IS NULL AND a.defend_opened_at + `+defendWindow+` > clock_timestamp() RETURNING d.saved_at`, attempt, n, answer).Scan(&saved)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, ErrExamDefendClosed
 	}
@@ -89,7 +90,7 @@ func (s *Store) CloseExamDefendByLearner(ctx context.Context, learner pgtype.UUI
 		return ErrExamDefendClosed
 	}
 	tag, err := tx.Exec(ctx, `UPDATE exam_attempts SET defend_closed_at = clock_timestamp(), defend_skipped = $2, updated_at = now()
-WHERE id = $1 AND state = 'submitted' AND defend_closed_at IS NULL AND submitted_at + `+defendWindow+` > clock_timestamp()`, attempt, skipped)
+WHERE id = $1 AND state = 'submitted' AND defend_closed_at IS NULL AND defend_opened_at + `+defendWindow+` > clock_timestamp()`, attempt, skipped)
 	if err != nil {
 		return fmt.Errorf("close defend: %w", err)
 	}
