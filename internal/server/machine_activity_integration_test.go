@@ -44,6 +44,23 @@ func activityPoller(t *testing.T, rn server.Runner) *server.ActivityPoller {
 
 func ts(secs int) time.Time { return time.Now().Add(time.Duration(secs) * time.Second) }
 
+// pollRan polls until a pass runs: the compose API polls under the same lock (4, 2), and a pass that finds it held
+// returns Skipped and writes nothing. The wait is bounded.
+func pollRan(t *testing.T, p *server.ActivityPoller) (server.ActivityResult, error) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		res, err := p.Poll(context.Background())
+		if err != nil || !res.Skipped {
+			return res, err
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the activity lock stayed held for 10s")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // readyLab seeds a ready lab of l whose ready_at is ago seconds in the past and returns its id and runner id.
 func readyLab(t *testing.T, l string, ago int) (id, rid string) {
 	t.Helper()
@@ -68,7 +85,7 @@ func TestActivityPollOpensTheSessionAndTracksActivity(t *testing.T) {
 	first, last := ts(-120), ts(-60)
 	rn := &sessionsRunner{out: []runnerapi.Session{{ID: rid, Sessions: 1, FirstSessionAt: first, LastActivityAt: last}}}
 	p := activityPoller(t, rn)
-	if res, err := p.Poll(context.Background()); err != nil || res.Opened != 1 {
+	if res, err := pollRan(t, p); err != nil || res.Opened != 1 {
 		t.Fatalf("poll: %+v %v", res, err)
 	}
 	if got := labRow(t, id); got != "running|" {
@@ -89,11 +106,11 @@ func TestActivityPollOpensTheSessionAndTracksActivity(t *testing.T) {
 	// A later report moves the activity time on; an older one never moves it back; neither opens a second session.
 	newer := ts(-10)
 	rn.out[0].LastActivityAt = newer
-	if _, err := p.Poll(context.Background()); err != nil {
+	if _, err := pollRan(t, p); err != nil {
 		t.Fatal(err)
 	}
 	rn.out[0].LastActivityAt = last
-	if _, err := p.Poll(context.Background()); err != nil {
+	if _, err := pollRan(t, p); err != nil {
 		t.Fatal(err)
 	}
 	if got := asOwner(t, fmt.Sprintf("SELECT abs(extract(epoch FROM last_activity_at - '%s'::timestamptz)) < 1 FROM machines WHERE id = '%s'", newer.UTC().Format(time.RFC3339Nano), id)); got != "t" {
@@ -104,7 +121,7 @@ func TestActivityPollOpensTheSessionAndTracksActivity(t *testing.T) {
 	}
 	// A report for an id no row holds changes nothing.
 	rn.out = []runnerapi.Session{{ID: uuid.NewString(), Sessions: 1, FirstSessionAt: first, LastActivityAt: last}}
-	if res, err := p.Poll(context.Background()); err != nil || res.Opened != 0 {
+	if res, err := pollRan(t, p); err != nil || res.Opened != 0 {
 		t.Fatalf("unknown id: %+v %v", res, err)
 	}
 }
@@ -115,7 +132,7 @@ func TestActivityPollGuardsAgainstRunnerClockSkew(t *testing.T) {
 	l := hostedLearner(t)
 	_, ahead := readyLab(t, l, 300)
 	rn := &sessionsRunner{out: []runnerapi.Session{{ID: ahead, Sessions: 1, FirstSessionAt: ts(3600), LastActivityAt: ts(7200)}}}
-	if _, err := activityPoller(t, rn).Poll(context.Background()); err != nil {
+	if _, err := pollRan(t, activityPoller(t, rn)); err != nil {
 		t.Fatal(err)
 	}
 	if got := asOwner(t, "SELECT s.started_at <= clock_timestamp() AND m.last_activity_at <= clock_timestamp() AND s.started_at >= m.ready_at FROM hosted_sessions s JOIN machines m ON m.id = s.machine_id"); got != "t" {
@@ -124,7 +141,7 @@ func TestActivityPollGuardsAgainstRunnerClockSkew(t *testing.T) {
 	asOwner(t, "DELETE FROM machines")
 	_, behind := readyLab(t, l, 300)
 	rn.out = []runnerapi.Session{{ID: behind, Sessions: 1, FirstSessionAt: ts(-86400), LastActivityAt: ts(-86400)}}
-	if _, err := activityPoller(t, rn).Poll(context.Background()); err != nil {
+	if _, err := pollRan(t, activityPoller(t, rn)); err != nil {
 		t.Fatal(err)
 	}
 	if got := asOwner(t, "SELECT s.started_at >= m.ready_at AND m.last_activity_at >= s.started_at AND m.state = 'running' FROM hosted_sessions s JOIN machines m ON m.id = s.machine_id"); got != "t" {
@@ -139,14 +156,14 @@ func TestActivityPollStopsIdleLabs(t *testing.T) {
 	p := activityPoller(t, &sessionsRunner{})
 	// Same learner: the one-active-lab rule does not apply to hand rows of different states, so seed them one by one.
 	_, _ = readyLab(t, l, 14*60) // not idle yet
-	if _, err := p.Poll(context.Background()); err != nil {
+	if _, err := pollRan(t, p); err != nil {
 		t.Fatal(err)
 	}
 	if got := asOwner(t, "SELECT state FROM machines"); got != "ready" {
 		t.Fatalf("a ready lab idle for 14 minutes went %q", got)
 	}
 	asOwner(t, "UPDATE machines SET ready_at = now() - interval '15 minutes 5 seconds'")
-	res, err := p.Poll(context.Background())
+	res, err := pollRan(t, p)
 	if err != nil || res.Idle != 1 {
 		t.Fatalf("poll: %+v %v", res, err)
 	}
@@ -158,14 +175,14 @@ func TestActivityPollStopsIdleLabs(t *testing.T) {
 	id, _ := readyLab(t, l, 3600)
 	session(t, l, "'"+id+"'", "now() - interval '40 minutes'", "")
 	asOwner(t, "UPDATE machines SET state = 'running', last_activity_at = now() - interval '14 minutes', quota_ends_at = now() + interval '1 hour' WHERE id = '"+id+"'")
-	if _, err := p.Poll(context.Background()); err != nil {
+	if _, err := pollRan(t, p); err != nil {
 		t.Fatal(err)
 	}
 	if got := labRow(t, id); got != "running|" {
 		t.Fatalf("a running lab active 14 minutes ago went %q", got)
 	}
 	asOwner(t, "UPDATE machines SET last_activity_at = now() - interval '16 minutes' WHERE id = '"+id+"'")
-	if _, err := p.Poll(context.Background()); err != nil {
+	if _, err := pollRan(t, p); err != nil {
 		t.Fatal(err)
 	}
 	if got := labRow(t, id); got != "stopping|idle" {
@@ -182,7 +199,7 @@ func TestActivityPollNeverStopsAfterAFailedPoll(t *testing.T) {
 	id, rid := readyLab(t, l, 3600)
 	rn := &sessionsRunner{err: runnerapi.ErrUnavailable}
 	p := activityPoller(t, rn)
-	if _, err := p.Poll(context.Background()); err == nil {
+	if _, err := pollRan(t, p); err == nil {
 		t.Fatal("the failed poll reported success")
 	}
 	if got := labRow(t, id); got != "ready|" {
@@ -190,7 +207,7 @@ func TestActivityPollNeverStopsAfterAFailedPoll(t *testing.T) {
 	}
 	// The same row, with the runner back and a fresh connection: it opens and is not idle.
 	rn.err, rn.out = nil, []runnerapi.Session{{ID: rid, Sessions: 1, FirstSessionAt: ts(-30), LastActivityAt: ts(-5)}}
-	if _, err := p.Poll(context.Background()); err != nil {
+	if _, err := pollRan(t, p); err != nil {
 		t.Fatal(err)
 	}
 	if got := labRow(t, id); got != "running|" {
@@ -217,7 +234,7 @@ func TestActivityPollQueuesHoursMail(t *testing.T) {
 				fmt.Sprintf("date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + interval '%d hours' + interval '%d seconds'", i*4, n))
 			left -= n
 		}
-		if _, err := p.Poll(context.Background()); err != nil {
+		if _, err := pollRan(t, p); err != nil {
 			t.Fatal(err)
 		}
 		if got := outboxRefs(t, l); got != c.want {
@@ -245,6 +262,34 @@ func TestActivityPollSkipsUnderTheLock(t *testing.T) {
 	res, err := activityPoller(t, &sessionsRunner{err: runnerapi.ErrUnavailable}).Poll(ctx)
 	if err != nil || !res.Skipped {
 		t.Fatalf("poll under the lock: %+v %v", res, err)
+	}
+}
+
+// A pass that finds the lock held is retried until it runs, so a test never reads the rows of a pass that did nothing.
+func TestActivityPollRanWaitsForTheLock(t *testing.T) {
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, apiDBURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(4, 2)"); err != nil {
+		t.Fatal(err)
+	}
+	l := hostedLearner(t)
+	_, rid := readyLab(t, l, 300)
+	rn := &sessionsRunner{out: []runnerapi.Session{{ID: rid, Sessions: 1, FirstSessionAt: ts(-60), LastActivityAt: ts(-30)}}}
+	released := make(chan struct{})
+	time.AfterFunc(500*time.Millisecond, func() { _ = tx.Rollback(ctx); close(released) })
+	res, err := pollRan(t, activityPoller(t, rn))
+	<-released // one goroutine at a time on conn
+	if err != nil || res.Skipped || res.Opened != 1 {
+		t.Fatalf("poll: %+v %v", res, err)
 	}
 }
 

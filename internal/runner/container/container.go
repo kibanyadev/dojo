@@ -48,6 +48,7 @@ type Engine interface {
 	VolumeInspect(ctx context.Context, name string) (docker.Volume, error)
 	VolumeList(ctx context.Context, labels ...string) ([]docker.Volume, error)
 	ContainerCreate(ctx context.Context, m docker.MachineSpec) (string, error)
+	CheckerCreate(ctx context.Context, s docker.CheckerSpec) (string, error)
 	ContainerArchive(ctx context.Context, id, dir string, tar io.Reader) error
 	ContainerStart(ctx context.Context, id string) error
 	ContainerInspect(ctx context.Context, id string) (docker.ContainerInfo, error)
@@ -61,18 +62,22 @@ type Engine interface {
 type Controller interface {
 	Exec(ctx context.Context, addr, machineID string, script []byte, timeout time.Duration) (control.Result, error)
 	WriteFile(ctx context.Context, addr, machineID, path string, data []byte, mode os.FileMode) error
+	Check(ctx context.Context, addr, checkerID string, req []byte, timeout time.Duration) (control.CheckResult, error)
+	Ping(ctx context.Context, addr, id string) error
 }
 
 // Config is what the backend needs from the runner.
 type Config struct {
 	Scope string // the dojo.scope label value
 	Image string // the lab image, dojo-lab:local
-	Self  string // the runner's own container name or id: it joins each machine network
+	// CheckerImage is the checker image (R73); empty means dojo-checker:local.
+	CheckerImage string
+	Self         string // the runner's own container name or id: it joins each machine network
 	// ControlKey is the runner's control key and HostSeed seeds the per-machine host keys (R12).
 	ControlKey ssh.Signer
 	HostSeed   []byte
-	// Waits; zero means 500 ms, 120 s and 60 s.
-	Poll, SSHWait, SystemdWait time.Duration
+	// Waits; zero means 500 ms, 120 s, 60 s and 30 s.
+	Poll, SSHWait, SystemdWait, CheckerWait time.Duration
 }
 
 // Backend implements backend.Backend on a Docker daemon. It holds a lock, so use it by pointer.
@@ -85,11 +90,14 @@ type Backend struct {
 	// the first is still building (one runner owns a scope). An entry lives only while someone holds or waits for it.
 	lockMu sync.Mutex
 	locks  map[uuid.UUID]*idLock
+	// liveCheckers are the checkers this process is running, by name; the reaper never removes one.
+	liveMu       sync.Mutex
+	liveCheckers map[string]struct{}
 }
 
 type idLock struct {
-	mu   sync.Mutex
-	refs int // holders and waiters; the entry is deleted at zero
+	sem  chan struct{} // holds one token while the lock is taken
+	refs int           // holders and waiters; the entry is deleted at zero
 }
 
 var _ backend.Backend = (*Backend)(nil)
@@ -102,12 +110,15 @@ func New(e Engine, c Controller, cfg Config) (*Backend, error) {
 	if len(cfg.HostSeed) != control.SeedSize {
 		return nil, fmt.Errorf("container: host seed is %d bytes, want %d", len(cfg.HostSeed), control.SeedSize)
 	}
-	for p, d := range map[*time.Duration]time.Duration{&cfg.Poll: defaultPoll, &cfg.SSHWait: defaultSSHWait, &cfg.SystemdWait: defaultSysWait} {
+	if cfg.CheckerImage == "" {
+		cfg.CheckerImage = "dojo-checker:local"
+	}
+	for p, d := range map[*time.Duration]time.Duration{&cfg.Poll: defaultPoll, &cfg.SSHWait: defaultSSHWait, &cfg.SystemdWait: defaultSysWait, &cfg.CheckerWait: checkerWait} {
 		if *p == 0 {
 			*p = d
 		}
 	}
-	return &Backend{eng: e, ctl: c, cfg: cfg, pub: cfg.ControlKey.PublicKey(), locks: map[uuid.UUID]*idLock{}}, nil
+	return &Backend{eng: e, ctl: c, cfg: cfg, pub: cfg.ControlKey.PublicKey(), locks: map[uuid.UUID]*idLock{}, liveCheckers: map[string]struct{}{}}, nil
 }
 
 // NewDocker returns a Backend on a Docker client, with a control client built from the same keys.
@@ -134,7 +145,11 @@ func (b *Backend) Create(ctx context.Context, spec backend.Spec) (backend.Instan
 	if !backend.ValidKind(spec.Kind) || spec.ID == uuid.Nil {
 		return backend.Instance{}, fmt.Errorf("container: cannot create a %q machine with id %s", spec.Kind, spec.ID)
 	}
-	defer b.lock(spec.ID)()
+	unlock, err := b.lockCtx(ctx, spec.ID)
+	if err != nil {
+		return backend.Instance{}, err
+	}
+	defer unlock()
 	name := machineName(spec.ID)
 	ci, err := b.eng.ContainerInspect(ctx, name)
 	switch {
@@ -145,6 +160,14 @@ func (b *Backend) Create(ctx context.Context, spec backend.Spec) (backend.Instan
 	case err == nil && ci.State.Running:
 		return instance(spec.ID, ci)
 	case err != nil && !errors.Is(err, docker.ErrNotFound):
+		return backend.Instance{}, err
+	}
+	switch m, err := b.eng.VolumeInspect(ctx, markerName(name)); {
+	case err == nil && !b.ownMarker(m, spec.ID):
+		return backend.Instance{}, errForeign(markerName(name))
+	case err == nil:
+		return backend.Instance{}, fmt.Errorf("container: %s: %w", name, backend.ErrDiskDetached)
+	case !errors.Is(err, docker.ErrNotFound):
 		return backend.Instance{}, err
 	}
 	// Nothing runs under this id: sweep what an earlier attempt that died left, then build from scratch.
@@ -289,7 +312,11 @@ func (b *Backend) ReapplyLimits(ctx context.Context) error {
 
 // Stop shuts the machine down, forced off after backend.StopGrace; a stopped machine is success.
 func (b *Backend) Stop(ctx context.Context, inst backend.Instance) error {
-	defer b.lock(inst.MachineID)()
+	unlock, err := b.lockCtx(ctx, inst.MachineID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	name := machineName(inst.MachineID)
 	if _, err := b.inspectOwn(ctx, name); err != nil {
 		return err
@@ -319,7 +346,11 @@ func mapMissing(err error) error {
 // DetachDisk records the detach of a stopped exam machine as the marker volume (R72), so Destroy keeps the
 // state volumes. A second call returns the same disk.
 func (b *Backend) DetachDisk(ctx context.Context, inst backend.Instance) (backend.Disk, error) {
-	defer b.lock(inst.MachineID)()
+	unlock, err := b.lockCtx(ctx, inst.MachineID)
+	if err != nil {
+		return backend.Disk{}, err
+	}
+	defer unlock()
 	name := machineName(inst.MachineID)
 	ci, err := b.inspectOwn(ctx, name)
 	switch {
@@ -356,12 +387,22 @@ func (b *Backend) DeleteDisk(ctx context.Context, d backend.Disk) error {
 	if err != nil {
 		return fmt.Errorf("container: disk id %q: %w", d.ID, backend.ErrNotFound)
 	}
-	defer b.lock(id)()
+	unlock, err := b.lockCtx(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	name := machineName(id)
 	switch _, err := b.inspectOwn(ctx, name); {
 	case err == nil:
 		return backend.ErrInUse
 	case !errors.Is(err, backend.ErrNotFound):
+		return err
+	}
+	switch m, err := b.eng.VolumeInspect(ctx, markerName(name)); {
+	case err == nil && !b.ownMarker(m, id):
+		return errForeign(markerName(name))
+	case err != nil && !errors.Is(err, docker.ErrNotFound):
 		return err
 	}
 	if err := b.removeVolumes(ctx, name); err != nil {
@@ -388,13 +429,13 @@ func (b *Backend) ListDisks(ctx context.Context) ([]backend.Disk, error) {
 	return out, nil
 }
 
-func (*Backend) CheckDisk(context.Context, backend.Disk, backend.CheckRequest) (backend.CheckResult, error) {
-	return backend.CheckResult{}, backend.ErrNotSupported
-}
-
 // Destroy removes the machine's container, volume and network, whatever of them is left.
 func (b *Backend) Destroy(ctx context.Context, inst backend.Instance) error {
-	defer b.lock(inst.MachineID)()
+	unlock, err := b.lockCtx(ctx, inst.MachineID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return b.remove(ctx, machineName(inst.MachineID))
 }
 
@@ -433,12 +474,32 @@ func (b *Backend) keepOrRemoveVolumes(ctx context.Context, name string) error {
 }
 
 // removeVolumes removes the seven state volumes and the M5a single one, each missing one counting as done.
+// Every one that exists must carry this scope, this machine and its path, or nothing is removed.
 func (b *Backend) removeVolumes(ctx context.Context, name string) error {
-	errs := []error{ignoreMissing(b.eng.VolumeRemove(ctx, name+"-state"))}
+	machine := strings.TrimPrefix(name, "dojo-m-")
+	names := []string{name + "-state"}
 	for _, p := range docker.StatePaths {
-		errs = append(errs, ignoreMissing(b.eng.VolumeRemove(ctx, volumeName(name, p))))
+		names = append(names, volumeName(name, p))
+	}
+	for i, n := range names {
+		switch v, err := b.eng.VolumeInspect(ctx, n); {
+		case errors.Is(err, docker.ErrNotFound):
+		case err != nil:
+			return err
+		case v.Labels["dojo.scope"] != b.cfg.Scope || v.Labels["dojo.machine"] != machine || (i > 0 && v.Labels["dojo.path"] != docker.StatePaths[i-1]):
+			return fmt.Errorf("container: volume %s is not disk %s's: %w", n, machine, ErrForeign)
+		}
+	}
+	errs := make([]error, 0, len(names))
+	for _, n := range names {
+		errs = append(errs, ignoreMissing(b.eng.VolumeRemove(ctx, n)))
 	}
 	return errors.Join(errs...)
+}
+
+// ownMarker reports whether m is the detach marker of this scope's machine id.
+func (b *Backend) ownMarker(m docker.Volume, id uuid.UUID) bool {
+	return m.Labels["dojo.scope"] == b.cfg.Scope && m.Labels["dojo.machine"] == id.String()
 }
 
 // volumeName is dojo-m-<id>-<suffix>: etc, var, srv, home, root, opt, usr-local (R70).
@@ -454,28 +515,48 @@ func withPath(labels map[string]string, path string) map[string]string {
 	return l
 }
 
+// ErrForeign is returned when an object under a disk's or machine's name is not that machine's in this scope.
+var ErrForeign = errors.New("container: object belongs to another scope or machine")
+
 func errForeign(name string) error {
-	return fmt.Errorf("container: %s belongs to another scope", name)
+	return fmt.Errorf("container: %s belongs to another scope: %w", name, ErrForeign)
 }
 
-func (b *Backend) lock(id uuid.UUID) (unlock func()) {
+// lockCtx takes id's lock, or returns ctx's error if ctx ends while it waits.
+func (b *Backend) lockCtx(ctx context.Context, id uuid.UUID) (unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	b.lockMu.Lock()
 	l := b.locks[id]
 	if l == nil {
-		l = &idLock{}
+		l = &idLock{sem: make(chan struct{}, 1)}
 		b.locks[id] = l
 	}
 	l.refs++ // counted before waiting, so the entry cannot be deleted under a waiter
 	b.lockMu.Unlock()
-	l.mu.Lock()
-	return func() {
-		l.mu.Unlock()
+	drop := func() {
 		b.lockMu.Lock()
 		if l.refs--; l.refs == 0 {
 			delete(b.locks, id)
 		}
 		b.lockMu.Unlock()
 	}
+	select {
+	case l.sem <- struct{}{}:
+	case <-ctx.Done():
+		drop()
+		return nil, ctx.Err()
+	}
+	unlock = func() {
+		<-l.sem
+		drop()
+	}
+	if err := ctx.Err(); err != nil { // select picks at random when both were ready
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
 }
 
 func ignoreMissing(err error) error {

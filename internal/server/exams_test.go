@@ -47,6 +47,8 @@ type fakeExams struct {
 	defendErr, closeErr error
 	defends             []savedDefend
 	closes              []bool
+	appealErr           error
+	appeals             []string
 
 	beginGot []pgtype.UUID
 	startGot []repo.StartExamPreflightParams
@@ -593,7 +595,7 @@ func TestExamAttemptObjectPublishedResult(t *testing.T) {
 		Items: []repo.ExamResultItem{{Code: "fixes", Title: "The fixes", Passed: true, Summary: "ok"}}}
 	want := `{"items":[{"code":"fixes","title":"The fixes","passed":true,"summary":"ok"}],"items_passed":3,"pass_items":4,` +
 		`"published_at":"2027-02-14T10:00:00Z","result":"not_yet","retry_after":"2027-02-14T10:00:00Z"}`
-	for _, state := range []string{"published", "appealed"} {
+	for state, want := range map[string]string{"published": `{"appeal_until":"2027-02-21T10:00:00Z",` + want[1:], "appealed": `{"appeal_until":null,` + want[1:]} {
 		o := examAttemptObject(repo.ExamAttemptView{Row: repo.GetCurrentExamAttemptRow{State: state}, Result: res}, now)
 		if got, _ := json.Marshal(o.Result); string(got) != want {
 			t.Errorf("%s: %s", state, got)

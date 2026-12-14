@@ -84,15 +84,18 @@ WHERE state IN ('creating', 'warm', 'preparing', 'ready', 'running', 'paused', '
 
 // loseMachinesSQL is the whole rule in one statement, so the checks and the write cannot drift apart. The instance
 // is already gone, so the row goes straight to failed with the ids cleared (R20). An exam row is taken only when its
-// attempt is in $4, the attempts LoseMachines locked first (lock order: learner, attempt, machine).
+// attempt is in $4, the attempts LoseMachines locked first, and a lab row only when its learner is in $5, locked
+// first too (lock order: learner, attempt, machine; #426).
 const loseMachinesSQL = `
 UPDATE machines SET state = 'failed', end_reason = 'lost', ended_at = clock_timestamp(), failure_detail = 'instance_missing',
     runner_id = NULL, instance_id = NULL, private_ip = NULL, lease_until = NULL, updated_at = now()` + loseWhere + `
   AND (attempt_id IS NULL OR attempt_id = ANY($4::uuid[]))
+  AND (learner_id IS NULL OR learner_id = ANY($5::uuid[]))
 RETURNING id, learner_id, coalesce(item_id, ''), attempt_id, kind`
 
-// lockLostLearnersSQL names the learners of the exam rows loseMachinesSQL would take; they are locked first (#422).
-const lockLostLearnersSQL = `SELECT DISTINCT learner_id FROM machines` + loseWhere + ` AND attempt_id IS NOT NULL AND learner_id IS NOT NULL`
+// lockLostLearnersSQL names the learners of the rows loseMachinesSQL would take, lab or exam; they are locked first
+// (#422, #426).
+const lockLostLearnersSQL = `SELECT DISTINCT learner_id FROM machines` + loseWhere + ` AND learner_id IS NOT NULL`
 
 // lockLostAttemptsSQL locks, in id order, the attempts of the exam rows loseMachinesSQL would take whose learner
 // ($4) is locked.
@@ -161,7 +164,7 @@ func (s *Store) LoseMachines(ctx context.Context, present []string, minAge time.
 		return nil, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	attempts, err := lockLostAttempts(ctx, tx, present, minAge, only)
+	attempts, learners, err := lockLostAttempts(ctx, tx, present, minAge, only)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +172,7 @@ func (s *Store) LoseMachines(ctx context.Context, present []string, minAge time.
 	for id := range attempts {
 		ids = append(ids, id)
 	}
-	rows, err := tx.Query(ctx, loseMachinesSQL, present, minAge.Seconds(), only, ids)
+	rows, err := tx.Query(ctx, loseMachinesSQL, present, minAge.Seconds(), only, ids, learners)
 	if err != nil {
 		return nil, fmt.Errorf("lose machines: %w", err)
 	}
@@ -213,36 +216,36 @@ func (s *Store) LoseMachines(ctx context.Context, present []string, minAge time.
 }
 
 // lockLostAttempts locks the learners (KEY SHARE, id order) and then the attempts of the exam rows LoseMachines is
-// about to take, and returns the attempts' states.
-func lockLostAttempts(ctx context.Context, tx pgx.Tx, present []string, minAge time.Duration, only []string) (map[pgtype.UUID]string, error) {
+// about to take, and returns the attempts' states and the learners it locked.
+func lockLostAttempts(ctx context.Context, tx pgx.Tx, present []string, minAge time.Duration, only []string) (map[pgtype.UUID]string, []pgtype.UUID, error) {
 	rows, err := tx.Query(ctx, lockLostLearnersSQL, present, minAge.Seconds(), only)
 	if err != nil {
-		return nil, fmt.Errorf("find learners: %w", err)
+		return nil, nil, fmt.Errorf("find learners: %w", err)
 	}
 	owners, err := pgx.CollectRows(rows, pgx.RowTo[pgtype.UUID])
 	if err != nil {
-		return nil, fmt.Errorf("find learners: %w", err)
+		return nil, nil, fmt.Errorf("find learners: %w", err)
 	}
 	out := map[pgtype.UUID]string{}
 	if len(owners) == 0 {
-		return out, nil
+		return out, []pgtype.UUID{}, nil
 	}
 	locked, err := lockLearnersShared(ctx, tx, owners)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rows, err = tx.Query(ctx, lockLostAttemptsSQL, present, minAge.Seconds(), only, locked)
 	if err != nil {
-		return nil, fmt.Errorf("lock attempts: %w", err)
+		return nil, nil, fmt.Errorf("lock attempts: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id pgtype.UUID
 		var state string
 		if err := rows.Scan(&id, &state); err != nil {
-			return nil, fmt.Errorf("lock attempts: %w", err)
+			return nil, nil, fmt.Errorf("lock attempts: %w", err)
 		}
 		out[id] = state
 	}
-	return out, rows.Err()
+	return out, locked, rows.Err()
 }

@@ -38,12 +38,16 @@ const (
 // The runner's own limits, each below the API client's so the 504 arrives first (create 160 s, setup 130 s,
 // keys 20 s, list and assign 15 s, destroy 60 s).
 const (
-	CreateTimeout  = 150 * time.Second
-	SetupTimeout   = 120 * time.Second
-	KeysTimeout    = 15 * time.Second
-	ListTimeout    = 10 * time.Second
-	AssignTimeout  = 10 * time.Second
-	DestroyTimeout = 50 * time.Second
+	CreateTimeout     = 150 * time.Second
+	SetupTimeout      = 120 * time.Second
+	KeysTimeout       = 15 * time.Second
+	ListTimeout       = 10 * time.Second
+	AssignTimeout     = 10 * time.Second
+	DestroyTimeout    = 50 * time.Second
+	DetachTimeout     = 90 * time.Second
+	CheckRouteTimeout = 120 * time.Second
+	DeleteDiskTimeout = 50 * time.Second
+	ListDisksTimeout  = 10 * time.Second
 	// DisconnectTimeout is how long disconnect waits for the machine's sessions to finish closing.
 	DisconnectTimeout = 10 * time.Second
 )
@@ -59,6 +63,11 @@ type Backend interface {
 	Exec(ctx context.Context, inst backend.Instance, req backend.ExecRequest) (backend.ExecResult, error)
 	WriteFile(ctx context.Context, inst backend.Instance, path string, data []byte, mode os.FileMode) error
 	Destroy(ctx context.Context, inst backend.Instance) error
+	Stop(ctx context.Context, inst backend.Instance) error
+	DetachDisk(ctx context.Context, inst backend.Instance) (backend.Disk, error)
+	CheckDisk(ctx context.Context, d backend.Disk, req backend.CheckRequest) (backend.CheckResult, error)
+	DeleteDisk(ctx context.Context, d backend.Disk) error
+	ListDisks(ctx context.Context) ([]backend.Disk, error)
 }
 
 // Config is what the handlers answer from.
@@ -95,6 +104,10 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("PUT /v1/machines/{id}/keys", h.keys)
 	mux.HandleFunc("DELETE /v1/machines/{id}", h.destroy)
 	mux.HandleFunc("POST /v1/machines/{id}/disconnect", h.disconnect)
+	mux.HandleFunc("POST /v1/machines/{id}/detach", h.detach)
+	mux.HandleFunc("POST /v1/disks/{id}/check", h.check)
+	mux.HandleFunc("DELETE /v1/disks/{id}", h.deleteDisk)
+	mux.HandleFunc("GET /v1/disks", h.listDisks)
 	return mux
 }
 
@@ -158,12 +171,32 @@ func (h *handler) health(w http.ResponseWriter, _ *http.Request) {
 	reply(w, http.StatusOK, runnerapi.Health{Backend: h.Name, Scope: h.Scope, CertExpiresAt: &exp, GatewayHostKey: h.GatewayHostKey})
 }
 
-// fail answers a backend error: our own deadline is a 504, anything else a 502, and the detail goes to the log only.
+// refusals are the backend errors a route answers as a status of their own; anything else is a 504 (our own
+// deadline) or a 502. Add a case here for a new typed error.
+var refusals = []struct {
+	err  error
+	code int
+	body string
+}{
+	{backend.ErrKindMismatch, http.StatusConflict, "kind_mismatch"},
+	{backend.ErrNotFound, http.StatusNotFound, "not_found"},
+	{backend.ErrInUse, http.StatusConflict, "in_use"},
+}
+
+// fail answers a backend error: a refusal keeps its own status, our own deadline is a 504, anything else a 502,
+// and the detail goes to the log only.
 func (h *handler) fail(w http.ResponseWriter, op, id string, err error) {
-	if errors.Is(err, backend.ErrKindMismatch) {
-		h.Log.Warn("runner call refused", "op", op, "machine", id, "error", backend.ErrKindMismatch)
-		reply(w, http.StatusConflict, errBody("kind_mismatch"))
-		return
+	h.failAs(w, op, id, err, "backend_error")
+}
+
+// failAs is fail with the code of the 502 body.
+func (h *handler) failAs(w http.ResponseWriter, op, id string, err error, bad string) {
+	for _, r := range refusals {
+		if errors.Is(err, r.err) {
+			h.Log.Warn("runner call refused", "op", op, "machine", id, "error", r.err)
+			reply(w, r.code, errBody(r.body))
+			return
+		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, control.ErrTimeout) {
 		h.Log.Warn("runner call timed out", "op", op, "machine", id, "error", oneLine(err))
@@ -171,7 +204,7 @@ func (h *handler) fail(w http.ResponseWriter, op, id string, err error) {
 		return
 	}
 	h.Log.Error("runner call failed", "op", op, "machine", id, "error", oneLine(err))
-	reply(w, http.StatusBadGateway, errBody("backend_error"))
+	reply(w, http.StatusBadGateway, errBody(bad))
 }
 
 // oneLine keeps a logged error on one line: a backend error can carry request input (go/log-injection).

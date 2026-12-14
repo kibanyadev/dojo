@@ -14,6 +14,8 @@ type ExamMail struct {
 	State       string
 	Result      string // passed or not_yet
 	RoleTitle   string
+	RoleSlug    string
+	PublishedAt time.Time // zero when none
 	ItemsPassed int
 	PassItems   int
 	RetryAfter  time.Time // zero when none
@@ -51,6 +53,10 @@ func (q *Queries) GetExamMail(ctx context.Context, attempt, learner pgtype.UUID)
 		PassItems: int(a.PassItems), TimeZone: a.TimeZone}
 	if a.RetryAfter.Valid {
 		m.RetryAfter = a.RetryAfter.Time
+	}
+	m.RoleSlug = a.RoleSlug
+	if a.PublishedAt.Valid {
+		m.PublishedAt = a.PublishedAt.Time
 	}
 	for _, it := range snap {
 		r := byCode[it.Code]

@@ -145,6 +145,7 @@ type env struct {
 
 	learners *fakeLearners
 	flags    *fakeFlags
+	review   *fakeReview
 }
 
 func newEnv(t *testing.T) *env {
@@ -159,7 +160,8 @@ func newEnv(t *testing.T) *env {
 		OAuthURL: srv.URL, APIURL: srv.URL, Scopes: Scope})
 	e.learners = &fakeLearners{}
 	e.flags = &fakeFlags{rows: map[string]FlagRow{}}
-	e.h = New(fakeReady{}, Deps{GitHub: client, Store: e.store, Learners: e.learners, Flags: e.flags, Now: clock, Backoff: []time.Duration{time.Millisecond}})
+	e.review = &fakeReview{}
+	e.h = New(fakeReady{}, Deps{GitHub: client, Store: e.store, Learners: e.learners, Flags: e.flags, Review: e.review, Now: clock, Backoff: []time.Duration{time.Millisecond}})
 	return e
 }
 

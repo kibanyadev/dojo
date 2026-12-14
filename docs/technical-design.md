@@ -3628,7 +3628,7 @@ hosted hours; and deleting the account during an exam writes the tombstone.
 
 | # | Ruling | Why |
 |---|---|---|
-| R44 | Scoring goes through one seam, `internal/exam/score`: `Scorer.Score(ctx, Attempt) ([]ItemResult, error)`, an `ItemResult` being `{Code, Passed, RubricResult (json), LearnerSummary, InternalOutput}` and `Attempt` the type below ("The `Attempt` the scorer gets"), which already carries what M6b's checker reads. M6a ships one implementation, `standin`, chosen by `DOJO_EXAM_SCORER` (default `standin`); the API refuses to start with `standin` unless `DOJO_ENV=local`, and refuses an unknown value. M6b adds `checker` (machine items on the checker, rubric items through the review adapter of 1.4). | M6a reaches results and role passes without the checker or Bedrock, and M6b swaps an implementation, not a contract: the item rows, `provisional_result` and `publish_attempt` are the same. An operator-entered result would need A1 (M6b) and would put a person on every Not yet, against 2.7. |
+| R44 | Scoring goes through one seam, `internal/exam/score`: `Scorer.Score(ctx, Attempt) ([]ItemResult, error)`, an `ItemResult` being `{Code, Passed, RubricResult (json), LearnerSummary, InternalOutput}` and `Attempt` the type below ("The `Attempt` the scorer gets"), which already carries what M6b's checker reads. M6a ships one implementation, `standin`, chosen by `DOJO_EXAM_SCORER` (default `standin`; M6b adds `checker` and makes it the default); the API refuses to start with `standin` unless `DOJO_ENV=local`, and refuses an unknown value. M6b adds `checker` (machine items on the checker, rubric items through the review adapter of 1.4). | M6a reaches results and role passes without the checker or Bedrock, and M6b swaps an implementation, not a contract: the item rows, `provisional_result` and `publish_attempt` are the same. An operator-entered result would need A1 (M6b) and would put a person on every Not yet, against 2.7. |
 | R45 | The stand-in is deterministic and reads nothing from the machine (rules below). | As M4's AI stand-in: a test chooses the outcome by what it types. Reading the machine would fix a check format before the M6b spike decides it, and running checks inside the guest is what ADR 0001.3 rules out. |
 | R46 | In M6a the exam machine is destroyed at submit, its `/etc` state volume included. Stopping it for the checker (`machines.state` `checking`), keeping the root volume as evidence until the appeal window ends, and `teardown_jobs` arrive with M6b. Void and account deletion end the machine through `stopping` and the reconciler, as for labs. | Appeals, the only reader of the evidence, and `DetachDisk` are M6b; the stand-in needs nothing from the disk. M5a's worker and reconciler already guarantee every destroy, so a second queue would have nothing to do until a volume outlives its machine. |
 | R47 | M6a builds the `grade_pending` move and the learner's wait (L6 "Submitted. Checking your pass.", `dojo status`), not A1. Migration 00039 seeds `pass_review_required` `true` in every environment; the dev stack and tests turn it off with `make flag KEY=pass_review_required VALUE=false` or the migration-role connection. `admin_publish_attempt` lands with A1 in M6b, its only caller. | One migration for every environment, failing safe. Section 8's "the local compose seed turns it off" becomes a developer step, as `hosted_labs_open` was in M5a. A pass that waits with no queue is harmless where no learner exists. |
@@ -3854,7 +3854,7 @@ exam`, not `lab.started`: the 3.8 lab events are for tickets. An exam row enteri
 `preflight` in the same transaction (R50). Lock order for every exam transaction (publish, void, submit, the sweeper, the worker): the learner row, then the attempt row, then the machine row; the R50 path locks the attempt before the machine, as `void_attempt` and the submit transaction do. The session opens (`OpenHostedSession`, for a lab and for an exam machine) and the scoring write (`FinishExamScore`) take the learner `FOR KEY SHARE` first, because `delete_learner` holds the learner and then deletes the attempts and machines (#361); each has an integration test against a held `delete_learner` transaction. The 3.11 timers
 add: an `exam` row past `expires_at` moves to `stopping` with `expired`; the idle step of the activity
 poll and the quota timer skip `exam` rows (R55).
-The exam timers, `guardedMachine` (a write that ends an exam machine), `LoseMachines` (the reconciler) and the browser terminal take the learner `FOR KEY SHARE` first (#422); a batch locks its learners in id order, then its attempts in id order, then the machines.
+The exam timers, `guardedMachine` (a write that ends an exam machine), `LoseMachines` (the reconciler) and the browser terminal take the learner `FOR KEY SHARE` first (#422); a batch locks its learners in id order, then its attempts in id order, then the machines. The lab rows follow the same rule (#426): the stopping timers (including the idle poll), `LoseMachines` and `CancelLab` lock the learner `FOR KEY SHARE` before they move a lab machine, because leaving `ready` or `running` fires `close_hosted_session`, whose E4 insert takes the learner through the `email_outbox` foreign key. The timers keep `FOR UPDATE SKIP LOCKED` on the machine rows; only the learner lock can wait, with nothing else held.
 
 **Flags (seeded by 00038 and 00039).** Read fresh where used; a missing or malformed value reads as 0 or
 closed, except `pass_review_required`, which reads as `true`.
@@ -4396,19 +4396,19 @@ detach and attach, and the checker instance's network are EC2, M0b (R74, R89).
 | R72 | The `Backend` gains `DeleteDisk` and `ListDisks` beside the three M6b methods of 3.11, and a detached disk is a backend object of its own: `Destroy` never removes it, `DeleteDisk` does. The container backend records the detach on the daemon as an empty marker volume, `dojo-m-<id>-disk` (labels `dojo.scope`, `dojo.machine`, `dojo.disk=detached`), whose presence makes `Destroy` and `remove()` leave the seven volumes; `DeleteDisk` removes the seven, then the marker. A disk's id is the machine's `runner_id` on both backends (the `ec2` backend finds the volume by its `dojo.machine` tag), so the API knows it before the detach. **Unproven assumption:** removing a stopped container keeps its named volumes. Docker documents it (`docker rm -v` removes anonymous volumes only), but the spike could not run it; PR 5's integration test asserts it, and if it fails, R72 is reopened before PR 6. | The runner keeps no state (R1), Docker volume labels cannot change, and a stateless `Destroy` must know not to delete evidence. EC2 has the same split for free (a detached EBS volume outlives `TerminateInstances`), so the seam is one shape for both. Without `DeleteDisk` nothing could ever delete evidence, and without `ListDisks` the API could not find a disk that lost its row (R82). |
 | R73 | The checker is a one-use container per check: its own `internal` `/29` shared only with the runner, a read-only root filesystem, the runner's keys on a small writable volume at `/usr/local/lib/dojo`, tmpfs on `/run`, `/run/sshd` and `/tmp`, `CapDrop ALL` plus `SETUID`, `SETGID`, `SYS_CHROOT`, `NET_BIND_SERVICE` and `DAC_READ_SEARCH`, `no-new-privileges`, 256 MiB, 64 pids, 1 CPU, and the disk's volumes mounted read-only (`volume-nocopy`) at `/evidence/<path>`, never at the guest path. The runner reaches it over the control SSH with a host key derived as R12 from the checker's id; `sshd` forces `dojo-check` for the control key, with defense in depth: `ForceCommand /usr/local/bin/dojo-check` in `sshd_config`, which takes precedence, and, as a second layer, the runner writes the key line as `restrict,command="/usr/local/bin/dojo-check" ssh-ed25519 ...` in `control.pub`. The one login is `root` (`AllowUsers root`, `PermitRootLogin prohibit-password`; `forced-commands-only` is not used because it accepts only a key with a `command=` option and would silently refuse a bare key line), and a live test on the checker image asserts that a login asking for another command (`ssh ... /bin/sh`) still gets `dojo-check`'s output and nothing else, because only `sshd` and the first instant of `dojo-check` need the five capabilities: `sshd` needs `SETUID`, `SETGID`, `SYS_CHROOT` and `NET_BIND_SERVICE` for privilege separation and port 22, and run H's `CapEff` `00000000000404c4` is exactly those plus `DAC_READ_SEARCH`, held by root. `dojo-check` drops them before it reads its input (R75), so the code that reads the disk runs as uid and gid 65534 with `DAC_READ_SEARCH` alone. `CheckDisk` removes the checker, its network and its keys volume before it returns, error or not. | Runs F to J. The guest's `/etc` mounted at `/etc` would hand the checker the learner's `sshd_config`, `passwd` and `ld.so.preload`; under `/evidence` the checker's own system stays the image's. `ForceCommand` means the runner's key can run nothing else even if the runner is compromised. The same SSH path is what an EC2 checker instance will use, so `internal/runner/control` is exercised now. One use means a checker a crafted input subverted reads nothing of the next learner. |
 | R74 | Kernel mount, not userspace reading. On the container backend there is no learner-controlled filesystem image at all: the volumes are directories on the daemon's own filesystem, and the checker reads them through the kernel's VFS like any file. On EC2 (M0b) the checker instance mounts the detached root volume read-only with `ro,noload,nodev,nosuid,noexec` at `/evidence` and runs the same `dojo-check`. | A userspace ext4 reader is still a parser of a crafted image, so it moves the risk without removing it (libext2fs, which `debugfs` uses, has had code execution bugs from crafted images, for example CVE-2019-5094); the kernel's ext4 is the more scrutinized parser, under continuous syzkaller fuzzing. Whoever subverts either parser controls that checker's output, so the residual risk (a forged result) is the same, and it is bounded the same way: one-use checker, no outbound network, results parsed as data, and `pass_review_required` (R83) on every pass. Userspace would also lose `openat2` confinement (each reader would reimplement path resolution) and would differ between backends. `noload` reads the state as of the last journal commit; a forced stop (30 s) can lose the guest's unflushed writes on EC2, which the content rule (file state that holds after a clean shutdown) already assumes. |
-| R75 | `dojo-check` treats every byte of the disk as hostile. It opens `/evidence` once (`O_PATH`), resolves every parent with `openat2` `RESOLVE_IN_ROOT \| RESOLVE_NO_MAGICLINKS`, stats the leaf with `AT_SYMLINK_NOFOLLOW` and reads a symlink only with `readlinkat`; content is read only from a regular file opened `O_NOFOLLOW \| O_NONBLOCK \| O_NOCTTY` and checked again with `fstat` after the open. Caps: 1 MiB per file, 16 MiB in all, 4,096 entries per directory, 10,000 entries per run (one budget across every directory it lists), 64 checks, 60 s. `RESOLVE_IN_ROOT` clamps `..` and absolute symlinks to `/evidence`, so they read the clamped path; `ELOOP` (a loop, or a magic link refused) is `loop`, and only `EXDEV` is `escape`. Owners and groups are resolved from the guest's own `/etc/passwd` and `/etc/group`, read the same way, never through the checker's NSS. Its first act, before it reads stdin, is to drop privilege on every thread: `PR_SET_KEEPCAPS` through `syscall.AllThreadsSyscall(SYS_PRCTL, ...)` (the flag is per thread, so every thread must hold it before `setresuid` or the all-thread `capset` fails), no supplementary groups, `setresgid` and `setresuid` to 65534 (Go applies these to all threads), then `capset` to `DAC_READ_SEARCH` alone in the permitted and effective sets through `syscall.AllThreadsSyscall` (the binary is static, no cgo); it exits non-zero if any step fails, and a test on the checker image reads `/proc/self/status` (`Uid` 65534, `CapEff` and `CapPrm` `0000000000000004`). `DAC_READ_SEARCH` is the one capability a check needs: the guest's `/etc/shadow` is `0640 0:42` (run I) and a home directory may be `0700`. The binary never executes or loads anything from the disk. That is held by the code paths plus the sandbox (read-only mounts, `no-new-privileges`, no network), and checked by a **lint, not a proof**: a test over the binary's own packages refuses an import of `os/exec`, `net` or `plugin` and any reference to `os.StartProcess`, `syscall.ForkExec`, `syscall.StartProcess`, `syscall.Exec` or `unix.Exec`, and a second test runs `go tool nm` on the built binary and fails if `os.StartProcess`, `syscall.forkExec`, `syscall.Exec` or `plugin.Open` is linked. Its answer carries check ids, booleans, closed reason codes and line numbers, never file content. Exit codes: 0 an answer was printed, 1 the request was refused, 2 the privilege drop failed, 3 the 60 s watchdog or an internal error. | Run I: a path-based read escapes to the checker's own files, and Docker's volume mounts carry no `noexec` (run H), so "nothing from the disk is executed" must hold in the code and be tested there. In-root resolution gives the guest's own view of absolute symlinks (run I, `dirlink`), which is what a check means. Keeping content out of the answer means no learner bytes reach the runner, the API, the database or A1 through the checker. |
+| R75 | `dojo-check` treats every byte of the disk as hostile. It opens `/evidence` once (`O_PATH`), resolves every parent with `openat2` `RESOLVE_IN_ROOT \| RESOLVE_NO_MAGICLINKS`, stats the leaf with `AT_SYMLINK_NOFOLLOW` and reads a symlink only with `readlinkat`; content is read only from a regular file opened `O_NOFOLLOW \| O_NONBLOCK \| O_NOCTTY` and checked again with `fstat` after the open. Caps: 1 MiB per file, 16 MiB in all, 4,096 entries per directory, 10,000 entries per run (one budget across every directory it lists), 64 checks, 60 s. `RESOLVE_IN_ROOT` clamps `..` and absolute symlinks to `/evidence`, so they read the clamped path; `ELOOP` (a loop, or a magic link refused) is `loop`, and only `EXDEV` is `escape`. Owners and groups are resolved from the guest's own `/etc/passwd` and `/etc/group`, read the same way, never through the checker's NSS. Its first act, before it reads stdin, is to drop privilege on every thread: `PR_SET_KEEPCAPS` through `syscall.AllThreadsSyscall(SYS_PRCTL, ...)` (the flag is per thread, so every thread must hold it before `setresuid` or the all-thread `capset` fails), no supplementary groups, `setresgid` and `setresuid` to 65534 (Go applies these to all threads), then `PR_SET_NO_NEW_PRIVS` on every thread, then `capset` to `DAC_READ_SEARCH` alone in the permitted and effective sets (inheritable and ambient empty) through `syscall.AllThreadsSyscall` (the binary is static, no cgo); it exits 2 if any step fails or any thread's `/proc/self/task/*/status` is not as expected, and a test on the checker image reads those files (`Uid` 65534, `CapEff` and `CapPrm` `0000000000000004`, `CapInh` and `CapAmb` zero, `NoNewPrivs` 1). `DAC_READ_SEARCH` is the one capability a check needs: the guest's `/etc/shadow` is `0640 0:42` (run I) and a home directory may be `0700`. The binary never executes or loads anything from the disk. That is held by the code paths plus the sandbox (read-only mounts, `no-new-privileges`, no network), and checked by a **lint, not a proof**: a test over the binary's own packages refuses an import of `os/exec`, `net` or `plugin` and any reference to `os.StartProcess`, `syscall.ForkExec`, `syscall.StartProcess`, `syscall.Exec` or `unix.Exec`, and a second test runs `go tool nm` on the built binary and fails if `os.StartProcess`, `syscall.forkExec`, `syscall.Exec` or `plugin.Open` is linked. Its answer carries check ids, booleans, closed reason codes and line numbers, never file content. A file that changes between the `lstat` and the open (another inode, type or mode) and a read that keeps failing, `EAGAIN` included, are `unreadable`. There is no `RESOLVE_NO_XDEV`: the seven volumes are separate mounts under `/evidence`, so a walk across them is legitimate and `EXDEV` (`escape`) comes only from the kernel's rename-race detection in `openat2`. The first `openat2` is a probe of `/evidence`; a kernel or seccomp profile without it is an infrastructure fault (exit 3), never a learner's fail. The container needs `DAC_READ_SEARCH` added to its set (Docker's default lacks it, as R73 lists). Exit codes: 0 an answer was printed, 1 the request was refused (including a request this build does not support yet), 2 the privilege drop failed, 3 the 60 s watchdog, a missing `openat2` or an internal error, a recovered panic included (a runtime fatal error such as out of memory cannot be recovered; the watchdog still ends it with 3). The watchdog exits first and writes its line from a goroutine that nothing waits on. | Run I: a path-based read escapes to the checker's own files, and Docker's volume mounts carry no `noexec` (run H), so "nothing from the disk is executed" must hold in the code and be tested there. In-root resolution gives the guest's own view of absolute symlinks (run I, `dirlink`), which is what a check means. Keeping content out of the answer means no learner bytes reach the runner, the API, the database or A1 through the checker. |
 | R76 | `checks/` is data, not scripts: one `checks/checks.yaml` per variant with a closed set of assertions (format below), plus `checks/baseline.json` written by the harness (R90). The catalog load validates it with the same `internal/exam/checks` code the checker and the API use. | A script would have to run somewhere: on the guest it is ADR 0001's forbidden path, on the checker it would read hostile content through tools that follow symlinks (`stat -c %U`, `cat`) and the checker's NSS. A closed format is reviewable, testable without a machine, and the same on both backends. |
 | R77 | An exam bundle stays `setup.sh` and `checks/` only. `checks/` reaches the checker, never the machine (the setup step pipes `setup.sh` alone, R9). A variant directory may also hold `solution.sh` and `wrong-*.sh` for the harness; the load refuses any other file, and those two never enter the bundle. The `wrong*`/`solution*` name rule that exam bundles skip (M6a PR 1) stays skipped. | The M6a ledger left the rule to revisit "when checks/ reaches the machine"; it does not, so the learner, root on the machine, never sees a check. Solutions beside the variant keep content testable in the catalog repo (R90) without ever being shipped. |
 | R78 | A machine lost while `checking`, before its disk is detached, ends the attempt as `lost` (R68's rule): the attempt guard adds `submitted` to `lost`, allowed only when the attempt's newest machine row ended with `end_reason` `lost` or `expired` and the attempt has no `teardown_jobs` row (a deadline submit after the machine was already gone inserts none) or a row with `detached_at` null. 00046 also rewrites the `exam_attempts_submitted_at` CHECK (00038:52-55), whose `ELSE` branch forces `submitted_at` null for `lost`: `voided` and `lost` both allow it set or null, so a `lost` attempt that came from `submitted` keeps its `submitted_at`. `lost_empty` (00038:59-60) still holds, because the scorer claims an attempt only once `detached_at` is set (R79), so a `submitted` attempt with no detached disk has no `provisional_result`. `loseExam` (`internal/server/repo/examsweep.go:451-470`) selects `running` and `paused` only and `LoseExamDue` (`:474-495`) returns early for any other state: both add `submitted` (it has no `paused_at`, so `paused_s` gains 0), and the sweeper's step 7 covers `submitted` attempts. Once the disk is detached, the instance's end is the normal path and nothing is lost. | R68 left "what a loss there means" to M6b. The answers are final and the work was done, but without the disk the fixes cannot be judged, and a lost machine is our failure until shown otherwise; a `lost` attempt costs no retry wait. A learner's `poweroff` does not lose the disk (a stopped container keeps its volumes; on EC2 exam instances get `InstanceInitiatedShutdownBehavior=stop`, M0b), so the move gains a learner nothing a bad attempt would not. |
 | R79 | The scorer swaps, the seam stays: `DOJO_EXAM_SCORER` gains `checker` and its default becomes `checker`; `standin` stays, refused unless `DOJO_ENV=local`. `checker` scores each `machine` item through the runner's `check` on the attempt's disk (the item passes when every check of that item passes; a machine item with no check is refused at load) and each `rubric` item through the review adapter of 1.4 (`DOJO_AI_ADAPTER`; the stand-in locally) under R80. The machine item's `learner_summary` is "Every fix held on the machine." or "Some fixes did not hold on the machine."; its `internal_output` is one JSON line per check: `{id, label, passed, reason}`. A missing disk (`404`) or a checker failure fails the whole `Score`, which the worker retries as in M6a. The worker claims an attempt only once its `teardown_jobs` row has `detached_at` set. Each rubric item's `rubric_result` becomes `{"criteria": [{id, text, required, met, evidence}]}`, the criterion's text and `required` copied from the attempt's rubric copy (`exam_rubrics()`), in the checker scorer and the stand-in alike (today `internal/exam/score/standin.go:24-28` writes `{id, met, evidence}` only). | R44: an implementation, not a contract. Item rows, `provisional_result` and `publish_attempt` are unchanged. The labels are copied into `internal_output` because the operator service cannot read the bundle (it has no object store access, 3.7). The criterion text is copied for the same reason: `dojo_admin` has no grant on `exam_attempt_rubrics` and no `EXECUTE` on `exam_rubrics()` (00038:218, 00039:414 grants it to `dojo_api` only), and `exam_variants.rubrics`, which it can read (00037:63), changes on a catalog reload (`internal/catalogload/exams.go:128-130`); copying keeps `dojo_admin` as narrow as it is and shows the operator the rubric the attempt was scored by. The summary never names a check, so a retake learns nothing a variant would hide. |
-| R80 | No chunking. An exam rubric review has its own input cap of 15,000 estimated tokens (`ai.EstimateTokens`, bytes divided by 3) and output cap of 1,200; its prompt is the part's message, the item's rubric and the answer. Exam answers are bounded by 20,000 characters **and** 24,576 bytes (`limits.MaxAnswerBytes`, down from 80 KB; this changes the M6a PR 14 bound), so the largest legal answer, the largest message (8,192 bytes), the largest rubric (12 criteria, each a 32-byte id and 200 characters of at most 4 bytes) and the system prompt with the message wrapper (at most 1,800 bytes) sum to at most 14,851 estimated tokens. A unit test asserts that sum from the constants, as R53's does, so an over-cap exam answer cannot exist. The byte bound has a cost: an answer of 20,000 characters that are all three- or four-byte (CJK text, emoji) is now refused at 24,576 bytes with `400 bad_request`, so the learner-facing limit is "20,000 characters, less for text with many symbols or emoji", and the answer box shows "This answer is too long to save. Shorten it." as soon as its UTF-8 length passes 24,576 bytes, before any save (`app/src/pages/exam/Day.tsx:40` caps characters only today). Plumbing this changes: `limits.MaxAnswerBytes` (`internal/exam/limits/limits.go:34`) and its test, whose `MaxAnswerBytes >= MaxAnswerChars*4` assertion (`limits_test.go:43`) inverts to "the byte bound is the binding one"; `ai.Review` reads the hard-coded `MaxInputTokens` 6,000 and `MaxOutputTokens` 800 (`internal/ai/ai.go:17-18`, checked at `:118`), so it gains per-call caps in the `Request` (zero meaning the written-work defaults); and every `ai_reviews` reader of M4 excludes `item_id LIKE 'exam:%'`: `CountReviewCallsToday` (`internal/server/repo/queries/items.sql:38-41`, which counts by `learner_id` and would count exam calls) and any later monthly spend estimate (none reads `ai_reviews` today; the one M7 builds with `ai_cap_month` must filter `exam:%` too). Exam reviews are recorded in `ai_reviews` (`item_id` `exam:<variant id>:<item code>`) but never count toward the hidden daily cap of 20 or trip `ai_cap_month`; while `ai_reviews_enabled` is off, `Score` answers `ai.ErrReviewsPaused`, and the worker retries in 15 minutes without counting a try. | The M6a ledger: answers over the old 6,000-token cap failed five times and waited for an operator. Chunking breaks the rubric (a criterion judges the whole answer), and a model call on a fifth of a reply cannot quote evidence for the rest. 24,576 bytes still holds 20,000 characters of English or Spanish (accents take two bytes, and few per line). An exam grade must never fail for spend (1.4's reserve), and a paused adapter is an operator's choice, not the learner's failure. |
+| R80 | No chunking. An exam rubric review has its own input cap of 15,000 estimated tokens (`ai.EstimateTokens`, bytes divided by 3) and output cap of 5,500 (first written as 1,200, raised in PR 14a: a valid reply for 12 criteria, with 300-character evidence and 200-character notes, runs to about 2,400 estimated tokens in plain ASCII, so the cap cut legal replies and failed the whole `Score`; the binding ceiling is the reply validator's `ai.MaxReplyBytes`, 16 KiB or 5,462 estimated tokens, and a second unit test asserts the cap covers it. A reply over 16 KiB, possible only with heavy JSON escaping or many multi-byte characters across all 12 criteria, is refused as invalid as for written work); its prompt is the part's message, the item's rubric and the answer. Exam answers are bounded by 20,000 characters **and** 24,576 bytes (`limits.MaxAnswerBytes`, down from 80 KB; this changes the M6a PR 14 bound), so the largest legal answer, the largest message (8,192 bytes), the largest rubric (12 criteria, each a 32-byte id and 200 characters of at most 4 bytes) and the system prompt with the message wrapper (at most 1,800 bytes) sum to at most 14,851 estimated tokens. A unit test asserts that sum from the constants, as R53's does, so an over-cap exam answer cannot exist. The byte bound has a cost: an answer of 20,000 characters that are all three- or four-byte (CJK text, emoji) is now refused at 24,576 bytes with `400 bad_request`, so the learner-facing limit is "20,000 characters, less for text with many symbols or emoji", and the answer box shows "This answer is too long to save. Shorten it." as soon as its UTF-8 length passes 24,576 bytes, before any save (`app/src/pages/exam/Day.tsx:40` caps characters only today). Plumbing this changes: `limits.MaxAnswerBytes` (`internal/exam/limits/limits.go:34`) and its test, whose `MaxAnswerBytes >= MaxAnswerChars*4` assertion (`limits_test.go:43`) inverts to "the byte bound is the binding one"; `ai.Review` reads the hard-coded `MaxInputTokens` 6,000 and `MaxOutputTokens` 800 (`internal/ai/ai.go:17-18`, checked at `:118`), so it gains per-call caps in the `Request` (zero meaning the written-work defaults); and every `ai_reviews` reader of M4 excludes `item_id LIKE 'exam:%'`: `CountReviewCallsToday` (`internal/server/repo/queries/items.sql:38-41`, which counts by `learner_id` and would count exam calls) and any later monthly spend estimate (none reads `ai_reviews` today; the one M7 builds with `ai_cap_month` must filter `exam:%` too). Exam reviews are recorded in `ai_reviews` (`item_id` `exam:<variant id>:<item code>`) but never count toward the hidden daily cap of 20 or trip `ai_cap_month`; while `ai_reviews_enabled` is off, `Score` answers `ai.ErrReviewsPaused`, and the worker retries in 15 minutes without counting a try. | The M6a ledger: answers over the old 6,000-token cap failed five times and waited for an operator. Chunking breaks the rubric (a criterion judges the whole answer), and a model call on a fifth of a reply cannot quote evidence for the rest. 24,576 bytes still holds 20,000 characters of English or Spanish (accents take two bytes, and few per line). An exam grade must never fail for spend (1.4's reserve), and a paused adapter is an operator's choice, not the learner's failure. |
 | R81 | Defend from the diff (R59), with one change to M6a: the questions are written when the disk's diff arrives, not at submit. The variant names up to 16 `watch` paths; the harness writes their post-setup state to `checks/baseline.json`; the scoring worker's first step for an attempt with `defend_opened_at` null asks the checker for the changes of those paths against the baseline and fills the questions from the template below, in `watch` order, one per path, up to three, the rest from the authored list. If no diff has arrived 2 minutes after submit, the sweeper writes the authored three. `exam_attempts.defend_opened_at` records when the questions were written, and defend closes 30 minutes after it (sweeper step 5 changes from `submitted_at`). | The diff needs the stopped disk, which exists only after submit. A template over author-chosen paths puts no learner text in a question (only line numbers and, for files added under a watched directory, a sanitized name), needs no model and cannot be steered by the answers. Two minutes bounds the wait the page shows ("Preparing your questions."); publication already waits for defend, so nothing else moves. |
 | R82 | Evidence is the detached disk, kept until the appeal window ends. `teardown_jobs` holds one row per submitted exam machine, inserted by the submit transaction before any detach (R71), with the attempt it belongs to and `detached_at` once the disk exists; a row is **due** when its attempt is gone (account deletion sets `attempt_id` null), `voided` or `lost`, or `published` with `published_at` plus 7 days and 1 hour past and no open appeal (the hour of grace covers an appeal inserted just before the window closes and still uncommitted when the worker reads, since the worker locks only its own row). The teardown worker deletes due disks through the runner and marks the row done. The API owns every disk deletion: once an hour the teardown worker lists the runner's disks (`GET /v1/disks`, `ListDisks`) and makes due any disk detached over an hour ago whose `resource_id` has no row (inserted with `attempt_id` null) or a done row (`done_at` and `next_at` set back to null). The runner's reaper keeps only the checker backstop (any checker older than 10 minutes) and deletes no disk by age. | 2.7 and 3.5: evidence until the window ends, and nothing of a deleted learner stays. `delete_learner` needs no new step: it deletes the machine rows and the cascade from the learner to the attempt nulls `attempt_id` (00040:92-94), which makes the row due at once, and the row carries no learner id (3.3). Inserting the row at submit closes the race where `delete_learner` ran between the runner's detach and the API's transaction: the row is already there, so nothing is stranded. The runner reads nothing of ours (R1), so a runner-side age backstop could not tell a disk an appeal or a slow review still needs from an orphan; it would break "kept until the window ends" for a pass waiting in A1 longer than its age. The hourly sweep catches the only orphan left, an empty marker created after a racing `Destroy` and a done `DeleteDisk`. A row stays not due for as long as its attempt waits in `grade_pending` or `appealed`; A3 shows rows detached more than 21 days ago that are not due, so an A1 backlog is visible. With no runner backstop, an API outage also keeps a deleted learner's evidence until the API is back; rows are retried hourly and never given up, so the disk goes on the first run after recovery, which is accepted. |
 | R83 | `pass_review_required` stays on, as seeded (R47). From M6b, A1 is the only way a pass is published while it is on. Switching it off needs the prompt-injection eval set of 2.7, which M6b does not build. | 2.7. A1 makes the flag workable, so the dev stack no longer needs `make flag KEY=pass_review_required VALUE=false` to see a pass published. |
 | R84 | A1 writes through three `SECURITY DEFINER` functions, `dojo_admin` only, each with `EXECUTE` revoked from `PUBLIC`: `override_item`, `admin_publish_attempt` and `resolve_appeal` (signatures below). `override_item` and `resolve_appeal` take the operator's id (written to `overridden_by` and `resolved_by`); `admin_publish_attempt` records its operator only through the `exam.publish` audit row that `WithAudit` writes, and A1's "You published this result" reads that row (`admin_audit` where `action` `exam.publish` and the target is the attempt). Each takes the **expected** state the operator saw, `{"state": "<attempt state>", "items": {"<code>": {"passed": true \| false, "override": true \| false \| null}}}` (each item's effective result and its override column), and raises `serialization_failure` (40001) when the locked attempt's state or rows differ, so a stale form cannot match after a state change or another operator's override, even one that kept the same effective value. Order: lock, compare `expected` (40001), then the eligibility check of each signature below (false or null), as `void_attempt` does with `expected_state`. Every call runs inside `admin.WithAudit` with its audit row. `dojo_admin` keeps no column grant on `exam_item_results`: the 3.7 line "set the override columns" now means "through `override_item`". | The M6a ledger: the item guard of 00039 refuses any write by `dojo_admin` outside `submitted`, and grade_pending and appealed are where overrides happen. A definer function is the ADR 0002 pattern. The expected items stop a confirm from publishing something a second operator changed after the page loaded. |
 | R85 | Appeals: a learner may appeal a published Not yet, once per attempt, within 7 days of `published_at`, with a reason of 1 to 1,000 characters. `dojo_api` inserts the `exam_appeals` row with `attempt_id` and `reason` only; a `SECURITY DEFINER` `BEFORE INSERT` trigger takes the learner `FOR KEY SHARE`, then the attempt `FOR UPDATE` (the 3.13 lock order, as `lockExamAttempt` at `internal/server/repo/examsweep.go:55-69`), copies `org_id` from the attempt, checks the state, result and window, and moves the attempt from `published` to `appealed`. A pass cannot be appealed. The operator decides `upheld` (the effective items, overrides included, still do not pass) or `overturned` (they now pass); `resolve_appeal` refuses a decision that does not match the recomputed result. The resolution note (1 to 1,000 characters) is shown to the learner. Upheld: the attempt goes back to `published` with the same result and retry date, `items_passed` rewritten from the effective items (an override during the appeal may change the count without changing the result), and an `exam` inbox item (`ref` `<attempt id>:appeal`). Overturned: as R86. The appeal window and the retry wait run side by side (2.7: the appeal does not pause the wait). | 2.7 and open question 2 of section 7 (7 days, applied). Appealing a pass has nothing to gain. A decision derived from the items keeps the result and the decision from disagreeing. An answer with no reason is a black box to the learner; the A1 form says the learner reads the note. |
 | R86 | On an overturn, in one transaction, `resolve_appeal`: voids every other attempt of the same learner and role created after the appealed one that is not `voided` or `lost`, with `void_attempt`'s steps (role pass deleted, live machine to `stopping` with `voided`, unsent E2 and E3 deleted, an `exam` inbox item, an open appeal closed as `void`); then recomputes the appealed attempt as a pass, writes `items_passed`, `result` `passed`, clears `retry_after`, moves it to `published`, writes the role pass, deletes the appealed attempt's own unsent E3 (`kind` E3, `ref` the attempt id, `sent_at` null; the sender refuses a non-`not_yet` attempt, `internal/server/email_exam.go:98-99`, so it would retry hourly forever) and queues the corrected E2 (`kind` E2, `ref` `<attempt id>:appeal`, skipped like E2 when the `role_passed` email is off) and the inbox item. It returns the ids of the attempts it voided, so the handler writes one `exam.void` audit row per voided attempt. A running machine of a voided attempt ends through `stopping` and the worker; its disk, if one was detached, is due at once in `teardown_jobs` (R82). `void_attempt` (replaced) also closes an open appeal of the attempt it voids, as `void`, and deletes an unsent corrected E2 (`ref` `<attempt id>:appeal`) beside the unsent E2 and E3 it already deletes (00043:51-54). | Reconciles 2.7 ("its machine ... is destroyed through `teardown_jobs`") and 3.7 ("voids an open or later attempt"): machines end through `stopping` (R20, R46), only disks go through `teardown_jobs`, and "later" covers every state a retry can be in, `preflight` included. Voiding first deletes the retry's role pass, so the unique `(learner_id, role_id)` of `role_passes` never sees two. |
-| R87 | The exam spend alarm, local part: `system_flags.exam_spend_alarm_h` (seeded 1,000; 0 turns it off) against this calendar month's exam machine hours (closed `hosted_sessions` seconds with `counted_as = exam`, plus open ones to now). At or over it, A1 and A3 show "Exam machines used N hours this month, over the alarm at M." and the API logs `exam_spend_alarm` at error level once per task per UTC day. Exam reviewer tokens this month (from `ai_reviews` rows with `item_id LIKE 'exam:%'`, R80) are shown beside it, with no threshold; `dojo_admin` has no grant on `ai_reviews` today (00027:76 grants `SELECT` to `dojo_api` only), so 00049 grants it `SELECT (item_id, created_at, tokens_in, tokens_out)`, columns that hold no learner or org id. It never stops an exam. The AWS Budget on the machines account (EUR 100 a month, mail at 80 and 100 percent, 1.3) is M0b. | No AWS account exists before M0b, and the operator service sends no mail (3.7), so the local part is the count and the banner where an operator looks. Exams are free and never queued (1.3); an alarm that blocked them would fail learners for our spend. The hour seed is a placeholder until M0b prices the exam instance type (NEEDS-DECISION 5). |
+| R87 | The exam spend alarm, local part: `system_flags.exam_spend_alarm_h` (seeded 1,000; 0 turns it off) against this calendar month's exam machine hours (closed `hosted_sessions` seconds with `counted_as = exam`, plus open ones to now, for sessions that started this UTC month). At or over it, A1 and A3 show "Exam machines used N hours this month, over the alarm at M." and the API logs `exam_spend_alarm` at error level once per task per UTC day. Exam reviewer tokens this month (from `ai_reviews` rows with `item_id LIKE 'exam:%'`, R80) are shown beside it, with no threshold; `dojo_admin` has no grant on `ai_reviews` today (00027:76 grants `SELECT` to `dojo_api` only), so 00049 grants it `SELECT (item_id, created_at, tokens_in, tokens_out)`, columns that hold no learner or org id. It never stops an exam. The AWS Budget on the machines account (EUR 100 a month, mail at 80 and 100 percent, 1.3) is M0b. | No AWS account exists before M0b, and the operator service sends no mail (3.7), so the local part is the count and the banner where an operator looks. Exams are free and never queued (1.3); an alarm that blocked them would fail learners for our spend. The hour seed is a placeholder until M0b prices the exam instance type (NEEDS-DECISION 5). |
 | R88 | E3 gains the appeal line, the corrected E2 is a template of its own (text below), and an upheld appeal sends no mail, only its inbox item. | 2.7 names the appeal line and the corrected E2. The E1 to E8 list has no "appeal upheld" mail; adding one is NEEDS-DECISION 3. |
 | R89 | The milestone's end-to-end test runs the work day with escape attempts on the container backend (list below). It proves what the container stand-in can: no route out of the machine during the exam, no access after submit or during pause, a stop the learner cannot hold past 30 seconds, no effect of hostile file content on the checker, no check content on the machine, no write after the deadline. It does not prove VM isolation, IMDS and instance-role absence, security groups, a crafted filesystem against the checker's kernel, or EBS detach and attach: those are the EC2 isolation test of M0b, which reruns this list there. | 3.11's spike rule: the container is a development stand-in that no real learner reaches. Naming the boundary keeps the M0b test honest. |
 | R90 | A content harness, `dojo-runner exam-test -variant DIR [-write-baseline]`, runs on the local Docker socket (`DOJO_ENV=local`) through the real container backend and checker: setup, then the baseline of the `watch` paths (written with `-write-baseline`, compared otherwise), then `solution.sh` must pass every check and each `wrong-*.sh`, on a fresh machine, must fail at least one; setup runs twice and both baselines must match. It calls the backend directly, never the API. | File-state checks are easy to get wrong in both directions, and C3 (the exam pool) needs a way to prove each variant before load; the catalog repo's CI can run it later. Baseline capture reads post-setup content, which is ours and trusted; only the harness may ask for it, so no route can return a learner's file. A setup whose watched files differ run to run would put noise into defend. |
@@ -4464,7 +4464,7 @@ ListDisks(ctx context.Context) ([]Disk, error)
 
 `Disk` is `{ID string (the machine's `runner_id` on both backends; `ec2` finds the EBS volume by its
 `dojo.machine` tag), DetachedAt time.Time}`; `CheckRequest` is `{Spec []byte (the request JSON below, at most 256 KiB),
-Timeout (60 s)}`; `CheckResult` is `{Output []byte (at most 16 KiB, the control tail), Duration}`. The
+Timeout (60 s)}`; `CheckResult` is `{Output []byte (dojo-check's stdout, whole, at most 16 KiB), Duration}`. The
 runner never parses `Output` beyond its size: the API parses it with `internal/exam/checks` and trusts
 nothing in it.
 
@@ -4497,7 +4497,7 @@ seven of R70). Names keep the `dojo-m-*` rule: a checker is `dojo-m-<checker uui
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /v1/machines/{id}/detach` | | `200 {"disk": {"id", "detached_at"}}` after `Stop` and `DetachDisk`, also when already detached; `404 not_found` (no such instance); `409 not_exam`; `504 timeout` (90 s). |
+| `POST /v1/machines/{id}/detach` | | `200 {"disk": {"id", "detached_at"}}` after `Stop` and `DetachDisk`, also when already detached; `404 not_found` (no such instance); `409 kind_mismatch` (a lab, which is never stopped); `504 timeout` (90 s). |
 | `POST /v1/disks/{id}/check` | the request below, at most 256 KiB | `200` the answer below, as `dojo-check` printed it; `400 bad_request` (fails validation in `internal/exam/checks`); `404 not_found` (no such disk); `502 checker_failed`; `504 timeout` (120 s). |
 | `DELETE /v1/disks/{id}` | | `204`, also when nothing was left; `409 in_use`. |
 | `GET /v1/disks` | | `200 {"disks": [{"id", "detached_at"}]}`, from `ListDisks`, for the API's hourly orphan sweep (R82). |
@@ -4532,20 +4532,20 @@ checks:
 
 | Field | Rule |
 |---|---|
-| `watch` | 0 to 16 paths for defend (R81), each a checkable path (below), distinct. |
+| `watch` | 0 to 16 paths for defend (R81), each a checkable path (below), distinct, none inside another (`/srv/shared` and `/srv/shared/a` are refused: the directory's diff already covers its entries, and the same change would be reported twice). |
 | `checks` | 1 to 64. Every `machine` item of `exam.yaml` has at least one; every check names one. |
 | `id` | `[a-z0-9-]{1,32}`, distinct in the file. |
 | `item` | A `machine` item code of `exam.yaml`. |
 | `label` | 1 to 120 characters, one line. Operator only (A1), never sent to a learner or a CLI. |
 | `path` | A checkable path: absolute, already clean (no `.`, `..`, `//` or trailing `/`), at most 255 bytes, no NUL or control character, under one of the R70 roots, not `/etc/hosts`, `/etc/hostname` or `/etc/resolv.conf`. Required for `is`, `absent`, `text` and `dir`. |
 | exactly one assertion | `is`, `absent`, `text`, `dir`, `user`, `group`, `unit` or `any`. |
-| `is` | Any of: `type` (`file`, `dir`, `symlink`), `owner` and `group` (a name, resolved in the guest's `/etc/passwd` and `/etc/group`, or a decimal id), `mode` (exactly four octal digits, compared with the permission and special bits), `mode_clear` (four octal digits that must all be unset, for "not world-writable"), `min_size` and `max_size` (bytes), `sha256`, `target` (the exact text of a symlink, read with `readlinkat`, never followed). The leaf itself is never followed, so `type: symlink` is checkable. |
+| `is` | Any of: `type` (`file`, `dir`, `symlink`), `owner` and `group` (a name, resolved only in the guest's `/etc/passwd` and `/etc/group` as for `user`, or a decimal id), `mode` (exactly four octal digits, compared with the permission and special bits), `mode_clear` (four octal digits that must all be unset, for "not world-writable"), `min_size` and `max_size` (bytes), `sha256`, `target` (the exact text of a symlink, read with `readlinkat`, never followed). The leaf itself is never followed, so `type: symlink` is checkable. Fails with `wrong_type` (`type`, or `target` on a non-symlink), `wrong_owner`, `wrong_group`, `wrong_mode` (`mode` and `mode_clear`), `wrong_size`, `wrong_target`, `not_regular` (`sha256` on a file that is not regular) and `wrong_content` (a digest mismatch). A name never found in the guest's file is `wrong_owner` or `wrong_group`; `type` is checked before names are resolved. |
 | `absent` | `true`: nothing exists at the path (a dangling symlink exists). Fails with `wrong_type`. |
-| `text` | A regular file of at most 1 MiB, split on `\n`, trailing whitespace trimmed per line. Any of: `has_line` and `lacks_line` (an exact line), `matches` and `lacks_match` (Go RE2, at most 200 characters, tested per line; `lacks_match` passes when no line matches). Fails with `wrong_content`. |
-| `dir` | A directory of at most 4,096 entries. Any of: `has` and `lacks` (lists of names), `only` (the exact set). |
-| `user` | `name`, plus any of: `exists` (default `true`), `shell`, `home`, `groups` (supplementary groups that must include these), `locked` (the `/etc/shadow` password field starts with `!` or `*`). A user that does not exist (with `exists` true) fails with `missing`, one that exists with `exists` false with `wrong_content`; a missing supplementary group with `wrong_group`; `shell`, `home` and `locked` with `wrong_content`. |
-| `group` | `name`, plus any of: `exists` (default `true`), `members` (must include these, else `wrong_content`). A group that does not exist (with `exists` true) fails with `missing`, one that exists with `exists` false with `wrong_content`. |
-| `unit` | `name` (a unit file name), plus any of: `enabled` (a symlink of that name in some `/etc/systemd/system/*.wants/` or `*.requires/` directory), `masked` (`/etc/systemd/system/<name>` is a symlink to `/dev/null`). Presets and units enabled under `/usr/lib` are not seen: a disk cannot say what systemd would start, only what an admin configured. Fails with `wrong_content`. |
+| `text` | A regular file of at most 1 MiB, split on `\n`, trailing whitespace trimmed per line. Any of: `has_line` and `lacks_line` (an exact line), `matches` and `lacks_match` (Go RE2, at most 200 characters, tested per line; `lacks_match` passes when no line matches). A path that is not a regular file fails with `not_regular`; lines are split as in the baseline, so a final newline leaves no empty element. Fails with `wrong_content`. |
+| `dir` | A directory of at most 4,096 entries. Any of: `has` and `lacks` (lists of names), `only` (the exact set). Fails with `wrong_content`, or `wrong_type` when the path is not a directory. |
+| `user` | `name`, plus any of: `exists` (default `true`), `shell`, `home`, `groups` (supplementary groups that must include these), `locked` (the `/etc/shadow` password field starts with `!` or `*`). A user that does not exist (with `exists` true) fails with `missing`, one that exists with `exists` false with `wrong_content`; a missing supplementary group with `wrong_group`; `shell`, `home` and `locked` with `wrong_content`. Account files (3c): `/etc/passwd`, `/etc/group` and `/etc/shadow` are read through R75's reader, once per run, so a symlink is `not_regular` and never followed, and a file that cannot be read gives its reason (`missing`, `not_regular`, `too_large`, `limit`, `unreadable`) to every check that needs it, `exists: false` included; nsswitch, userdb and other NSS sources are not read. Strict parse: a NUL, over 10,000 lines, a line over 4,096 bytes, or a line other than an empty one or one starting with `#` that has the wrong field count (7, 4, 9), an empty name or one with a space or control byte, or an id that is not decimal below 4294967295, refuses the whole file as `unreadable`. The first entry of a duplicate name wins (as `getpwnam`). Checked in order `exists`, `shell`, `home`, `groups`, `locked`. `groups` reads member lists only (the primary group does not count). `shadow` is read only for `locked`, keeps only whether each password field starts with `!` or `*`, never prints a field, and its read buffer is cleared once parsed; a user with no shadow entry fails `locked` with `wrong_content`. `exists: false` takes no other field (the load refuses it). |
+| `group` | `name`, plus any of: `exists` (default `true`), `members` (must include these, else `wrong_content`). A group that does not exist (with `exists` true) fails with `missing`, one that exists with `exists` false with `wrong_content`. The account file rules are the `user` row's; `exists: false` takes no `members`. |
+| `unit` | `name` (a unit file name), plus any of: `enabled` (a symlink of that name in some `/etc/systemd/system/*.wants/` or `*.requires/` directory), `masked` (`/etc/systemd/system/<name>` is a symlink to `/dev/null`). Presets and units enabled under `/usr/lib` are not seen: a disk cannot say what systemd would start, only what an admin configured. Fails with `wrong_content`. `/etc/systemd/system` is read without following its leaf: absent means nothing is configured, anything but a directory is `wrong_type`. A `*.wants` or `*.requires` entry counts only when it is a directory itself, and the unit's entry in it only when it is a symlink, whose target is not read. `masked` needs the exact target text `/dev/null`. With both fields, both must hold. |
 | `any` | 2 to 4 alternatives, each a `path` with one assertion or a `user`, `group` or `unit` block, without `id`, `item` or `label`, not nested; passes when one passes, and otherwise reports the first alternative's reason. |
 
 `checks/baseline.json` is written by the harness (R90) and is at most 192 KiB: for each `watch` path,
@@ -4568,7 +4568,9 @@ sha256 checked, R67) and sends it to `check`; `dojo-check` validates it again:
  "duration_ms": 41}
 ```
 
-`labels` are left out of the request (the API keeps them). `reason` is one of `ok`, `missing`,
+`labels` are left out of the request (the API keeps them). The request's `checks` follow the `checks` row
+above, except that they may be empty (or left out) when `watch` is not: R81's defend step sends `watch` and
+`baseline` only, and its answer has `results: []`. A request with neither is refused. `reason` is one of `ok`, `missing`,
 `wrong_type`, `wrong_owner`, `wrong_group`, `wrong_mode`, `wrong_size`, `wrong_content`, `wrong_target`,
 `not_regular`, `too_large`, `too_many_entries`, `escape` (resolution refused), `loop`, `unreadable`,
 `limit`. `passed` holds exactly when `reason` is `ok`. `changes` lists, per `watch` path in order, at most four
@@ -4590,6 +4592,35 @@ entry named `(a file)`, so the existence checks skip that path, and `dojo-check`
 `(a file)` change per directory and kind, which the parser enforces through the duplicate rule. Request and
 answer are decoded with a key pre-scan: a duplicate key, or a key that is not exactly the lowercase name in
 this section (`VERSION` is refused, not matched), is an error.
+
+The diff (3d) runs after the checks, through R75's reader and on the same run budgets; nothing it reads is
+followed or resolved outside the root. Where the text above is silent:
+
+- Per watch path, the path's own changes come first (`type` alone, else `changed`, `mode`, `owner`), then a
+  watched directory's entries in byte order of name, each the same way; the first four are kept. The slots
+  are taken in byte order of entry names, so a candidate can choose which entries appear (many early names
+  hide a later one), but the directory still reports a change. No (path, kind) is emitted twice, across watch
+  paths too.
+- `owner` covers a changed uid or gid. A directory's own size is not compared.
+- What cannot be observed is reported as a change, never as silence, so hiding a change cannot pass for
+  none: a watch path that is missing (`ENOENT`, `ENOTDIR`) or whose resolution fails (a loop, an escape, any
+  other error) is `removed`, and so is a missing entry. A directory whose entries cannot be listed (over
+  4,096, past the run's 10,000, unreadable) reports its own changes and then `changed` 0, 0 on itself,
+  instead of its entries. A file or symlink whose content cannot be read or digested (over 1 MiB, past the
+  run's 16 MiB, unreadable) is `changed` 0, 0 even at an unchanged size, and so is an entry that cannot be
+  stat'ed; a watched file over 1 MiB whose baseline holds a `sha256` is therefore always reported, so content should not watch one.
+- An entry whose name has no printable form (`(a file)`) is reported without lines (0, 0): the parser
+  cannot tie the replacement name to the entry's baseline lines.
+- A symlink's `size` in the baseline is its target text's length and its `sha256` that text's digest; a
+  different target is `changed` without lines. The target is read with `readlinkat`, never followed.
+- Lines: a file now over 64 KiB is `changed` with 0, 0 without being read. Otherwise the span is the new
+  file's lines between the longest common prefix and the longest common suffix that do not overlap (one
+  pass from each end, linear in the bytes read, at most 64 KiB against the request's baseline). Lines only
+  removed name the line after them, or the last line; an emptied file is 0, 0; equal lines with different
+  bytes (only the final newline changed) name the last line. A baseline without `lines` is compared by size,
+  then digest, and gives 0, 0.
+- The 16 KiB trim is sized with `duration_ms` at 60,000 (the watchdog's bound, also its cap), so the same
+  disk keeps the same changes however long the run took.
 
 **Defend template (R81).** One question per changed `watch` path, in order, up to three:
 
@@ -4641,6 +4672,43 @@ All three are `SECURITY DEFINER` with `SET search_path = pg_catalog, public, pg_
 - 00048 runs `REVOKE EXECUTE ... FROM PUBLIC` on the three new functions before `GRANT EXECUTE ... TO
   dojo_admin`.
 
+Decided while building 00048 (PR 16), where the lines above are silent:
+
+- The form is compared whole: exactly the keys `state` and `items`, `items` keyed by every item row of the
+  attempt, so any difference, an extra key inside an item included, is 40001. A form that is not that shape
+  (not an object, other top-level keys, a state that is not a string, items that are not an object) is
+  `invalid_parameter_value`, as are the note, decision and operator rules below; the parameter checks run before
+  any lock. The operator (unknown or revoked) is checked after the learner and attempt locks, once the attempt or
+  appeal is known, so an unknown one stays false or null.
+- Notes (override and resolution) must not be blank and hold at most 1,000 characters; they are stored as given.
+  The operator must exist and not be revoked. `override_item` and `resolve_appeal` re-check it under
+  `FOR SHARE` on the operator row, taken after the learner and attempt locks: a revoke is an `UPDATE` of that row
+  alone and takes no learner or attempt lock, so it cannot close a cycle, and one that commits first is seen while
+  one still open makes the call wait. `admin_publish_attempt` takes no operator; the handler's `exam.publish`
+  audit row names it.
+- The form covers every `exam_item_results` row of the attempt, rows outside the snapshot included, so the
+  form builder of PR 18 and PR 19 must send them too.
+- The stale-form check compares state, result and override only, so a second operator can replace the note or
+  author at the same override value; accepted, it matches R84's form.
+- The corrected E2 ref is `<attempt id>:appeal`; the sender needs its ref branch (PR 17) before any route reaches
+  `resolve_appeal` (PR 19).
+- `override_item`: the item must be in the snapshot and have a row (false otherwise). A repeat with the same
+  form is 40001, because the override column it wrote is in the form; a call that changes nothing still writes
+  and returns true.
+- `admin_publish_attempt` keeps `publish_attempt`'s refusals as `check_violation` (defend not closed, no usable
+  snapshot, a missing item row) and writes the same mail and inbox rows; a repeat is 40001 (the state moved).
+- `resolve_appeal` takes the learner `FOR UPDATE`, as a Start does, so no attempt can start between its read of
+  the later attempts and its commit. "Later" is the same learner and role with `(created_at, id)` after the
+  appealed attempt's; they are locked by id before the appeal and each is voided by calling `void_attempt` with
+  the state it was locked in and the reason "Overturn of an earlier attempt". Both decisions keep `published_at`
+  (the appeal's `resolved_at` dates the change; R82's clock is unchanged). Inbox items, both with `ref`
+  `<attempt id>:appeal`: upheld "<role>: appeal reviewed", "We reviewed your appeal. The result stands.", to
+  `/exam/<slug>`, pushed by the `exam` preference; overturned "You passed <role>", "Changed after your appeal. N of M
+  items held, K were needed.", to `/record`, pushed by `role_passed`. A repeat is 40001 (the attempt is
+  `published` now).
+- The form is built by `exam_review_form(attempt)` and checked by `exam_review_form_valid(form)`, two invoker
+  helpers with no grant to anyone.
+
 **Grants.**
 
 | Migration | Change | `dojo_api` | `dojo_admin` |
@@ -4672,9 +4740,7 @@ and moves the machine to `stopping` with `submitted`; the next step destroys it 
 `detached_at` is set even when the machine update touches no row: a void that already moved the machine to
 `stopping` (`void_attempt` covers `checking`, 00043:48-49), or `delete_learner`, which deletes the machine row
 (00040:92-94) and nulls the row's `attempt_id`, so the row is due and the teardown worker deletes the disk.
-Because the row predates the detach, neither race can strand a disk. On `404` the step does nothing more: the
-reconciler marks the machine row `lost` by the 3.11 rule, mass-loss guard included, and the sweeper's step 7
-moves the attempt to `lost` (R78), which makes the row due. Any other failure retries on the worker's
+Because the row predates the detach, neither race can strand a disk. On `404` the step destroys what the container left and fails the machine row `lost` itself (the reconciler's mass-loss guard never marks a row while the runner lists nothing), and the sweeper's step 7 moves the attempt to `lost` (R78), which makes the row due. Any other failure retries on the worker's
 backoff.
 
 **The scoring worker (R79, R81).** It claims as in 3.13, adding the condition that the attempt's
@@ -4694,7 +4760,7 @@ object's `defend` is `{"preparing": true}` until the questions exist, and `close
 plus 30 minutes.
 
 **The teardown worker (R82).** Every 60 seconds each API task claims up to 10 due rows with `next_at`
-null or past (`FOR UPDATE SKIP LOCKED`, `next_at = now() + 5 minutes` as the lease), and calls `DELETE
+null or past (`FOR UPDATE SKIP LOCKED`, `next_at = now() + 20 minutes` as the lease, longer than a batch of 10 calls at 90 s), and calls `DELETE
 /v1/disks/{id}` outside the transaction. `204` sets `done_at`; `409 in_use` or a failure adds one to `tries`
 and sets `next_at` to 1, 5, 15 and 60 minutes later, then hourly, never giving up. Once an hour each API task runs the
 orphan sweep (idempotent, so tasks need no coordination): it calls `GET /v1/disks` and, for each disk detached more than an hour ago, inserts a row with
@@ -4712,6 +4778,30 @@ more tries and of rows detached more than 21 days ago that are not due.
 `result.appeal_until` (`published_at` plus 7 days, only for a Not yet with no appeal while the window is
 open), and `appeal` (`{"state", "reason", "created_at", "resolved_at", "note"}`, `note` once resolved), and
 `event: exam` is sent on the appeal and on its resolution.
+
+Built in PR 17 (2026-12-12), the appeal route and its mail:
+
+- `Store.AppealExam` (`internal/server/repo/examappeal.go`) locks the learner and the attempt with `lockExamAttempt`
+  in the transaction of the insert, so ownership cannot race: an attempt that is not the learner's or is gone is
+  `404 not_found`. It then reads `exam_appeals` for the attempt under the lock: a row, whatever its state and
+  whatever the attempt is now (a decided appeal, an overturned pass, a voided attempt), is `409 appeal_exists`, ahead
+  of any other refusal. Only then does it insert, and the trigger's `check_violation` is `409 appeal_closed`; no
+  SQLSTATE tells the two apart. It sends `event: exam` with state `appealed` in the same transaction (the trigger
+  moved the attempt, the route writes nothing else).
+- The reason is trimmed, then must be 1 to 1,000 characters (counted as characters) with no control character but a
+  line break (`\n`, and `\r` so a pasted CRLF passes); the body is capped at 8 KiB. The answer is the learner's
+  current attempt, which the appeal has just made `appealed`.
+- The attempt object always carries `appeal` (null with none; a resolved appeal's `note` shows only once
+  `resolved_at` is set and the note is not empty) and, inside `result`, `appeal_until` (null unless the attempt is a
+  `published` Not yet with no appeal and `published_at` plus 7 days is still ahead). Both are read only for
+  `published` and `appealed` attempts. The current query already returned an `appealed` attempt with no window
+  (PR 15b), so nothing changed there.
+- E3's appeal line reads `published_at` and the role slug (`GetExamMailAttempt` gains both) and the outbox clock, so a
+  row sent after the window closes has no line. The line says where to appeal, `<origin>/app/exam/<slug>/result`.
+- The corrected E2 is three paragraphs: the changed result, "The reviewer's note: <note>" (line breaks kept) and the
+  track record line. `sendExamResult` strips a `:appeal` suffix from an E2 ref before the 36-character check, so a
+  double suffix, an empty id or the suffix on an E3 is a bad ref. `GetExamAppealMail(attempt)` (sqlc) reads the
+  appeal's `state` and `resolution_note`; anything but `overturned`, or no appeal, is a bad ref and backs off an hour.
 
 **A1 review queue.** In the operator service, with the 3.7 sign-in, CSRF, Origin and `Host` rules.
 Learner text is rendered as escaped plain text, never Markdown, in a box labelled "Written by the
@@ -4841,8 +4931,9 @@ function or the scorer).
 | 3d | checker | The diff against `baseline.json` (R81): `changed` lines, entries one level down, `mode`, `owner`, `type`, the 16 KiB trim | 3b | Critical |
 | 4 | checker | `images/checker/Dockerfile` (`AllowUsers root`, `PermitRootLogin prohibit-password`, `ForceCommand`, R73), the live forced-command test (with a test key in R73's documented `restrict,command=` format), the `checker-image` compose service, its CI build | 3d | |
 | 5 | runner | Seven state volumes (R70), the Docker client's stop and volume inspect, `Stop`, `DetachDisk` with the marker, `Destroy` keeping a detached disk, `DeleteDisk`, `ListDisks` (R72); an integration test that asserts on its own that removing a stopped container keeps its seven named volumes (R72's flagged assumption) | | Critical |
-| 6 | runner | `CheckerSpec` and `CheckDisk` (R73) with the runner's `restrict,command=` key line, the reaper's checker backstop, the `Uid` and `CapEff` assertions on a live checker | 4, 5 | Critical |
-| 7 | runner | The `detach`, `check`, disk delete and disk list routes, `runnerapi` types and the API's client | 6 | |
+| 6 | runner | `CheckerSpec` and `CheckDisk` (R73) with the runner's `restrict,command=` key line, the `Uid` and `CapEff` assertions on a live checker (the reaper's backstop moved to 6b) | 4, 5 | Critical |
+| 6b | runner | The reaper's checker backstop (3.14, R82): checker containers, networks and keys volumes older than 10 minutes, each removal logged. Before PR 7, the first caller: until 6b nothing removes a checker whose teardown failed | 6 | |
+| 7 | runner | The `detach`, `check`, disk delete and disk list routes, `runnerapi` types and the API's client | 6, 6b | |
 | 8 | api | Migration 00046: `checking` (CHECK, index, session trigger), `defend_opened_at`, the guard's `submitted` to `lost` reading `detached_at`, the `exam_attempts_submitted_at` CHECK rewrite (R78) | 2 | Critical |
 | 9 | api | The teardown worker and orphan sweep (R82), A2's "Evidence kept until", A3's counts. Merged before PR 10 so no disk made by PR 10 is ever left without a deleter | 2, 7 | |
 | 10 | api | Submit to `checking` with the `teardown_jobs` row, the evidence step, the scoring claim on `detached_at`, timers skipping `checking`, sweeper step 7 and `loseExam` for `submitted`; the M6a ITs that assert `stopping` at submit move to `checking` | 8, 9 | |
@@ -4868,7 +4959,336 @@ once: catalog (1), api (2, then 13), runner (5). The checker lane starts after P
 after PR 17. Migration order is 00045 (PR 2), 00046 (PR 8), 00047 (PR 15), 00048 (PR 16), 00049 (PR 20); a PR
 that merges out of order takes the next free number (3.10 rule). Size watch: PRs 6, 14 and 16 are the
 largest; a builder who finds one over about 300 lines splits it along its seams (the reaper out of PR 6, the
-`ai.Request` caps out of PR 14, `resolve_appeal` out of PR 16) and records the split here.
+`ai.Request` caps out of PR 14, `resolve_appeal` out of PR 16) and records the split here. PR 14 is split: PR 14a is the `ai.Request` caps, the exam review caps with R80's sum test and the `CountReviewCallsToday` exclusion.
+
+- **Built in PR 4 (2026-12-12), the checker image.** `images/checker/Dockerfile` builds `dojo-check` static in the
+  repository's Go image and installs it on the lab's Ubuntu digest with `openssh-server`; `dojo.conf` adds, to R73's
+  list, `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, forwarding, agent, tunnel and user-environment
+  off, and `AuthorizedKeysFile /usr/local/lib/dojo/control.pub`. The build context is the repository root (the
+  `.dockerignore` whitelist gained `cmd/dojo-check` and `images/checker/dojo.conf`), and `checker-image` in
+  `compose.yaml` is build-only like `lab-image`; the runner does not depend on it until PR 6. `make
+  test-checker-image` builds the image and runs `images/checker` (`-tags integration`) against it with R73's options:
+  both the `restrict,command=` line and a bare key line get `dojo-check`'s answer for `/bin/sh -c ...`, `cat
+  /etc/shadow`, a `touch` and a bare shell request, no pty and no forwarding is granted, and `ubuntu`, `nobody`,
+  `sshd`, `daemon`, an unknown key, a password and keyboard-interactive are refused after a control login
+  succeeds. Removing `ForceCommand` from `dojo.conf` fails the bare-key case, so the two layers are proven apart.
+  The Dockerfile rewrites `/etc/ssh/sshd_config` to its `Include` line only, so Ubuntu's `AcceptEnv LANG LC_*`, sftp
+  `Subsystem` and `X11Forwarding yes` never apply (`sshd -T` lists no `acceptenv`, `subsystem` or `setenv`; the tests
+  assert it and that sshd refuses a `-s sftp` request and a client `LD_PRELOAD`/`LANG`). `UsePAM no`: root's public-key
+  login needs no PAM account or session stack, which would want writable state on a read-only root, and the login
+  works with it off. `AuthorizedKeysFile` is one fixed path, so the control key would authorize every account;
+  `AllowUsers root` is what refuses `ubuntu`, `nobody`, `daemon` and `sshd` with the correct key (removing it fails the test).
+  Two facts for PR 6's `CheckerSpec`: `/run/sshd` as tmpfs needs `mode=755` (sshd refuses Docker's default 1777),
+  and the keys must be root-owned (the runner's archive upload sets that; `docker cp` of host files keeps the host
+  uid and `StrictModes` then refuses `control.pub`). CI runs it as `Go: Checker image`, job `Checker image: Build
+  and forced-command test`. It is intentionally not a required check yet; Cesar decides the ruleset.
+- **Built in PR 6 (2026-12-12), the checker.** Split along the seam the size watch names: `CheckerSpec` and
+  `CheckDisk` came to about 370 non-test lines, so the reaper's checker backstop is PR 6b (row above). PR 7
+  depends on 6b as well as 6: it is the first caller of `CheckDisk`, and until 6b lands nothing removes a checker
+  whose teardown failed. `docker.CheckerSpec` carries names, the keys volume and the evidence only; `CheckerCreate`
+  fixes everything else in code (R73, golden body test) and refuses anything but exactly the seven state volumes, each
+  mounted `ReadOnly` with `NoCopy` at `/evidence/<path>`. The three tmpfs mounts are `nosuid,nodev,noexec`, and
+  `/run/sshd` adds `mode=755` (PR 4's fact). `container.Config.CheckerImage` defaults to `dojo-checker:local`; there is
+  no runner variable for it until a second image exists. `CheckDisk` checks, before it makes anything, that the marker
+  and the seven volumes exist and carry this scope, the disk's `dojo.machine` and the right `dojo.path`: Docker
+  creates a missing named volume on mount, so a disk that `DeleteDisk` was halfway through would otherwise be checked
+  as an empty disk and fail the learner. A missing volume is `ErrNotFound`, like a missing marker. The disk's lock is
+  taken before that read and held until the checker container exists: a `DeleteDisk` that got the lock first
+  finishes, and the check then finds no marker (`ErrNotFound`, nothing made); one that comes later sees the volumes
+  in use (`ErrInUse`). Reading before the lock let a delete slip in between, and Docker then mounted seven new
+  empty, unlabeled volumes (seen live in review). Unit tests hold the lock in a `DeleteDisk` and change a label
+  while the check waits; moving the read back before the lock turns both red. The
+  checker is `dojo-m-<uuid>` with `dojo.kind` `checker`, `dojo.disk` and `dojo.machine` the checker's own id, on its
+  own network and keys volume `dojo-m-<uuid>-keys`; its host key is derived from that id (R12). Readiness is
+  `control.Ping`, a handshake and login with the pinned host key that runs nothing, every 250 ms for 30 s, because the
+  forced command leaves nothing like `true` to poll with; the request then goes once through `control.Check`, which
+  asks for `/usr/local/bin/dojo-check` explicitly (sshd forces it anyway). `control.CheckerKeyLine` writes R73's
+  `restrict,command="/usr/local/bin/dojo-check"` line. The answer is dojo-check's stdout from its first byte,
+  kept apart from stderr (`control.CheckResult`, stderr a 1 KiB tail). A non-zero exit (its error quotes the stderr
+  tail), an answer over 16 KiB, anything on stderr with exit 0 (dojo-check writes stderr only on paths that exit
+  non-zero, so it is not dojo-check speaking) and an empty answer are errors; a cut answer is never returned as a good
+  one. The runner never parses the answer (the API does, with `internal/exam/checks`). `CheckResult.Duration` covers
+  the whole call up to the answer: the lock wait, the evidence read and the checker's create and start included,
+  the teardown after it not. Teardown runs on a context that outlives the caller's (30 s) on every path; a teardown
+  that fails is returned as an error even after a good answer, so the caller retries and never trusts a checker it
+  could not prove gone. The live test (`TestCheckerOnADetachedDisk`, inside a throwaway runner container as PR 5's)
+  makes a disk with `DetachDisk`, checks it, and parses the answer with `checks.ParseAnswer`: a fix in `/etc`, a
+  `0600` file under a `0700` home and a content read of the guest's `/etc/shadow` pass, which needs `DAC_READ_SEARCH`.
+  While the checker is up it reads, through the Engine API, `/proc/self/status` of a process in the checker and
+  `/proc/1/status` (sshd): `Uid` 0, `CapEff` and `CapBnd` `00000000000404c4`, `NoNewPrivs` 1; `/` and the seven
+  `/evidence` mounts are read-only, no disk volume sits at its guest path, and writes to `/` and `/evidence` are
+  refused. Afterwards no container, network or volume labeled `checker` is left, and the disk keeps its seven volumes
+  and marker; a request `dojo-check` refuses tears down the same way. Checker create to answer took 0.8 s on Docker
+  Desktop. `dojo-check`'s own drop to uid 65534 is R75's test, not repeated here.
+- **Built in PR 6b (2026-12-12), the reaper's checker backstop.** `container.Backend.ReapCheckers(ctx, before)` and
+  the reaper's `C` field: every sweep (60 s) removes checkers created more than `reaper.CheckerAge` (10 minutes)
+  ago, a bound a 60 s check never nears, and logs each removal (`checker` name) at warn level; a failure is logged
+  at error level and retried by the next sweep. It selects by labels, never by name alone: a container, network or
+  keys volume must carry this scope and `dojo.kind` `checker`, and its name must be the one its `dojo.machine` label
+  gives (`dojo-m-<uuid>`, keys volume `-keys`), so another scope's checker, an unlabeled object with a checker's
+  name, a lab, an exam machine and a disk's seven evidence volumes and marker (no kind label, other names) are never
+  candidates. The container goes first, forced, then the network and the keys volume through the same
+  `removeChecker` as `CheckDisk`'s teardown. A network or keys volume whose container is gone is reaped by its
+  own age; one whose container is still young is spared, because the network is made seconds before it. An
+  unreadable creation time is never reaped. The sweep runs even when the machine list fails. Unit tests cover the
+  age boundary (exactly 10 minutes stays), scope, labels, a leaked checker of a real detached disk going while that
+  disk's seven evidence volumes and marker stay, partial leftovers and a removal error retried; `CheckDisk` caps a
+  request's timeout at `backend.MaxCheckTimeout` (5 minutes), so a checker's whole life (30 s wait, the check, 30 s
+  teardown) stays under the cutoff, a relation a test pins; the live test (`TestReapLeakedCheckers`) leaks a started checker and a network with a keys volume, shows a
+  young one survives, then that a later cutoff removes exactly those, leaves another scope's volume and the disk's
+  seven volumes and marker, and finds nothing on a second pass.
+- **Built in fix #448 (2026-12-12), labels on delete and create.** `removeVolumes`, which `DeleteDisk`,
+  `Destroy` and the sweep in `Create` all reach, now inspects the eight names first and removes nothing unless every
+  one that exists carries this scope, the machine's id and its `dojo.path` (the M5a `-state` volume has no path); a
+  mismatch is `container.ErrForeign`, not `ErrNotFound`. `DeleteDisk` also checks the marker's scope and machine,
+  the rule `CheckDisk` uses (`ownMarker`, shared). `Create` refuses with `backend.ErrDiskDetached` when a marker
+  exists for the id, and with `ErrForeign` when the marker is another scope's or machine's, before it sweeps or
+  makes anything. The probe's `dojo.machine` label is now its own name instead of `probe`, so its cleanup passes the
+  same check.
+- **Built in PR 7 (2026-12-12), the disk routes.** `POST /v1/machines/{id}/detach`, `POST /v1/disks/{id}/check`,
+  `DELETE /v1/disks/{id}` and `GET /v1/disks` (`internal/runner/routes/disks.go`), with `runnerapi.Disk` and
+  `Detached` and the client's `Detach`, `CheckDisk`, `DeleteDisk` and `ListDisks`; no API worker calls them yet (PR 10).
+  Detach looks the machine up first and answers `409 kind_mismatch` for a lab before anything is stopped (the
+  table's `not_exam` is that code, so the client's one conflict mapping holds), then `Stop`, `DetachDisk`, and ends the
+  machine's activity entry as destroy does. Check takes `application/json` of at most `backend.MaxCheckSpec` (an
+  endless body is cut there), validates it with `checks.ParseRequest` (`400 bad_request`), passes the bytes on
+  unchanged with `backend.CheckTimeout`, and answers dojo-check's bytes as printed; an answer over 16 KiB, empty or not
+  JSON is `502 checker_failed`, as is any other failure, and the client refuses a longer answer too
+  (`ErrResponseTooLarge`). Typed backend errors map in one table, `refusals` in `routes.go`: `ErrKindMismatch` 409
+  `kind_mismatch`, `ErrNotFound` 404 `not_found`, `ErrInUse` 409 `in_use`; a new typed error (PR #452's) is one more
+  line, and the client reads the 409 code (`ErrKindMismatch`, new `ErrInUse`, else `ErrFull`). Route limits 90, 120, 50
+  and 10 s, client deadlines 100, 130, 60 and 15 s. The disk id is a canonical UUID like a machine's. Live test
+  `TestDiskRoutesOverMutualTLS` calls the four routes on the real runner over mTLS (the disk calls on a real detached disk are PR 5 and 6's tests).
+- **Built in PR 11 (2026-12-12), the harness.** `dojo-runner exam-test -variant DIR [-write-baseline]`
+  (`cmd/dojo-runner/examtest.go`, the snapshot in `examtest_snapshot.go`) refuses anything but `DOJO_ENV=local`, makes its own control key and host seed in
+  memory, and drives the container backend directly. It runs a scenario for setup alone and one per script (three for the fixture), each on a fresh exam
+  machine: setup alone
+  (at least one check must fail, and the diff against the baseline must be empty, which proves the baseline in the
+  checker's own format), `solution.sh` (every check passes and the diff names a change) and each `wrong-*.sh` (at least
+  one check fails). Setup runs on every machine and its snapshot must equal the reference, so "setup twice" is checked
+  once per scenario. The reference is `checks/baseline.json`, or, with `-write-baseline`, the first machine's snapshot,
+  written only after every scenario passed. The snapshot is read over the control SSH (`find -printf` plus `sha256sum`
+  and `readlink -n`, files of at most 64 KiB read in 8 KiB base64 chunks for `lines`); a symlink's `sha256` is the digest
+  of its target text (PR 3d's decision), a directory's own `size` is stored as 0 because the diff never compares it, and a
+  watched directory is limited to what one 16 KiB exec tail holds (the listing is bracketed by `BEGIN` and `END`, so a
+  cut one is an error). The machine, its disk and the checker are always removed. The variant needs `solution.sh` and
+  at least one `wrong-*.sh`. `make test-exam-variant` (`EXAM_VARIANT`, `EXAM_ARGS=-write-baseline`) builds both images
+  and runs it in a throwaway container that holds the socket; it needs no compose stack. No CI job: R90 leaves that to
+  the catalog repo.
+- **Built in fix #451 (2026-12-12), checker teardown without the reaper.** `removeChecker` retries a transient
+  `ContainerInspect` (three tries) and removes nothing until the container's scope and `dojo.kind=checker` labels
+  were read or the container is gone; a persistent error is returned for the reaper. Each step has its own bounded
+  context and the container goes first, so a stalled `NetworkDisconnect` (5 s) cannot starve a removal. The
+  per-id lock waits on a channel (`lockCtx`), so a canceled `CheckDisk` returns `ctx.Err()` and makes nothing; Create,
+  Stop, DetachDisk, DeleteDisk and Destroy use the same wait. The backend keeps the names of the checkers it runs
+  (registered before the network is made, forgotten after teardown) and `ReapCheckers` skips them at any age,
+  so a wall-clock jump cannot reap a live check; a checker leaked by a crashed runner is not registered and still goes.
+- **Built in PR 9 (2026-12-12), the teardown worker.** `TeardownWorker` (`internal/server/teardown.go`, queries in
+  `repo/queries/teardown.sql`) starts in `cmd/dojo-api` with the other runner workers (so only when `DOJO_RUNNER_URL`
+  is set) and ticks every 60 seconds. The lease is one statement: due rows (the attempt gone, `voided` or `lost`, or
+  `published` 7 days and 1 hour back with no open appeal; the attempt is read without a lock) ordered by `next_at`,
+  10 at a time, `FOR UPDATE OF tj SKIP LOCKED`, `next_at` set 20 minutes on (longer than 10 calls at 90 s). `DELETE /v1/disks/{id}` runs outside every
+  lock with a 90 second bound; `204` and the runner's 404 (`ErrNotFound`) set `done_at`, anything else, `409 in_use`
+  included, adds a try, records `last_error` (one line, 500 characters, the in-use case as a fixed text) and waits
+  1, 5, 15 and 60 minutes, then 60 minutes for good. A row with `detached_at` null is due like any other, so a void
+  whose machine still runs retries on `in_use` until the destroy ends. The orphan sweep runs in the same loop once an
+  hour (first pass at start): disks detached over an hour ago (a disk with no detach time is skipped) get a row with
+  `attempt_id` null, or a done row is reopened (`done_at`, `next_at`, `last_error` null, `tries` 0); an open row is
+  never touched. A2's attempts list adds a line under the state while the attempt's row is open (`Evidence kept until
+  <published_at + 7 days 1 hour>.`, the pending text before publication, `Evidence is being deleted.` for a void or
+  a loss); A3 (`/flags`) adds a "Kept evidence" section with the open rows of 5 or more tries and the open rows detached
+  over 21 days ago that are not due. `server.Runner` gained `DeleteDisk` and `ListDisks`. The ITs run the worker in
+  the test process and keep the compose API's out with a trigger on `teardown_jobs` for application name `dojo-api`.
+- **Built in PR 10 (2026-12-12), submit to checking.** `submitExam` (`repo/examsweep.go`) inserts the teardown row
+  first (`INSERT ... SELECT 'disk', runner_id, attempt_id FROM machines` for the attempt's `ready`, `running` or `paused`
+  machine, `ON CONFLICT DO NOTHING`) and then moves that machine to `checking` (`end_reason` null, lease freed), in the
+  submit transaction the learner's route and the deadline step share. The order inside the transaction does not matter
+  for atomicity; what matters is that the row exists before the machine worker can call the runner, and an IT
+  (`TestTheTeardownRowExistsBeforeTheRunnerDetaches`) reads the row from inside the fake runner's `Detach`. The lease
+  takes `checking` rows; `MachineWorker.detach` calls the new `Runner.Detach` under a 2 minute bound (the client's own
+  100 s is shorter than the 3 minute lease) and then `Store.DetachExam` (`repo/examdetach.go`): learner (KEY SHARE),
+  attempt (FOR UPDATE), then `detached_at` on the row guarded on null (also when the learner, attempt or machine is
+  gone, so a void or `delete_learner` in between strands nothing) and the machine's move to `stopping` with `submitted`,
+  guarded on `checking` and the runner id. `ErrNotFound` ends the machine in the evidence step itself (`lostChecking`): the runner answers 404 only when
+  there is no container (an existing one is stopped and its disk marked, idempotently), so in all but one case the disk was never kept (a detach whose answer was lost and whose container
+  the reaper removed hours later also lands here, and the teardown row deletes that disk); an empty or reset runner
+  loses every `checking` attempt in one tick, accepted because `checking` lasts seconds and `Destroy` refuses foreign objects;
+  the worker has the runner `Destroy` what the container left, then `Store.LoseCheckingMachine` fails the row as
+  `lost` (the row the reconciler writes, ids cleared) in learner, attempt, machine lock order, and the sweeper's
+  step 7 loses the attempt (R78). The reconciler cannot be relied on here: its mass-loss guard never marks a row
+  while the runner lists zero instances, which would leave the attempt `submitted` and unscored forever. Any
+  other runner error keeps the lease, so the step retries every 3 minutes. Every result write of the machine
+  worker (this step, `stop`, `restart`, the create and prepare steps) takes its own 10 second bound after the
+  runner call returns: a bound made before the call is spent when the call takes longer (Detach may take its
+  whole 2 minutes, R71's forced stop 30 s), and the write would be refused until the next lease. The teardown
+  insert and the move to `checking` share the `runner_id IS NOT NULL` predicate; the insert stays `ON CONFLICT
+  DO NOTHING` because `dojo_api` has `INSERT` on `(kind, resource_id, attempt_id)` and `UPDATE` on none of those
+  (00045), so `DO UPDATE SET attempt_id` would be refused. The scoring lease (`LeaseExamScores`)
+  claims only an attempt whose row has `detached_at`. `LoseExamDue`, `loseExam` and the step 7 pick accept a
+  `submitted` attempt whose newest machine ended `lost` or `expired` and that has no row with `detached_at`;
+  `paused_s` gains 0 for it. The timers needed no change: expiry and suspension select `ready`, `running` and
+  `paused` only, and a test pins that a `checking` row survives both while a `ready` row of the same age does not.
+  `CheckDisk` has no caller in this PR (the defend step of PR 12 and the scorer of PR 14 are its first), so
+  `server.Runner` gained `Detach` only. The M6a ITs that read the machine after submit now expect `checking`
+  with no end reason, `TestSweeperMarksALostMachineOnce` expects the late attempt to be lost on the next pass, and
+  `scoreSeed` gives its attempt a detached row.
+- **Built in PR 12 (2026-12-13), defend from the diff.** `submitExam` no longer writes the three `exam_defense` rows:
+  an attempt is `submitted` with `defend_opened_at` null, and the attempt object's `defend` is `{"preparing": true}`
+  (`ExamDefend.Preparing`, read from a null `defend_opened_at`) until the questions exist. The scoring worker's first
+  step is `openDefend` (`internal/server/examscore.go`): `repo.ReadExamDefendPlan` (plain reads: the attempt's detached
+  disk id from its `teardown_jobs` row, the snapshot's bundle reference and authored questions, and whether
+  `defend_opened_at` is still null), the bundle through the same `BundleSource` as the machine worker (size and
+  sha256 checked, R67), then `checks.ParseBundled` and `ParseBaseline` over `checks/`, a `check` call with `watch` and
+  `baseline` only (`ExamScoreWorker.Runner`, a `DiskChecker`, and `server.Runner` gained `CheckDisk`), `ParseAnswer`
+  and `checks.DefendQuestions` (`internal/exam/checks/defend.go`, the R81 template: the first change of each changed
+  watch path in watch order, up to three, the rest from the authored list from its start, "Describe what you did and
+  why." for a missing one, each cut at 300 characters). `repo.OpenExamDefend` writes the rows (`ON CONFLICT DO
+  NOTHING`) and `defend_opened_at` in one transaction, learner then attempt, guarded on `submitted` and null, and
+  sends the exam event so the page leaves "preparing". A variant with no `checks/` or no `watch` skips the disk and
+  takes the authored three; a missing runner or bundle store, a runner or parse failure is logged and counts for
+  nothing (no try is spent), and `Score` runs anyway. The sweeper's step 5 has two parts: `OpenExamDefendDue` writes the authored three
+  for a `submitted` attempt with `defend_opened_at` null 2 minutes after `submitted_at` (new result field
+  `DefendOpened`), and the close, the learner's close and the save route all run from `defend_opened_at` plus 30
+  minutes and refuse while it is null (`409 defend_closed`). The 2 minutes and the defend step's 90 seconds (bundle read and disk check) are separate
+  bounds: a slow runner loses to the fallback, never the other way. `checks.ParseBundled` is new: a stored bundle's
+  `checks.yaml` is parsed with the request's rules because no exam is at hand to name the machine items. Deviation
+  from the spec's wording: none in behavior; the authored questions fill the free slots from the start of the list,
+  not from the slot's own position. The M6a ITs that read the three rows at submit now expect none, the defend ITs open
+  the questions with a helper (`openDefend`), and `TestE2EM6a` waits for the compose worker's diff (within 110
+  seconds of submit, so the fallback did not write it) before it answers or skips.
+- **Built in PR 14a (2026-12-13), the review caps.** `ai.Request` gains `MaxInputTokens` and `MaxOutputTokens` (zero means the
+  written-work defaults, read through `InputCap()` and `OutputCap()`); `ai.Review` checks the input against the request's cap, and
+  `ai.Standin` cuts its reply at `OutputCap()` the way a model stops at `max_tokens`, so the cut reply is `ErrInvalidReply`. The exam
+  caps are `limits.ExamReviewInputTokens` 15,000 and `limits.ExamReviewOutputTokens` 5,500 (`internal/exam/limits`, importable by
+  `internal/exam/score`; R80's 1,200 was below a legal reply, see R80), and the M6a stand-in scorer already passes them, so its over-cap test answer grew from 30,000 to 48,000
+  bytes. R80's sum test (`limits/review_caps_test.go`) builds the largest input from `limits.MaxAnswerBytes`,
+  `catalog.MaxBriefBytes`, `catalog.MaxExamCriteria`, `catalog.MaxExamCriterion` and the new exported `catalog.MaxCriterionIDBytes`
+  (was `maxCriterionID`; `criterionRE` is now built from it): 14,851 estimated tokens, under 15,000; a second test checks the 1,800 byte wrapper allowance against the
+  real `SystemPrompt` and message frame. `CountReviewCallsToday` adds `AND item_id NOT LIKE 'exam:%'` and an IT inserts exam rows
+  that do not count. PR 14 keeps the checker scorer, `rubric_result`, the paused path and the exam `ai_reviews` writes.
+- **Built in PR 14 (2026-12-13), the checker scorer.** `server.CheckerScorer` (`internal/server/examchecker.go`) is the `checker`
+  scorer; `ParseExamScorer` now takes it and returns it for an empty or `checker` value (the default), and `standin` is still
+  refused unless `DOJO_ENV=local`. One `CheckDisk` call carries every check of the bundle's `checks.yaml` with no watch paths and
+  an empty baseline (the bundle is opened by `openExamBundle`, shared with the defend step); each machine item passes when all
+  its checks do, takes its labels from the file into `internal_output` (one JSON line per check) and the two summaries of R79. A
+  runner failure, a `404` disk, an answer `ParseAnswer` refuses or a machine item with no check fails the whole `Score`. Each
+  rubric item goes through `score.RubricItem`, now shared with the stand-in: it writes `{"criteria": [{id, text, required, met,
+  evidence}]}`, skips the call for an empty answer and fails the item (not the Score) over the input cap. `score.Attempt` gains
+  `DiskID`, the attempt's detached `teardown_jobs.resource_id`, read with the attempt. Each adapter call is written to
+  `ai_reviews` by `Store.RecordExamReview` (`item_id` `exam:<variant id>:<item code>`, `submit_count` 1, learner and org read from
+  the attempt) as it happens, so a Score that fails later still records what it spent; a failed write is logged and never fails
+  the Score. While `ai_reviews_enabled` is off, `Score` answers `ai.ErrReviewsPaused` before any runner or adapter call, and only
+  when some rubric item has an answer to review; the worker then calls `Store.DeferExamScore`, which moves `score_next_at` 15
+  minutes on and leaves `score_tries` alone. The stand-in does not read the flag. Compose keeps `DOJO_EXAM_SCORER=standin` (the
+  M6a ITs need its machine result) and `compose.it.yaml` pins it; the checker is tested in process: the fixture variant's
+  solution and its wrong fix on a real exam machine, a detached disk and the real checker through the runner, the `404`
+  retry, the paused path and the exam rows of `ai_reviews` that the daily count ignores. The review prompt is the part's message: `score.Item.Message` is filled from the snapshot's
+  `variant.parts` by the item's part. The flag is read again before each rubric item's call, so a pause taken during the machine
+  check stops further calls (within the flag's 30 second cache, as for written work). An answered rubric item with no part message fails the whole `Score` rather than send an empty prompt. Deviation: `ParseExamScorer` gained the `*CheckerScorer` parameter.
+
+- **Built in PR 21 (2026-12-13), the learner's appeal.** L6 Not yet shows an Appeal card (`Published.tsx`). While
+  `result.appeal_until` is set and the attempt has no appeal: "Think a part was marked wrong? You can appeal once,
+  until 21 February 2027, 10:00. A person reads your answers and the grade." (the learner's own time zone), a reason
+  box and Send appeal, checked before sending (empty after trimming, over 1,000 characters counted as characters, a
+  control character other than a line break) and posted to `POST /v1/exams/attempts/{id}/appeal`; the answer replaces
+  the cached attempt, and `appeal_closed` or `appeal_exists` show their message and reload. An open appeal reads
+  "Appeal sent on 15 February. A person will review it." with the learner's reason; an upheld one "We reviewed your appeal.
+  The result stands." with the note; a Not yet with no appeal and no `appeal_until` says "The time to appeal is over."
+  An overturned appeal is the R4 pass with "Changed after your appeal." and the note. The attempt object's `defend`
+  is now a union, `{"preparing": true}` or the open block, with `defendOpen()` as the one narrowing; while submitted
+  and preparing, the defend page shows "Preparing your questions." with no boxes and the page polls every 10 seconds
+  as a fallback to the exam event. `dojo status` appends " Appeal open." to the published or appealed result line
+  while the appeal is `open`. Deviation: the one-line "once per attempt, within 7 days" rule under Practice is gone,
+  because the Appeal card carries the deadline; the closed-window copy is not in the spec.
+- **Built in PR 18 (2026-12-13), the A1 queue.** `internal/admin/review.go`: `GET /review` lists the `grade_pending` attempts oldest
+  `submitted_at` first (role, variant, submitted, waiting for, effective items passed of the snapshot's items) and the `open` appeals
+  oldest first (first 120 characters of the reason), with no learner name and no audit row. `GET /review/attempts/{id}` runs in
+  `WithAudit` (`exam.review.view`, target `exam_attempt`) and shows the learner (linked to A2), role, variant, state, time used, extra
+  time, each snapshot item with its score, override and summary, the part message from `def_snapshot` (`variant.parts[part].body`),
+  the answer, the criteria from `rubric_result` and the machine checks parsed from `internal_output` (a line that is not a check is
+  skipped), the defend answers, the appeal reason and "You published this result" from the `exam.publish` audit rows. Every grant
+  needed already exists (00038, 00039, 00047); no migration. No actions yet (PR 19). The R87 banner waits for PR 20. A stored result the page cannot read (no criteria in `rubric_result`, or `internal_output` with no check line) shows "The stored result could not be read." rather than an empty table, and the appeal shows its state.
+- **Built in PR 19 (2026-12-13), the A1 actions.** `internal/admin/review_actions.go`: `POST /review/attempts/{id}/items/{code}`
+  (`override_item`), `POST /review/attempts/{id}/publish` (`admin_publish_attempt`) and `POST /review/appeals/{id}`
+  (`resolve_appeal`), each behind the session and CSRF check, each a POST then a 303 to the attempt (the queue after a
+  resolve). The attempt page carries the forms: per item a Passed, Not yet or Clear choice and a note, a Publish button
+  worded from the effective items against the snapshot's `pass_items`, and an upheld or overturned choice with the note the
+  learner reads. Every form sends the `expected` JSON of R84, built by the page's own read from the `exam_item_results`
+  rows. The note is checked in the handler (1 to 1,000 characters, none for Clear). A stale `expected` (40001) shows a
+  409 page, "This attempt changed since you opened it. Nothing was written.", with a link to open it again; a
+  `check_violation` or a null answer from a function shows its message the same way. `admin.WithAuditRows` is new: the
+  action returns its audit rows after the call and they are written in the same transaction, which `WithAudit` cannot do
+  because the publish result and the voided ids are known only then. `resolve_appeal` writes `appeal.resolve` (target
+  `exam_appeal`) and one `exam.void` row per id in its `voided` list, reason "Overturn of an earlier attempt". Deviations:
+  the audit validator refuses a key with the same value in `before` and `after`, so the override row carries `item` in
+  `after` only and omits `passed` from `before` when the decision repeats; an upheld resolve records no `result` and an
+  overturn records `not_yet` to `passed`. No migration: 00048 already grants the three functions to `dojo_admin`.
+- **Built in PR 20 (2026-12-13), the exam spend alarm.** Migration 00049 seeds `exam_spend_alarm_h` at 1,000 and
+  grants `dojo_admin` `SELECT (item_id, created_at, tokens_in, tokens_out)` on `ai_reviews`; the grants test pins
+  that `learner_id`, `org_id`, `model`, `outcome`, `*` and any write are refused. `flags.SpendAlarmKey` joins the A3
+  registry (0 to 100,000, the 3.14 effect line) and `flags.SpendOver` is the one at-or-over test, 0 meaning off. The
+  month is the UTC month by `started_at` (sessions) and `created_at` (reviews); open sessions count to now, lab
+  and pack sessions and last month's do not. A1's queue and A3 show a section with "Exam machines used N hours this
+  month, over the alarm at M." (N whole hours, only at or over) and the exam reviewer tokens in and out, always;
+  `admin.SpendReader` is a method of `FlagStore` and `ReviewStore`, and a failed read hides the section and logs
+  rather than failing the page. The attempt page carries no banner. The API's `SpendAlarm` (`internal/server/spendalarm.go`,
+  sqlc `ExamMachineSeconds`) checks every 5 minutes and logs `exam_spend_alarm` at error level once per task per UTC
+  day, kept in memory, so a restart may log twice in a day; a missing or malformed flag reads as off.
+- **Built in PR 22 (2026-12-13), the M6b end-to-end.** `TestE2EM6bTheWorkDayChecked` walks the done-line on the
+  fixture catalog and the real container backend and checker with three learners. The fixture variant now watches three
+  paths (`printer.conf`, `notes.conf`, the directory `spool.d`) and carries a third check (`spool-kept`).
+  Ada's clean day changes all three, so all three defend questions name a changed file; her pass waits in
+  `grade_pending` and is confirmed in A1 (audited). Bob's wrong fix is a Not yet with E3 and its appeal line, appealed,
+  overturned through the real `dojo-admin` routes (session, CSRF, two overrides), with the role pass, the later
+  attempt voided and the corrected E2 in Mailpit. Cy plants the run C content on the checked and watched paths and powers
+  off before submit. The evidence disk of a published attempt is deleted by the compose teardown worker once the window
+  ends and not before. The stack pins the stand-in scorer for the M6a tests, so the test holds the compose scoring worker
+  quiet with a database trigger and runs the same `ExamScoreWorker` with the `CheckerScorer` in process.
+  The R89 list is asserted as follows.
+  - No route out: from inside Ada's machine the internet, a public resolver, the API, Postgres, the runner's mTLS and
+    gateway ports, the operator service and another exam machine are all unreachable. Each internal target is first shown
+    to accept a connection from a container on its own network, so a wrong port cannot pass.
+  - No access after submit or during a pause: sockets are opened on the parent test and kept across stages. A pause cuts
+    Ada's open terminal and a fresh one and a save are refused; after the resume a fresh terminal opens, which is the
+    control for the refusals. With the machine worker and sweeper held quiet, Ada's submit cuts her open terminal (in under a
+    second) while her container is still running, and a fresh terminal gets an HTTP 4xx before the machine is destroyed.
+  - A stop the learner cannot hold: Ada's unit hangs on stop. A `docker events` stream shows the container die with exit
+    code 137 (the kill) 25 to 38 s after the stop is released, so the 30 s grace is both the lower and the upper bound.
+  - A late write: Bob is held `running` past his deadline (sweeper quiet), so the 409 from the API and the SQL refusals
+    come from the deadline guard, not from a state change.
+  - Hostile content: Cy's printer.conf is a symlink into the checker's tree and notes.conf a FIFO (both type changes),
+    and `spool.d` holds 5,000 entries including a loop, a magic link, a FIFO, a sparse 10 GiB file, a setuid binary,
+    control characters and the marker. The checker's reasons are `not_regular`, `wrong_type` and `too_many_entries`, it
+    answers within 60 s, and the defend questions name the type changes and the changed directory. The marker, `dojo-check`
+    and `ForceCommand` are searched in every row of the exam result, defend, attempt, appeal, review, mail and teardown
+    tables and in every mail Mailpit holds; the planted marker is also searched in every compose service log. Each search
+    has a positive control.
+  - No check content on the machine: names and texts are searched on the root and on each of the seven mounted volumes,
+    with every scanner's exit status read and a control that finds a file by name and a key by text.
+  - Poweroff: Cy's container is observed stopped before submit; the disk is still detached and the attempt is not `lost`.
+  - The injected answer: the stand-in's word rule refuses it (a model is not in this stack); a pass waits for A1 either way.
+
+  Limits: the scorer in this test is the real `CheckerScorer` in process, because `compose.it.yaml` pins the stand-in; the
+    run-wide entry and read caps, the four-changes-per-path cap and resolution through a loop or a magic link as an
+    intermediate path component are in the `dojo-check` unit tests (the test's loop and magic link sit as entries of a
+    directory whose listing is refused, so nothing resolves them); the checker container is removed after each run, so its own log is not searched; and VM
+    isolation, IMDS and instance-role absence, security groups, a crafted filesystem against the checker's kernel and EBS
+    detach and attach stay with the M0b EC2 isolation test, which reruns this list.
+
+**Closed 2026-12-13.** M6b is done on the local stack: `TestE2EM6bTheWorkDayChecked` walks the done-line and the R89
+escape list (PR 22). PR 6b (the reaper's checker backstop) was split out of PR 6 and PR 14a (the review caps)
+out of PR 14; fixes #448 and #451 landed between PRs. #405 (the exam terminal outside the parts' item
+list) is closed by #415. M0b keeps what M6b left out: the `ec2` backend, the checker AMI, EBS detach and attach, the
+AWS Budget and the Bedrock adapter; the M0b EC2 isolation test reruns the R89 list on real instances (limits above). Follow-ups still open:
+`exam.void` audit rows from an overturn carry no `before` state (`resolveEntries`, `internal/admin/review_actions.go`);
+`admin_publish_attempt` takes no operator id and no lock on the operator row, where `override_item` and `resolve_appeal` take
+it `FOR SHARE` (00048), so the function itself cannot refuse a just-revoked operator; a learner whose appeal was voided sees "The time to appeal is over." (`Published.tsx`
+shows it for any appeal state but open and upheld, and a voided appeal is `void`); the stand-in scorer ignores
+`ai_reviews_enabled`, so only the checker scorer pauses; the scoring lease is 5 minutes for a batch of two attempts, each
+with a 90 second defend step and a 2 minute `Score` bound (`internal/server/examscore.go`), so a slow second attempt can
+outlive it; the review adapter contract carries `OutputCap()` but only the stand-in reads it, so the Bedrock adapter of M0b
+must send it as `max_tokens`; `pass_review_required` stays on until a prompt-injection eval set exists (R83); and #365
+(split the API integration suite).
 
 **NEEDS-DECISION.** Each has a default this section already uses; a different answer changes only the
 named ruling.

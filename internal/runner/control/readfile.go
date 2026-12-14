@@ -20,7 +20,7 @@ func (c *Client) ReadFile(ctx context.Context, addr, machineID, path string) ([]
 	if !readablePaths[path] {
 		return nil, fmt.Errorf("control: path %q is not readable", path)
 	}
-	res, err := c.run(ctx, addr, machineID, fmt.Sprintf(`set -e; test "$(wc -c < %[2]s)" -le %[1]d; cat %[2]s`, MaxFileSize, path), nil, readFileTimeout)
+	res, err := c.tailRun(ctx, addr, machineID, fmt.Sprintf(`set -e; test "$(wc -c < %[2]s)" -le %[1]d; cat %[2]s`, MaxFileSize, path), nil, readFileTimeout)
 	if err != nil {
 		return nil, err
 	}

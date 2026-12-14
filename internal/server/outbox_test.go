@@ -79,11 +79,17 @@ type fakeReader struct {
 	flags     map[string]string
 	exam      repo.ExamMail
 	examErr   error
+	appeal    repo.GetExamAppealMailRow
+	appealErr error
 	err       error
 }
 
 func (f fakeReader) GetExamMail(context.Context, pgtype.UUID, pgtype.UUID) (repo.ExamMail, error) {
 	return f.exam, f.examErr
+}
+
+func (f fakeReader) GetExamAppealMail(context.Context, pgtype.UUID) (repo.GetExamAppealMailRow, error) {
+	return f.appeal, f.appealErr
 }
 
 func (f fakeReader) GetLearnerByID(context.Context, pgtype.UUID) (repo.Learner, error) {

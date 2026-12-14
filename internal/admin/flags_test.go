@@ -21,7 +21,13 @@ type fakeFlags struct {
 	listed []FlagRow
 	setErr error
 	sets   []flagSet
+	counts TeardownCounts
+	spend  ExamSpend
 }
+
+func (f *fakeFlags) ExamSpend(context.Context) (ExamSpend, error) { return f.spend, nil }
+
+func (f *fakeFlags) Teardown(context.Context) (TeardownCounts, error) { return f.counts, nil }
 
 func (f *fakeFlags) List(context.Context) ([]FlagRow, error) { return f.listed, nil }
 
@@ -63,6 +69,17 @@ func TestFlagsListShowsEveryKeyAndTheLastChange(t *testing.T) {
 	}
 	if strings.Contains(body, `href="/flags/ai_cap_month"`) {
 		t.Error("a key outside the registry has a change link")
+	}
+}
+
+func TestFlagsListShowsTheKeptEvidenceCounts(t *testing.T) {
+	e := newEnv(t)
+	e.flags.counts = TeardownCounts{Stuck: 3, Waiting: 7}
+	body := e.do(http.MethodGet, "/flags", signedIn(t, e)).Body.String()
+	for _, want := range []string{"Kept evidence", "3 disks with 5 or more failed deletions.", "7 disks kept for more than 21 days that are not due"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("list lacks %q", want)
+		}
 	}
 }
 

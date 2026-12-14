@@ -19,6 +19,8 @@ const (
 	// machineWriteTimeout bounds a result write made after the context ended: the runner call already
 	// happened, so the row must still learn it.
 	machineWriteTimeout = 10 * time.Second
+	// detachTimeout bounds the runner's stop and detach, under the 3 minute lease.
+	detachTimeout = 2 * time.Minute
 )
 
 // MachineStore is the worker's storage: a lease, guarded step writes and the reads a step needs.
@@ -26,6 +28,8 @@ type MachineStore interface {
 	LeaseMachines(ctx context.Context, n int) ([]repo.MachineLease, error)
 	AdvanceMachine(ctx context.Context, m repo.MachineMove) (bool, error)
 	EndMachine(ctx context.Context, l repo.MachineLease) (repo.MachineEnd, error)
+	DetachExam(ctx context.Context, l repo.MachineLease) (bool, error)
+	LoseCheckingMachine(ctx context.Context, l repo.MachineLease) (bool, error)
 	ItemBundle(ctx context.Context, org pgtype.UUID, item string) (repo.MachineBundle, error)
 	ExamBundle(ctx context.Context, attempt pgtype.UUID) (repo.ExamBundleRef, error)
 	LearnerKey(ctx context.Context, learner pgtype.UUID) (string, error)
@@ -123,10 +127,14 @@ func (w *MachineWorker) Tick(ctx context.Context) (int, error) {
 	return moved, nil
 }
 
+// writeContext is the bound of a result write: it outlives a cancelled ctx and starts when the write does, never
+// before the runner call whose result it records (a call may take minutes, a bound made earlier would be spent).
+func writeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), machineWriteTimeout)
+}
+
 // step works one row outside any transaction and writes the result under a guard.
 func (w *MachineWorker) step(ctx context.Context, l repo.MachineLease) (bool, error) {
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), machineWriteTimeout)
-	defer cancel()
 	rid := uuidText(l.RunnerID)
 	switch {
 	case l.State == "creating":
@@ -134,14 +142,18 @@ func (w *MachineWorker) step(ctx context.Context, l repo.MachineLease) (bool, er
 		if err != nil {
 			return false, runnerFailure{err}
 		}
+		wctx, cancel := writeContext(ctx)
+		defer cancel()
 		return w.Store.AdvanceMachine(wctx, repo.MachineMove{Lease: l, State: "warm", InstanceID: inst.InstanceID, PrivateIP: inst.PrivateIP})
+	case l.State == "checking":
+		return w.detach(ctx, l, rid)
 	case l.State == "stopping":
-		return w.stop(ctx, wctx, l, rid)
+		return w.stop(ctx, l, rid)
 	case l.State != "preparing":
 		return false, nil
 	}
 	if code := resumeCode(l); code != "" { // R3: never resume setup or key
-		return w.restart(ctx, wctx, l, code), nil
+		return w.restart(ctx, l, code), nil
 	}
 	move := repo.MachineMove{Lease: l, State: "preparing"}
 	switch l.Step {
@@ -174,6 +186,8 @@ func (w *MachineWorker) step(ctx context.Context, l repo.MachineLease) (bool, er
 	default:
 		return false, nil
 	}
+	wctx, cancel := writeContext(ctx) // after the runner calls above, which may have used the whole step
+	defer cancel()
 	ok, err := w.Store.AdvanceMachine(wctx, move)
 	if err != nil || !ok {
 		return false, err
@@ -248,12 +262,14 @@ func (w *MachineWorker) setup(ctx context.Context, l repo.MachineLease, rid stri
 }
 
 // stop destroys the instance, then writes the final state; a failed destroy leaves the row stopping.
-func (w *MachineWorker) stop(ctx, wctx context.Context, l repo.MachineLease, rid string) (bool, error) {
+func (w *MachineWorker) stop(ctx context.Context, l repo.MachineLease, rid string) (bool, error) {
 	if l.RunnerID.Valid {
 		if err := w.Runner.Destroy(ctx, rid); err != nil {
 			return false, err
 		}
 	}
+	wctx, cancel := writeContext(ctx)
+	defer cancel()
 	end, err := w.Store.EndMachine(wctx, l)
 	if err != nil || !end.Ended {
 		return false, err
@@ -270,4 +286,41 @@ func (w *MachineWorker) stop(ctx, wctx context.Context, l repo.MachineLease, rid
 		}
 	}
 	return true, nil
+}
+
+// detach is the evidence step of a submitted exam machine (R71): the runner stops it and detaches its disk, then one
+// transaction records it. The teardown row predates the call (the submit inserted it), so a failure here strands
+// nothing. A machine the runner no longer has ends lost (lostChecking, R78); any other failure retries when the lease runs out.
+func (w *MachineWorker) detach(ctx context.Context, l repo.MachineLease, rid string) (bool, error) {
+	if !l.RunnerID.Valid {
+		return false, nil
+	}
+	dctx, cancel := context.WithTimeout(ctx, detachTimeout)
+	defer cancel()
+	_, err := w.Runner.Detach(dctx, rid)
+	switch {
+	case errors.Is(err, runnerapi.ErrNotFound):
+		return w.lostChecking(ctx, l, rid)
+	case err != nil:
+		return false, err
+	}
+	wctx, wcancel := writeContext(ctx) // the detach may have used its whole bound: the write gets its own
+	defer wcancel()
+	return w.Store.DetachExam(wctx, l)
+}
+
+// lostChecking ends a checking machine the runner no longer has (R71, R78). Detach answers 404 only when there is no
+// container (an existing one is stopped and its disk marked, idempotently, however often asked), so the instance is
+// gone; a detach whose answer was lost and whose container the reaper removed later lands here too, and the teardown
+// row then deletes that disk. The reconciler cannot take this row when the runner lists nothing (its mass-loss
+// guard), so the evidence step ends it: the runner frees what the container left, then the row is failed as lost, and
+// the sweeper's step 7 loses the attempt. A failed destroy keeps the lease and retries.
+func (w *MachineWorker) lostChecking(ctx context.Context, l repo.MachineLease, rid string) (bool, error) {
+	slog.Warn("exam machine to detach is gone, ending it lost", "machine", uuidText(l.ID))
+	if err := w.Runner.Destroy(ctx, rid); err != nil {
+		return false, err
+	}
+	wctx, cancel := writeContext(ctx)
+	defer cancel()
+	return w.Store.LoseCheckingMachine(wctx, l)
 }

@@ -56,9 +56,26 @@ func (q *Queries) GetEmailForSend(ctx context.Context, id pgtype.UUID) (GetEmail
 	return i, err
 }
 
+const getExamAppealMail = `-- name: GetExamAppealMail :one
+SELECT state, coalesce(resolution_note, '')::text AS resolution_note FROM exam_appeals WHERE attempt_id = $1
+`
+
+type GetExamAppealMailRow struct {
+	State          string
+	ResolutionNote string
+}
+
+// The attempt's appeal for the corrected E2: its state and the note the operator wrote.
+func (q *Queries) GetExamAppealMail(ctx context.Context, attemptID pgtype.UUID) (GetExamAppealMailRow, error) {
+	row := q.db.QueryRow(ctx, getExamAppealMail, attemptID)
+	var i GetExamAppealMailRow
+	err := row.Scan(&i.State, &i.ResolutionNote)
+	return i, err
+}
+
 const getExamMailAttempt = `-- name: GetExamMailAttempt :one
 SELECT a.state, coalesce(a.result, '')::text AS result, coalesce(a.items_passed, 0)::int AS items_passed,
-       a.retry_after, coalesce(l.time_zone, '')::text AS time_zone, r.title AS role_title,
+       a.retry_after, a.published_at, coalesce(l.time_zone, '')::text AS time_zone, r.title AS role_title, r.slug AS role_slug,
        coalesce((a.def_snapshot->>'pass_items')::int, 0)::int AS pass_items,
        coalesce(a.def_snapshot->'items', '[]'::jsonb)::text AS items
 FROM exam_attempts a
@@ -77,8 +94,10 @@ type GetExamMailAttemptRow struct {
 	Result      string
 	ItemsPassed int32
 	RetryAfter  pgtype.Timestamptz
+	PublishedAt pgtype.Timestamptz
 	TimeZone    string
 	RoleTitle   string
+	RoleSlug    string
 	PassItems   int32
 	Items       string
 }
@@ -92,8 +111,10 @@ func (q *Queries) GetExamMailAttempt(ctx context.Context, arg GetExamMailAttempt
 		&i.Result,
 		&i.ItemsPassed,
 		&i.RetryAfter,
+		&i.PublishedAt,
 		&i.TimeZone,
 		&i.RoleTitle,
+		&i.RoleSlug,
 		&i.PassItems,
 		&i.Items,
 	)

@@ -121,12 +121,16 @@ func run(args []string) error {
 	go server.RunReviewWorker(ctx, &server.ReviewWorker{Store: store, Adapter: adapter,
 		Enabled: server.NewReviewsEnabled(store.Queries(), flagTTL), Batch: reviewBatch}, reviewEvery)
 
-	examScorer, err := server.ParseExamScorer(os.Getenv)
+	runner, err := server.ParseRunner(os.Getenv)
 	if err != nil {
 		return err
 	}
-
-	runner, err := server.ParseRunner(os.Getenv)
+	checker := &server.CheckerScorer{Bundles: objects, Adapter: adapter, Reviews: store,
+		Enabled: server.NewReviewsEnabled(store.Queries(), flagTTL)}
+	if runner != nil {
+		checker.Runner = runner
+	}
+	examScorer, err := server.ParseExamScorer(os.Getenv, checker)
 	if err != nil {
 		return err
 	}
@@ -155,6 +159,7 @@ func run(args []string) error {
 			return err
 		}
 		go server.RunReconciler(ctx, &server.Reconciler{Store: store, Runner: runner}, reconcileEvery)
+		go server.RunTeardownWorker(ctx, &server.TeardownWorker{Store: store.Queries(), Runner: runner})
 		activityEvery, err := server.ParseActivity(os.Getenv)
 		if err != nil {
 			return err
@@ -162,8 +167,13 @@ func run(args []string) error {
 		go server.RunActivityPoller(ctx, &server.ActivityPoller{Store: store, Runner: runner}, activityEvery)
 	}
 
+	go server.RunSpendAlarm(ctx, &server.SpendAlarm{Store: store.Queries()})
 	go server.RunExamSweeper(ctx, &server.ExamSweeper{Store: store, Access: examAccess})
-	go server.RunExamScoreWorker(ctx, &server.ExamScoreWorker{Store: store, Scorer: examScorer})
+	scoreWorker := &server.ExamScoreWorker{Store: store, Scorer: examScorer, Bundles: objects}
+	if runner != nil {
+		scoreWorker.Runner = runner
+	}
+	go server.RunExamScoreWorker(ctx, scoreWorker)
 
 	pushCfg, err := server.ParsePush(os.Getenv)
 	if err != nil {

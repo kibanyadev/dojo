@@ -198,7 +198,7 @@ func (a *App) flushEvents(ctx context.Context) {
 	var retry time.Time
 	defer func() { settleEvents(done, hold, retry) }()
 	api := a.telemetryAPI()
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), telemetryTimeout)
+	fctx, cancel := flushContext(ctx)
 	defer cancel()
 	pending := q.Events
 	for len(pending) > 0 {

@@ -37,6 +37,34 @@ func TestLearnerPageListsAttempts(t *testing.T) {
 	}
 }
 
+func TestEvidenceLine(t *testing.T) {
+	pub := time.Date(2026, 12, 14, 9, 30, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name string
+		a    AttemptRow
+		want string
+	}{
+		{"no open row", AttemptRow{State: "published", Published: &pub}, ""},
+		{"published", AttemptRow{State: "published", Published: &pub, EvidenceKept: true}, "Evidence kept until 21 December 2026, 10:30."},
+		{"pending", AttemptRow{State: "grade_pending", EvidenceKept: true}, "Evidence kept until the result and its appeal window end."},
+		{"appealed", AttemptRow{State: "appealed", Published: &pub, EvidenceKept: true}, "Evidence kept until the result and its appeal window end."},
+		{"voided", AttemptRow{State: "voided", EvidenceKept: true}, "Evidence is being deleted."},
+	} {
+		if got := c.a.EvidenceLine(); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestLearnerPageShowsTheEvidenceLine(t *testing.T) {
+	pub := time.Date(2026, 12, 14, 9, 30, 0, 0, time.UTC)
+	e := newEnv(t)
+	e.learners.view = LearnerView{ID: someID, Username: "d", Attempts: []AttemptRow{{ID: someAttempt, Role: "Support L1", State: "published", Published: &pub, EvidenceKept: true}}}
+	if body := e.do(http.MethodGet, "/learners/"+someID, signedIn(t, e)).Body.String(); !strings.Contains(body, "Evidence kept until 21 December 2026, 10:30.") {
+		t.Fatal("page lacks the evidence line")
+	}
+}
+
 func TestVoidConfirmPage(t *testing.T) {
 	e := newEnv(t)
 	e.learners.attempt = AttemptRow{ID: someAttempt, Username: "diego-daw", Role: "Support L1", State: "running"}

@@ -56,7 +56,9 @@ type Deps struct {
 	Learners LearnerStore
 	// Flags serves A3; nil leaves its routes unmounted.
 	Flags FlagStore
-	Now   func() time.Time
+	// Review serves A1; nil leaves its routes unmounted.
+	Review ReviewStore
+	Now    func() time.Time
 	// Backoff is the wait before each GitHub revoke retry; nil means the default.
 	Backoff []time.Duration
 	// SecureCookies marks the cookies Secure. Off while the service is plain HTTP on loopback

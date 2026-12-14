@@ -302,8 +302,13 @@ func TestDestroy(t *testing.T) {
 	if err := b.Destroy(context.Background(), inst); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ctr inspect " + name, "net disconnect " + name + " runnerself", "ctr remove " + name, "net remove " + name, "vol inspect " + name + "-disk", "vol remove " + name + "-state"}
-	for _, p := range []string{"etc", "var", "srv", "home", "root", "opt", "usr-local"} {
+	want := []string{"ctr inspect " + name, "net disconnect " + name + " runnerself", "ctr remove " + name, "net remove " + name, "vol inspect " + name + "-disk", "vol inspect " + name + "-state"}
+	paths := []string{"etc", "var", "srv", "home", "root", "opt", "usr-local"}
+	for _, p := range paths {
+		want = append(want, "vol inspect "+name+"-"+p)
+	}
+	want = append(want, "vol remove "+name+"-state")
+	for _, p := range paths {
 		want = append(want, "vol remove "+name+"-"+p)
 	}
 	if strings.Join(e.calls, "|") != strings.Join(want, "|") {
@@ -370,14 +375,10 @@ func TestExecGoesOverTheControlSSH(t *testing.T) {
 	}
 }
 
-func TestCheckDiskIsNotSupportedYet(t *testing.T) {
+func TestNameAndAssign(t *testing.T) {
 	b := newTestBackend(t, newFake(), okCtl())
-	ctx := context.Background()
-	if b.Name() != "container" || b.Assign(ctx, backend.Instance{}, backend.Owner{}) != nil {
+	if b.Name() != "container" || b.Assign(context.Background(), backend.Instance{}, backend.Owner{}) != nil {
 		t.Fatal("Name or Assign wrong")
-	}
-	if _, err := b.CheckDisk(ctx, backend.Disk{}, backend.CheckRequest{}); !errors.Is(err, backend.ErrNotSupported) {
-		t.Fatalf("CheckDisk = %v", err)
 	}
 }
 
@@ -524,7 +525,9 @@ func TestDeleteDisk(t *testing.T) {
 		t.Fatalf("DeleteDisk of a bad id = %v", err)
 	}
 	// A machine never detached: its leftovers go once the container is gone.
-	e.vols[name+"-etc"], e.vols[name+"-state"] = true, true
+	own := map[string]string{"dojo.scope": "dojo-it", "dojo.machine": inst.MachineID.String()}
+	e.vols[name+"-etc"], e.volLabels[name+"-etc"] = true, map[string]string{"dojo.scope": "dojo-it", "dojo.machine": inst.MachineID.String(), "dojo.path": "/etc"}
+	e.vols[name+"-state"], e.volLabels[name+"-state"] = true, own
 	if err := b.DeleteDisk(ctx, disk); err != nil || len(e.vols) != 0 {
 		t.Fatalf("DeleteDisk of leftovers = %v, vols %v", err, e.vols)
 	}
@@ -627,7 +630,7 @@ func TestDestroyChecksTheScope(t *testing.T) {
 	}
 	// Not found is done, and still clears a network and volume an earlier attempt left.
 	id2 := uuid.New()
-	e.vols[machineName(id2)+"-state"] = true
+	e.vols[machineName(id2)+"-state"], e.volLabels[machineName(id2)+"-state"] = true, map[string]string{"dojo.scope": "dojo-it", "dojo.machine": id2.String()}
 	if err := b.Destroy(context.Background(), backend.Instance{MachineID: id2}); err != nil || len(e.vols) != 0 {
 		t.Fatalf("Destroy of a missing container = %v, vols %v", err, e.vols)
 	}
@@ -729,7 +732,8 @@ func TestWritableCgroupPattern(t *testing.T) {
 func TestDefaultWaits(t *testing.T) {
 	key, seed := testKeys(t)
 	b, err := New(newFake(), okCtl(), Config{Scope: "s", Image: "i", Self: "me", ControlKey: key, HostSeed: seed})
-	if err != nil || b.cfg.Poll != 500*time.Millisecond || b.cfg.SSHWait != 120*time.Second || b.cfg.SystemdWait != 60*time.Second {
+	if err != nil || b.cfg.Poll != 500*time.Millisecond || b.cfg.SSHWait != 120*time.Second || b.cfg.SystemdWait != 60*time.Second ||
+		b.cfg.CheckerImage != "dojo-checker:local" || b.cfg.CheckerWait != 30*time.Second {
 		t.Fatalf("waits = %+v, %v", b.cfg, err)
 	}
 }
@@ -877,4 +881,10 @@ func TestReapplyLimitsSkipsAVanishedMachineAndTriesTheRest(t *testing.T) {
 	if len(e.updates) != 3 {
 		t.Fatalf("updates = %d, want all 3 attempted", len(e.updates))
 	}
+}
+
+// lock takes id's lock without a context.
+func (b *Backend) lock(id uuid.UUID) (unlock func()) {
+	unlock, _ = b.lockCtx(context.Background(), id)
+	return unlock
 }

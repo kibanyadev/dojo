@@ -408,3 +408,119 @@ func TestTerminalDialTimeoutIsTyped(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestDiskRoutesAndBodies(t *testing.T) {
+	type call struct{ method, path, body string }
+	var got call
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = call{r.Method, r.URL.Path, string(b)}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/detach"):
+			reply(w, 200, `{"disk":{"id":"`+mid+`","detached_at":"2026-12-02T03:04:05Z"}}`)
+		case strings.HasSuffix(r.URL.Path, "/check"):
+			reply(w, 200, `{"version":1,"results":[]}`)
+		case r.Method == http.MethodGet:
+			reply(w, 200, `{"disks":[{"id":"`+mid+`","detached_at":"2026-12-02T03:04:05Z"}]}`)
+		default:
+			w.WriteHeader(204)
+		}
+	})
+	ctx := context.Background()
+	d, err := c.Detach(ctx, mid)
+	if err != nil || d.ID != mid || d.DetachedAt.IsZero() || got != (call{"POST", "/v1/machines/" + mid + "/detach", ""}) {
+		t.Fatalf("detach: %+v %v %+v", d, err, got)
+	}
+	out, err := c.CheckDisk(ctx, mid, []byte(`{"version":1}`))
+	if err != nil || string(out) != `{"version":1,"results":[]}` || got != (call{"POST", "/v1/disks/" + mid + "/check", `{"version":1}`}) {
+		t.Fatalf("check: %s %v %+v", out, err, got)
+	}
+	if err := c.DeleteDisk(ctx, mid); err != nil || got != (call{"DELETE", "/v1/disks/" + mid, ""}) {
+		t.Fatalf("delete: %v %+v", err, got)
+	}
+	l, err := c.ListDisks(ctx)
+	if err != nil || len(l) != 1 || l[0].ID != mid || got != (call{"GET", "/v1/disks", ""}) {
+		t.Fatalf("list: %+v %v %+v", l, err, got)
+	}
+}
+
+func TestDiskErrorsMapToTypedErrors(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		body string
+		want error
+	}{
+		{404, `{"error":"not_found"}`, runnerapi.ErrNotFound},
+		{409, `{"error":"in_use"}`, runnerapi.ErrInUse},
+		{409, `{"error":"kind_mismatch"}`, runnerapi.ErrKindMismatch},
+		{502, `{"error":"checker_failed"}`, runnerapi.ErrBackend},
+		{504, `{"error":"timeout"}`, runnerapi.ErrTimeout},
+	} {
+		c := stub(t, func(w http.ResponseWriter, r *http.Request) { reply(w, tc.code, tc.body) })
+		ctx := context.Background()
+		_, e1 := c.Detach(ctx, mid)
+		_, e2 := c.CheckDisk(ctx, mid, []byte(`{}`))
+		e3 := c.DeleteDisk(ctx, mid)
+		_, e4 := c.ListDisks(ctx)
+		for i, err := range []error{e1, e2, e3, e4} {
+			if !errors.Is(err, tc.want) {
+				t.Errorf("%d %s call %d: %v, want %v", tc.code, tc.body, i, err, tc.want)
+			}
+		}
+	}
+	if errors.Is(runnerapi.ErrInUse, runnerapi.ErrFull) {
+		t.Fatal("in_use must not read as full")
+	}
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) { reply(w, 409, `{"error":"in_use"}`) })
+	if err := c.DeleteDisk(context.Background(), mid); errors.Is(err, runnerapi.ErrFull) {
+		t.Fatalf("in_use read as full: %v", err)
+	}
+}
+
+func TestDiskCallsAreValidatedBeforeSending(t *testing.T) {
+	calls := 0
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(204) })
+	ctx := context.Background()
+	for _, id := range []string{"", "../x", strings.ToUpper(mid), mid + "/check", "not-a-uuid"} {
+		if _, err := c.Detach(ctx, id); !errors.Is(err, runnerapi.ErrBadRequest) {
+			t.Errorf("detach %q: %v", id, err)
+		}
+		if _, err := c.CheckDisk(ctx, id, []byte(`{}`)); !errors.Is(err, runnerapi.ErrBadRequest) {
+			t.Errorf("check %q: %v", id, err)
+		}
+		if err := c.DeleteDisk(ctx, id); !errors.Is(err, runnerapi.ErrBadRequest) {
+			t.Errorf("delete %q: %v", id, err)
+		}
+	}
+	big := []byte(`"` + strings.Repeat("a", runnerapi.MaxCheckSpecBytes) + `"`)
+	for name, spec := range map[string][]byte{"empty": nil, "not json": []byte("x"), "over 256 KiB": big} {
+		if _, err := c.CheckDisk(ctx, mid, spec); !errors.Is(err, runnerapi.ErrBadRequest) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("%d calls reached the runner", calls)
+	}
+}
+
+func TestCheckAnswerOver16KiBIsRefused(t *testing.T) {
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, `"`+strings.Repeat("a", runnerapi.MaxAnswerBytes)+`"`)
+	})
+	if _, err := c.CheckDisk(context.Background(), mid, []byte(`{}`)); !errors.Is(err, runnerapi.ErrResponseTooLarge) {
+		t.Fatalf("err = %v", err)
+	}
+	ok := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, `"`+strings.Repeat("a", runnerapi.MaxAnswerBytes-2)+`"`)
+	})
+	if out, err := ok.CheckDisk(context.Background(), mid, []byte(`{}`)); err != nil || len(out) != runnerapi.MaxAnswerBytes {
+		t.Fatalf("exactly 16 KiB: %d bytes, %v", len(out), err)
+	}
+}
+
+func TestDiskCallTimeoutsExceedTheRunners(t *testing.T) {
+	d := runnerapi.DefaultTimeouts()
+	if d.Detach <= 90*time.Second || d.Check <= 120*time.Second || d.DeleteDisk <= 50*time.Second || d.ListDisks <= 10*time.Second {
+		t.Fatalf("%+v", d)
+	}
+}

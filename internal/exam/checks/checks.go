@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"regexp"
 	"strings"
@@ -138,11 +139,28 @@ func Parse(file string, raw []byte, machineItems []string) (*File, error) {
 		return nil, decodeError(file, raw, err)
 	}
 	var extra yaml.Node
-	if err := dec.Decode(&extra); err == nil {
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: more than one YAML document", file)
 	}
 	is := &issues{file: file}
 	f.validate(is, machineItems, false)
+	if err := is.err(); err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// ParseBundled decodes the checks.yaml of a stored bundle, already validated by the catalog load, with the rules a
+// request is held to: no exam is at hand to name its machine items.
+func ParseBundled(file string, raw []byte) (*File, error) {
+	var f File
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&f); err != nil {
+		return nil, decodeError(file, raw, err)
+	}
+	is := &issues{file: file}
+	f.validate(is, nil, true)
 	if err := is.err(); err != nil {
 		return nil, err
 	}

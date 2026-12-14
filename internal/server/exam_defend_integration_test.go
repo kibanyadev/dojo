@@ -20,6 +20,14 @@ func defendCode(u labUser, n, answer string) (int, string) {
 	return u.exam(http.MethodPut, "/v1/exams/current/defend/"+n, map[string]any{"answer": answer})
 }
 
+// openDefend writes an attempt's authored questions and defend_opened_at, as the diff step or the sweeper's fallback
+// does (R81); the compose workers are quiet on the attempts a test makes.
+func openDefend(t *testing.T, attempt string) {
+	t.Helper()
+	asOwner(t, "INSERT INTO exam_defense (org_id, attempt_id, position, question) SELECT a.org_id, a.id, n, coalesce(a.def_snapshot->'variant'->'defend'->>(n - 1), 'q') FROM exam_attempts a, generate_series(1, 3) n WHERE a.id = '"+attempt+"'")
+	asOwner(t, "UPDATE exam_attempts SET defend_opened_at = now() WHERE id = '"+attempt+"'")
+}
+
 func TestExamDefendRoutes(t *testing.T) {
 	us := examUsers(t, "ada", "bob")
 	ada, bob := us["ada"], us["bob"]
@@ -31,8 +39,18 @@ func TestExamDefendRoutes(t *testing.T) {
 	if code, out := defendCode(ada, "1", "x"); code != 409 || !strings.Contains(out, "defend_closed") {
 		t.Fatalf("save while running: %d %s", code, out)
 	}
-	if code, out := ada.exam(http.MethodPost, "/v1/exams/current/submit", map[string]any{"confirm": true}); code != 200 || !strings.Contains(out, `"defend":{"questions":["a","b","c"],"answers":["","",""]`) {
+	if code, out := ada.exam(http.MethodPost, "/v1/exams/current/submit", map[string]any{"confirm": true}); code != 200 || !strings.Contains(out, `"defend":{"preparing":true}`) {
 		t.Fatalf("submit: %d %s", code, out)
+	}
+	if code, out := defendCode(ada, "1", "x"); code != 409 || !strings.Contains(out, "defend_closed") {
+		t.Fatalf("save while preparing: %d %s", code, out)
+	}
+	if code, out := ada.exam(http.MethodPost, "/v1/exams/current/defend/close", map[string]any{"skipped": true}); code != 409 || !strings.Contains(out, "defend_closed") {
+		t.Fatalf("close while preparing: %d %s", code, out)
+	}
+	openDefend(t, attempt)
+	if _, out := ada.exam(http.MethodGet, "/v1/exams/current", nil); !strings.Contains(out, `"defend":{"questions":["a","b","c"],"answers":["","",""]`) {
+		t.Fatalf("defend after the questions exist: %s", out)
 	}
 	if evs := examEvents(adaS, time.Second); len(evs) == 0 || !strings.Contains(evs[len(evs)-1], `"state":"submitted"`) {
 		t.Fatalf("submit events: %v", evs)
@@ -110,14 +128,19 @@ func TestExamDefendRoutes(t *testing.T) {
 	if code, _ := bob.exam(http.MethodPost, "/v1/exams/current/submit", map[string]any{"confirm": true}); code != 200 {
 		t.Fatalf("bob submit: %d", code)
 	}
-	asOwner(t, "UPDATE exam_attempts SET submitted_at = now() - interval '31 minutes' WHERE id = '"+bobA+"'")
+	openDefend(t, bobA)
+	asOwner(t, "UPDATE exam_attempts SET submitted_at = now() - interval '31 minutes', defend_opened_at = now() - interval '5 minutes' WHERE id = '"+bobA+"'")
+	if code, out := defendCode(bob, "1", "kept: the window runs from the questions, not from submit"); code != 200 {
+		t.Fatalf("save with submit 31 minutes ago and questions 5 minutes ago: %d %s", code, out)
+	}
+	asOwner(t, "UPDATE exam_attempts SET defend_opened_at = now() - interval '31 minutes' WHERE id = '"+bobA+"'")
 	if code, out := defendCode(bob, "1", "late"); code != 409 || !strings.Contains(out, "defend_closed") {
 		t.Fatalf("save past 30 minutes: %d %s", code, out)
 	}
 	if code, out := bob.exam(http.MethodPost, "/v1/exams/current/defend/close", map[string]any{"skipped": true}); code != 409 || !strings.Contains(out, "defend_closed") {
 		t.Fatalf("close past 30 minutes: %d %s", code, out)
 	}
-	asOwner(t, "UPDATE exam_attempts SET submitted_at = now() - interval '5 minutes' WHERE id = '"+bobA+"'")
+	asOwner(t, "UPDATE exam_attempts SET defend_opened_at = now() - interval '5 minutes' WHERE id = '"+bobA+"'")
 	if code, out := bob.exam(http.MethodPost, "/v1/exams/current/defend/close", map[string]any{"skipped": true}); code != 200 || !strings.Contains(out, `"closed":true`) {
 		t.Fatalf("skip: %d %s", code, out)
 	}
@@ -134,6 +157,7 @@ func TestSaveDefendRefusesAfterTheSweeperClose(t *testing.T) {
 	if code, _ := ada.exam(http.MethodPost, "/v1/exams/current/submit", map[string]any{"confirm": true}); code != 200 {
 		t.Fatalf("submit: %d", code)
 	}
+	openDefend(t, attempt)
 	_, store := sweeperWith(t, &accessRunner{})
 	learner := uuidOf(t, "SELECT learner_id FROM exam_attempts WHERE id = '"+attempt+"'")
 	ctx := context.Background()

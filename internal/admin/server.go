@@ -41,6 +41,14 @@ func New(ready Readiness, d Deps) http.Handler {
 			mux.HandleFunc("GET /flags/{key}", s.authenticated(f.form))
 			mux.HandleFunc("POST /flags/{key}", s.authenticated(f.act))
 		}
+		if d.Review != nil {
+			u := &reviewUI{Review: d.Review}
+			mux.HandleFunc("GET /review", s.authenticated(u.queue))
+			mux.HandleFunc("GET /review/attempts/{id}", s.authenticated(u.attempt))
+			mux.HandleFunc("POST /review/attempts/{id}/items/{code}", s.authenticated(u.override))
+			mux.HandleFunc("POST /review/attempts/{id}/publish", s.authenticated(u.publish))
+			mux.HandleFunc("POST /review/appeals/{id}", s.authenticated(u.resolve))
+		}
 		if d.Learners != nil {
 			l := &lookup{Learners: d.Learners}
 			mux.HandleFunc("GET /learners", s.authenticated(l.search))

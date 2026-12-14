@@ -46,6 +46,7 @@ type OutboxReader interface {
 	GetLearnerChosenPathSlug(ctx context.Context, id pgtype.UUID) (string, error)
 	GetSystemFlag(ctx context.Context, key string) ([]byte, error)
 	GetExamMail(ctx context.Context, attempt, learner pgtype.UUID) (repo.ExamMail, error)
+	GetExamAppealMail(ctx context.Context, attempt pgtype.UUID) (repo.GetExamAppealMailRow, error)
 }
 
 // Outbox delivers queued email over a mail.Sender. Only kinds with a template are sent; the rest wait

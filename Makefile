@@ -1,4 +1,4 @@
-.PHONY: build verify lint test test-integration e2e vuln tools sqlc sqlc-check dev down prune flag admin-bootstrap catalog-load
+.PHONY: build verify lint test test-dojo-check test-checker-image test-exam-variant test-integration e2e vuln tools sqlc sqlc-check dev down prune flag admin-bootstrap catalog-load
 
 # Pinned tool versions, installed into the repo (never a shared bin) so the local gate and CI
 # run exactly the same ones. They are built for this machine; GOOS only changes what they check.
@@ -76,6 +76,37 @@ lint: $(GOLANGCI_LINT)
 test:
 	go test -race -count=1 -cover ./...
 
+# Needs Docker. dojo-check's Linux tests as root in the Debian golang image, so the privilege drop runs
+# (R75); DAC_READ_SEARCH is the one capability it keeps, which Docker does not grant by default.
+DOJO_CHECK_TEST_IMAGE := golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
+test-dojo-check:
+	docker run --rm --cap-add DAC_READ_SEARCH -v "$(CURDIR)":/src -w /src -e GOFLAGS=-buildvcs=false \
+		$(DOJO_CHECK_TEST_IMAGE) go test -race -count=1 ./cmd/dojo-check/... ./internal/exam/checks/...
+
+# Needs Docker. Builds the checker image and runs the live forced-command test on it (R73).
+test-checker-image:
+	docker build -f images/checker/Dockerfile -t dojo-checker:local .
+	go test -tags integration -count=1 -v ./images/checker/
+
+# Needs Docker. The content harness (R90) on one exam variant: a throwaway container holds the socket and runs
+# `dojo-runner exam-test` against the real container backend and the checker image. EXAM_ARGS=-write-baseline
+# rewrites the variant's checks/baseline.json. It needs no compose stack, so it runs beside the integration lanes.
+EXAM_VARIANT := internal/catalog/testdata/catalog/exams/support-l1/day-01
+EXAM_ARGS :=
+EXAM_SCOPE := dojo-exam-test
+test-exam-variant:
+	docker build -t dojo-lab:local images/lab
+	docker build -f images/checker/Dockerfile -t dojo-checker:local .
+	@set -e; mkdir -p .tmp; name=$(EXAM_SCOPE)-$$$$; \
+	arch=$$(docker info --format '{{.Architecture}}' | sed 's/x86_64/amd64/; s/aarch64/arm64/'); \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -o .tmp/dojo-runner-exam ./cmd/dojo-runner; \
+	trap '$(call REAP,$(EXAM_SCOPE))' EXIT; trap 'exit 130' INT TERM; \
+	docker create --name $$name --label dojo.scope=$(EXAM_SCOPE) --entrypoint /dojo-runner -e DOJO_ENV=local -e DOJO_SCOPE=$(EXAM_SCOPE) \
+		-v /var/run/docker.sock:/var/run/docker.sock dojo-lab:local exam-test -variant /variant $(EXAM_ARGS) >/dev/null; \
+	docker cp .tmp/dojo-runner-exam $$name:/dojo-runner; docker cp $(EXAM_VARIANT)/. $$name:/variant; \
+	docker start -a $$name; \
+	case "$(EXAM_ARGS)" in *-write-baseline*) docker cp $$name:/variant/checks/baseline.json $(EXAM_VARIANT)/checks/baseline.json;; esac
+
 # Needs Docker. Starts the stack from a clean state, tests it, and always tears it down.
 # -p 1: the packages share one database (the operators table is global), so they run one at a time.
 test-integration:
@@ -94,7 +125,7 @@ test-integration:
 	mail=$$($(COMPOSE) port mailpit 8025 | sed 's/.*://'); \
 	DOJO_S3_PORT=$$s3 DOJO_S3_ACCESS_KEY=$$(sed -n 's/^DOJO_S3_ACCESS_KEY=//p' .env.example) DOJO_S3_SECRET_KEY=$$(sed -n 's/^DOJO_S3_SECRET_KEY=//p' .env.example) \
 	DOJO_ADMIN_URL=http://127.0.0.1:$$admin DOJO_API_URL=http://127.0.0.1:$$port DOJO_EDGE_URL=http://127.0.0.1:$$edge DOJO_FAKE_GITHUB_URL=http://127.0.0.1:$$fake DOJO_FAKE_PUSH_URL=http://127.0.0.1:$$push DOJO_FAKE_GITHUB_GIT_DIR=$(FAKE_GIT_DIR) DOJO_MAILPIT_URL=http://127.0.0.1:$$mail DOJO_COMPOSE_PROJECT=$(IT_PROJECT) \
-		go test -tags integration -count=1 -p 1 -timeout 45m -v -run "$(IT_RUN)" ./internal/server/ ./internal/github/ ./internal/ghread/ ./internal/admin/ ./internal/storage/ ./internal/catalogload/ ./internal/runnerapi/ ./internal/runner/container/ \
+		go test -tags integration -count=1 -p 1 -timeout 75m -v -run "$(IT_RUN)" ./internal/server/ ./internal/github/ ./internal/ghread/ ./internal/admin/ ./internal/storage/ ./internal/catalogload/ ./internal/runnerapi/ ./internal/runner/container/ \
 		|| { rc=$$?; $(COMPOSE) logs --no-color --tail=100 api admin fake-github fake-push mailpit s3 s3-init runner runner-certs; exit $$rc; }
 
 # Starts the stack in the background, then the SPA's Vite dev server (background, its own pid in app/.dev.pid)
