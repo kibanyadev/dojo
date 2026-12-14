@@ -157,6 +157,19 @@ type Event struct {
 	ClientAt      pgtype.Timestamptz
 }
 
+type ExamAppeal struct {
+	ID             pgtype.UUID
+	OrgID          pgtype.UUID
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	AttemptID      pgtype.UUID
+	Reason         string
+	State          string
+	ResolvedBy     pgtype.UUID
+	ResolutionNote pgtype.Text
+	ResolvedAt     pgtype.Timestamptz
+}
+
 type ExamArtifact struct {
 	ID        pgtype.UUID
 	OrgID     pgtype.UUID
@@ -202,6 +215,7 @@ type ExamAttempt struct {
 	RetryAfter        pgtype.Timestamptz
 	VoidedAt          pgtype.Timestamptz
 	LostAt            pgtype.Timestamptz
+	DefendOpenedAt    pgtype.Timestamptz
 }
 
 type ExamAttemptRubric struct {

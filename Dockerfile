@@ -80,6 +80,7 @@ COPY internal/runner ./internal/runner
 COPY internal/runnerapi ./internal/runnerapi
 COPY internal/sshkey ./internal/sshkey
 COPY internal/exam/limits ./internal/exam/limits
+COPY internal/exam/checks ./internal/exam/checks
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/dojo-runner ./cmd/dojo-runner
 
 FROM ${GO_IMAGE} AS build-goose
@@ -149,6 +150,8 @@ FROM ${NODE_IMAGE} AS build-web
 ENV ASTRO_TELEMETRY_DISABLED=1
 ARG PUBLIC_ORIGIN=http://localhost:8080
 ENV PUBLIC_ORIGIN=${PUBLIC_ORIGIN}
+ARG PUBLIC_APP_OPEN=true
+ENV PUBLIC_APP_OPEN=${PUBLIC_APP_OPEN}
 WORKDIR /src
 RUN corepack enable
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.npmrc ./

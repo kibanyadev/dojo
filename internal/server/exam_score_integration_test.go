@@ -4,11 +4,15 @@ package server_test
 
 import (
 	"context"
+	"errors"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kibanyadev/dojo/internal/catalog"
 	"github.com/kibanyadev/dojo/internal/exam/score"
 	"github.com/kibanyadev/dojo/internal/server"
 	"github.com/kibanyadev/dojo/internal/server/repo"
@@ -24,13 +28,20 @@ const scoreRubrics = `{"reply":[{"id":"cause","text":"Names the cause","required
 // scoreSeed makes a submitted attempt of the fixture learner with the given answers and its rubrics.
 func scoreSeed(t *testing.T, l string, answers map[string]string) string {
 	t.Helper()
+	return scoreSeedSnap(t, l, answers, snap)
+}
+
+// scoreSeedSnap is scoreSeed with the variant id and snapshot columns given; the guard forbids changing them later.
+func scoreSeedSnap(t *testing.T, l string, answers map[string]string, snapCols string) string {
+	t.Helper()
 	egReset(t, l)
-	id := egAttempt(t, l, egRun, "'running', now() - interval '2 hours', now() + interval '1 hour', "+snap)
+	id := egAttempt(t, l, egRun, "'running', now() - interval '2 hours', now() + interval '1 hour', "+snapCols)
 	asOwner(t, "INSERT INTO exam_attempt_rubrics (attempt_id, rubrics) VALUES ('"+id+"', '"+scoreRubrics+"'::jsonb) ON CONFLICT (attempt_id) DO UPDATE SET rubrics = EXCLUDED.rubrics")
 	for code, body := range answers {
 		asOwner(t, "INSERT INTO exam_artifacts (org_id, attempt_id, item_code, body) SELECT org_id, id, '"+code+"', '"+body+"' FROM exam_attempts WHERE id = '"+id+"'")
 	}
 	asOwner(t, "UPDATE exam_attempts SET state = 'submitted', submitted_at = now(), submit_reason = 'learner' WHERE id = '"+id+"'")
+	detachedDisk(t, id)
 	return id
 }
 
@@ -259,5 +270,71 @@ func TestExamScoreWorkerIsQuietInTests(t *testing.T) {
 	}
 	if got := dbq(t, "SELECT count(*) FROM exam_attempts WHERE score_next_at IS NOT NULL"); got != "0" {
 		t.Fatalf("score_next_at moved: %s", got)
+	}
+}
+
+type diffDisks struct {
+	ids    []string
+	answer string
+	err    error
+}
+
+func (d *diffDisks) CheckDisk(_ context.Context, id string, _ []byte) ([]byte, error) {
+	d.ids = append(d.ids, id)
+	return []byte(d.answer), d.err
+}
+
+type memBundles struct{ data []byte }
+
+func (m memBundles) Get(context.Context, string, int64) ([]byte, error) { return m.data, nil }
+
+// scoreSeedWithBundle seeds a submitted attempt whose snapshot points at the fixture variant's real bundle and authored questions.
+func scoreSeedWithBundle(t *testing.T, l string) (string, memBundles) {
+	t.Helper()
+	return scoreSeedWithBundleAnswers(t, l, nil)
+}
+
+// scoreSeedWithBundleAnswers is scoreSeedWithBundle with the attempt's saved answers.
+func scoreSeedWithBundleAnswers(t *testing.T, l string, answers map[string]string) (string, memBundles) {
+	t.Helper()
+	b, err := catalog.BuildExamBundle(os.DirFS("../catalog/testdata/catalog"), "support-l1/day-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cols := "'et-role/day-01', '{\"items\":[{\"code\":\"fixes\",\"kind\":\"machine\"},{\"code\":\"reply\",\"kind\":\"rubric\",\"part\":\"ticket\"},{\"code\":\"brief\",\"kind\":\"rubric\",\"part\":\"brief\"}],\"pass_items\":2," +
+		"\"variant\":{\"bundle_key\":\"" + b.Key() + "\",\"bundle_sha256\":\"" + b.SHA256 + "\",\"bundle_bytes\":" + strconv.Itoa(len(b.Data)) + ",\"parts\":{\"ticket\":{\"body\":\"The printer on floor 2\"},\"brief\":{\"body\":\"A vague brief\"}},\"defend\":[\"a\",\"b\",\"c\"]}}'::jsonb"
+	return scoreSeedSnap(t, l, answers, cols), memBundles{data: b.Data}
+}
+
+// R81: the scoring worker's first step writes the questions from the disk's diff, once, and then scores.
+func TestExamScoreWorkerWritesDefendFromTheDiff(t *testing.T) {
+	l := guardsFixture(t)
+	id, bundles := scoreSeedWithBundle(t, l)
+	disks := &diffDisks{answer: `{"version":1,"results":[],"changes":[{"path":"/etc/exam-fixture/printer.conf","kind":"changed","from":2,"to":2}],"duration_ms":4}`}
+	w, _ := scoreWorker(t, score.Standin{})
+	w.Runner, w.Bundles = disks, bundles
+	scoreTick(t, w, 1)
+	if want := []string{"ck-it-" + id}; len(disks.ids) != 1 || disks.ids[0] != want[0] {
+		t.Fatalf("disks read: %v, want %v", disks.ids, want)
+	}
+	if got := dbq(t, "SELECT (defend_opened_at IS NOT NULL)||'|'||(provisional_result IS NOT NULL)||'|'||(SELECT string_agg(position||question, '/' ORDER BY position) FROM exam_defense WHERE attempt_id = a.id) FROM exam_attempts a WHERE id = '"+id+"'"); got !=
+		"true|true|1Why did you change /etc/exam-fixture/printer.conf (line 2)?/2a/3b" {
+		t.Fatalf("defend: %s", got)
+	}
+	scoreTick(t, w, 0)
+	if len(disks.ids) != 1 {
+		t.Fatalf("the disk was read again: %v", disks.ids)
+	}
+}
+
+// A disk that cannot be read leaves the questions to the sweeper's fallback and still scores.
+func TestExamScoreWorkerDefendFailureStillScores(t *testing.T) {
+	l := guardsFixture(t)
+	id, bundles := scoreSeedWithBundle(t, l)
+	w, _ := scoreWorker(t, score.Standin{})
+	w.Runner, w.Bundles = &diffDisks{err: errors.New("runner down")}, bundles
+	scoreTick(t, w, 1)
+	if got := dbq(t, "SELECT (defend_opened_at IS NULL)||'|'||(provisional_result IS NOT NULL)||'|'||score_tries||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id) FROM exam_attempts a WHERE id = '"+id+"'"); got != "true|true|0|0" {
+		t.Fatalf("attempt: %s", got)
 	}
 }

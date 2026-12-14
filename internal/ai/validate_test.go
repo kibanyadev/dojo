@@ -108,7 +108,7 @@ func TestValidateReplyRejects(t *testing.T) {
 		{"note over 200", reply(metFound, `{"id":"next","met":false,"evidence":"","note":"`+strings.Repeat("n", 201)+`"}`)},
 		{"empty next_step with unmet", `{"criteria":[` + metFound + `,` + noNext + `],"next_step":""}`},
 		{"next_step over 300", `{"criteria":[` + metFound + `,` + noNext + `],"next_step":"` + long + `"}`},
-		{"reply over size cap", reply(metFound, noNext) + strings.Repeat(" ", maxReplyBytes)},
+		{"reply over size cap", reply(metFound, noNext) + strings.Repeat(" ", MaxReplyBytes)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

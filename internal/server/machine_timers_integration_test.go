@@ -202,18 +202,60 @@ func TestMachineTimers(t *testing.T) {
 	}
 }
 
-// A timer moves at most the batch it is given, oldest first; the rest wait for the next pass.
+// timersUntil runs passes of the timers until want rows have moved, and returns the rows of each pass. The
+// compose API's own tick selects the same overdue rows FOR UPDATE SKIP LOCKED (its update is nullified by the
+// trigger above, but the lock is held until its transaction ends), so a pass of the test can find them locked and
+// move fewer or none. The rows stay overdue, so a later pass moves them; the wait is bounded.
+func timersUntil(t *testing.T, store *repo.Store, limit, want int) [][]repo.TimerEnding {
+	t.Helper()
+	var passes [][]repo.TimerEnding
+	total := 0
+	deadline := time.Now().Add(10 * time.Second)
+	for total < want {
+		ends, err := store.RunMachineTimers(context.Background(), limit)
+		if err != nil {
+			t.Fatalf("pass %d: %v", len(passes), err)
+		}
+		passes, total = append(passes, ends), total+len(ends)
+		if total < want {
+			if time.Now().After(deadline) {
+				t.Fatalf("timers moved %d of %d rows in 10s (passes %v): the rows stayed locked", total, want, passes)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	return passes
+}
+
+// A timer moves at most the batch it is given, oldest first; the rest wait for the next pass. A pass the API's
+// lock made short is retried, so what is asserted is that no pass ever moves more than the batch, one pass
+// moves exactly the batch (one at a time would never show it), and the rows end up moved once each.
 func TestMachineTimersBatch(t *testing.T) {
 	store := timerStore(t)
 	ids := timerLearners(t, []string{"a", "b", "c"})
 	for _, n := range []string{"a", "b", "c"} {
 		seedTimerRow(t, ids[n], "state, runner_id, instance_id, expires_at", "'ready', gen_random_uuid(), 'inst-b-"+n+"', now() - interval '1 minute'")
 	}
-	for i, want := range []int{2, 1, 0} {
-		ends, err := store.RunMachineTimers(context.Background(), 2)
-		if err != nil || len(ends) != want {
-			t.Fatalf("pass %d moved %d, want %d: %v", i, len(ends), want, err)
+	seen := map[string]bool{}
+	full := false
+	for i, ends := range timersUntil(t, store, 2, 3) {
+		if len(ends) > 2 {
+			t.Fatalf("pass %d moved %d, over the batch of 2", i, len(ends))
 		}
+		full = full || len(ends) == 2
+		for _, e := range ends {
+			id := fmt.Sprint(e.ID.Bytes)
+			if seen[id] {
+				t.Fatalf("row %s moved twice", id)
+			}
+			seen[id] = true
+		}
+	}
+	if !full || len(seen) != 3 {
+		t.Fatalf("no pass moved the batch of 2, or %d rows moved, want 3", len(seen))
+	}
+	if ends, err := store.RunMachineTimers(context.Background(), 2); err != nil || len(ends) != 0 {
+		t.Fatalf("pass after the batches moved %d: %v", len(ends), err)
 	}
 }
 

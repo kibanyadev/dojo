@@ -1,4 +1,16 @@
 {
+  "/etc/exam-fixture/notes.conf": {
+    "type": "file",
+    "mode": "0644",
+    "uid": 0,
+    "gid": 0,
+    "size": 28,
+    "sha256": "101c56d961b5f9918910fc195931eb36d47d02140f59e8a30a4c509b840b1e31",
+    "lines": [
+      "owner=support",
+      "shift=morning"
+    ]
+  },
   "/etc/exam-fixture/printer.conf": {
     "type": "file",
     "mode": "0644",
@@ -6,6 +18,29 @@
     "gid": 0,
     "size": 23,
     "sha256": "474aa9c06efb8919bdb2f1c2b42e29a67a9a93009c248805aac87df0433e5acf",
-    "lines": ["queue=stuck", "driver=old"]
+    "lines": [
+      "queue=stuck",
+      "driver=old"
+    ]
+  },
+  "/etc/exam-fixture/spool.d": {
+    "type": "dir",
+    "mode": "0755",
+    "uid": 0,
+    "gid": 0,
+    "size": 0,
+    "entries": {
+      "queue": {
+        "type": "file",
+        "mode": "0644",
+        "uid": 0,
+        "gid": 0,
+        "size": 7,
+        "sha256": "99003023ab4eea2d78dc1b06777b84c31dfcb0abf30cb77faa93d4e415e92a7c",
+        "lines": [
+          "jobs=3"
+        ]
+      }
+    }
   }
 }

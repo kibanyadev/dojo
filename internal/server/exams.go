@@ -42,6 +42,7 @@ type ExamStore interface {
 	SubmitExam(ctx context.Context, learner pgtype.UUID) error
 	SaveExamDefend(ctx context.Context, learner pgtype.UUID, n int, answer string) (time.Time, error)
 	CloseExamDefendByLearner(ctx context.Context, learner pgtype.UUID, skipped bool) error
+	AppealExam(ctx context.Context, learner, attempt pgtype.UUID, reason string) error
 }
 
 // Exams serves the exam routes of design 3.13. Each answer comes from the session, never from the URL's learner.
@@ -124,21 +125,22 @@ type examCheck struct {
 // examAttemptView is the attempt object (design 3.13). This build draws it up to the parts of a running attempt:
 // defend is null before submit and result is set for the states that carry no detail.
 type examAttemptView struct {
-	ID           string         `json:"id"`
-	Role         string         `json:"role"`
-	RoleTitle    string         `json:"role_title"`
-	State        string         `json:"state"`
-	TestOut      bool           `json:"test_out"`
-	ServerNow    string         `json:"server_now"`
-	TimeFactor   float64        `json:"time_factor"`
-	Clock        examClock      `json:"clock"`
-	Preflight    []examCheck    `json:"preflight,omitempty"`
-	Machine      *examMachine   `json:"machine,omitempty"`
-	Parts        []examPart     `json:"parts,omitempty"`
-	SubmittedAt  *string        `json:"submitted_at"`
-	SubmitReason *string        `json:"submit_reason"`
-	Defend       any            `json:"defend"`
-	Result       map[string]any `json:"result"`
+	ID           string          `json:"id"`
+	Role         string          `json:"role"`
+	RoleTitle    string          `json:"role_title"`
+	State        string          `json:"state"`
+	TestOut      bool            `json:"test_out"`
+	ServerNow    string          `json:"server_now"`
+	TimeFactor   float64         `json:"time_factor"`
+	Clock        examClock       `json:"clock"`
+	Preflight    []examCheck     `json:"preflight,omitempty"`
+	Machine      *examMachine    `json:"machine,omitempty"`
+	Parts        []examPart      `json:"parts,omitempty"`
+	SubmittedAt  *string         `json:"submitted_at"`
+	SubmitReason *string         `json:"submit_reason"`
+	Defend       any             `json:"defend"`
+	Result       map[string]any  `json:"result"`
+	Appeal       *examAppealView `json:"appeal"`
 }
 
 func examAttemptObject(v repo.ExamAttemptView, now time.Time) examAttemptView {
@@ -161,7 +163,9 @@ func examAttemptObject(v repo.ExamAttemptView, now time.Time) examAttemptView {
 	case "published", "appealed":
 		if v.Result != nil {
 			out.Result = examResultObject(v.Result)
+			out.Result["appeal_until"] = appealUntil(v, now)
 		}
+		out.Appeal = examAppealObject(v.Appeal)
 	case "preflight":
 		out.Preflight = examPreflightLines(v)
 	case "grade_pending":

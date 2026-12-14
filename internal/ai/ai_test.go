@@ -122,3 +122,40 @@ func TestReviewRetriesDelimiterWhenBodyContainsIt(t *testing.T) {
 		t.Errorf("delimiter = %q", f.got.Delimiter)
 	}
 }
+
+func TestReviewPerCallInputCap(t *testing.T) {
+	f := &fakeAdapter{reply: RawReply{Text: `{"criteria":[],"next_step":""}`}}
+	body := strings.Repeat("a", 3*MaxInputTokens)
+	req := Request{Prompt: "p", Rubric: testRubric, Body: body, MaxInputTokens: 2 * MaxInputTokens}
+	if _, _, err := Review(context.Background(), f, req); errors.Is(err, ErrInputTooLarge) {
+		t.Fatalf("a larger per-call cap must admit the input, got %v", err)
+	}
+	req.MaxInputTokens = MaxInputTokens / 2
+	req.Body = strings.Repeat("a", 2*MaxInputTokens)
+	if _, _, err := Review(context.Background(), f, req); !errors.Is(err, ErrInputTooLarge) {
+		t.Fatalf("a smaller per-call cap must refuse, got %v", err)
+	}
+}
+
+func TestRequestOutputCapDefaultsAndOverrides(t *testing.T) {
+	if got := (Request{}).OutputCap(); got != MaxOutputTokens {
+		t.Errorf("default output cap = %d", got)
+	}
+	if got := (Request{MaxOutputTokens: 1200}).OutputCap(); got != 1200 {
+		t.Errorf("override output cap = %d", got)
+	}
+}
+
+func TestStandinStopsAtTheOutputCap(t *testing.T) {
+	req := Request{Prompt: "p", Rubric: testRubric, Body: "x", MaxOutputTokens: 10}
+	raw, err := (Standin{}).Review(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw.TokensOut > 10 || EstimateTokens(raw.Text) > 10 {
+		t.Errorf("reply of %d bytes, %d tokens out, over the cap of 10", len(raw.Text), raw.TokensOut)
+	}
+	if _, _, err := Review(context.Background(), Standin{}, req); !errors.Is(err, ErrInvalidReply) {
+		t.Errorf("a reply cut by the cap is invalid, got %v", err)
+	}
+}

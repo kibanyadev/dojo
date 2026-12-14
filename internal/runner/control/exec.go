@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -54,20 +55,32 @@ type Result struct {
 // Exec dials addr (host:port) as root, pins the host key derived for machineID, pipes script to `bash -s` and
 // waits at most timeout. A non-zero exit is a Result, not an error.
 func (c *Client) Exec(ctx context.Context, addr, machineID string, script []byte, timeout time.Duration) (Result, error) {
-	return c.run(ctx, addr, machineID, "bash -s", script, timeout)
+	return c.tailRun(ctx, addr, machineID, "bash -s", script, timeout)
 }
 
-func (c *Client) run(ctx context.Context, addr, machineID, command string, stdin []byte, timeout time.Duration) (Result, error) {
-	hk, err := DeriveHostKey(c.seed, machineID)
+// tailRun runs command with stdout and stderr together in one TailSize tail.
+func (c *Client) tailRun(ctx context.Context, addr, machineID, command string, stdin []byte, timeout time.Duration) (Result, error) {
+	tail := &tailBuffer{max: TailSize}
+	code, d, err := c.run(ctx, addr, machineID, command, stdin, timeout, tail, tail)
 	if err != nil {
 		return Result{}, err
+	}
+	return Result{ExitCode: code, Output: tail.bytes(), Duration: d}, nil
+}
+
+// run pipes stdin to command and returns its exit code once stdout and stderr are written.
+func (c *Client) run(ctx context.Context, addr, machineID, command string, stdin []byte, timeout time.Duration,
+	stdout, stderr io.Writer) (int, time.Duration, error) {
+	hk, err := DeriveHostKey(c.seed, machineID)
+	if err != nil {
+		return 0, 0, err
 	}
 	pub, err := ssh.NewPublicKey(hk.Public().(ed25519.PublicKey))
 	if err != nil {
-		return Result{}, err
+		return 0, 0, err
 	}
 	if timeout <= 0 {
-		return Result{}, errors.New("control: timeout must be positive")
+		return 0, 0, errors.New("control: timeout must be positive")
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -76,7 +89,7 @@ func (c *Client) run(ctx context.Context, addr, machineID, command string, stdin
 	d := net.Dialer{Timeout: c.DialTimeout}
 	nc, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return Result{}, wrapCtx(ctx, fmt.Errorf("control: dial: %w", err))
+		return 0, 0, wrapCtx(ctx, fmt.Errorf("control: dial: %w", err))
 	}
 	// From here to the end of the call, the end of ctx closes the socket: that unblocks the handshake, the
 	// channel open, the exec request, the stdin write and the wait, whatever the server stops answering.
@@ -84,32 +97,31 @@ func (c *Client) run(ctx context.Context, addr, machineID, command string, stdin
 	defer func() { stop(); _ = nc.Close() }()
 	conn, err := c.handshake(ctx, nc, addr, pub)
 	if err != nil {
-		return Result{}, err
+		return 0, 0, err
 	}
 	sess, err := conn.NewSession()
 	if err != nil {
-		return Result{}, wrapCtx(ctx, fmt.Errorf("control: session: %w", err))
+		return 0, 0, wrapCtx(ctx, fmt.Errorf("control: session: %w", err))
 	}
-	tail := &tailBuffer{max: TailSize}
-	sess.Stdout, sess.Stderr = tail, tail
+	sess.Stdout, sess.Stderr = stdout, stderr
 	sess.Stdin = bytes.NewReader(stdin)
 
 	done := make(chan error, 1)
 	go func() { done <- sess.Run(command) }()
 	err = <-done
-	res := Result{Output: tail.bytes(), Duration: time.Since(start)}
+	took := time.Since(start)
 	if ctx.Err() != nil {
-		return Result{}, wrapCtx(ctx, ctx.Err())
+		return 0, 0, wrapCtx(ctx, ctx.Err())
 	}
 	var exit *ssh.ExitError
 	switch {
 	case err == nil:
+		return 0, took, nil
 	case errors.As(err, &exit):
-		res.ExitCode = exit.ExitStatus()
+		return exit.ExitStatus(), took, nil
 	default:
-		return Result{}, wrapCtx(ctx, fmt.Errorf("control: run: %w", err))
+		return 0, 0, wrapCtx(ctx, fmt.Errorf("control: run: %w", err))
 	}
-	return res, nil
 }
 
 func (c *Client) handshake(ctx context.Context, nc net.Conn, addr string, want ssh.PublicKey) (*ssh.Client, error) {

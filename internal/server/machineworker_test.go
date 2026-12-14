@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -21,19 +23,22 @@ type machineLog struct{ calls []string }
 func (m *machineLog) add(s string) { m.calls = append(m.calls, s) }
 
 type fakeMachineStore struct {
-	log      *machineLog
-	leases   []repo.MachineLease
-	moves    []repo.MachineMove
-	advance  bool // what AdvanceMachine reports
-	end      repo.MachineEnd
-	key      string
-	events   []string
-	leaseNs  []int
-	logLease bool
-	sha      string // overrides the bundle hash ItemBundle reports
-	examRef  repo.ExamBundleRef
-	examErr  error
-	failRec  // failure writes, see machinefail_test.go
+	log       *machineLog
+	leases    []repo.MachineLease
+	moves     []repo.MachineMove
+	advance   bool // what AdvanceMachine reports
+	end       repo.MachineEnd
+	key       string
+	events    []string
+	leaseNs   []int
+	logLease  bool
+	sha       string // overrides the bundle hash ItemBundle reports
+	examRef   repo.ExamBundleRef
+	examErr   error
+	detach    bool // what DetachExam reports
+	detachErr error
+	writeErrs map[string]error // ctx.Err() each write saw, by call name
+	failRec                    // failure writes, see machinefail_test.go
 }
 
 func (f *fakeMachineStore) LeaseMachines(_ context.Context, n int) ([]repo.MachineLease, error) {
@@ -51,9 +56,26 @@ func (f *fakeMachineStore) AdvanceMachine(_ context.Context, m repo.MachineMove)
 	f.moves = append(f.moves, m)
 	return f.advance, nil
 }
-func (f *fakeMachineStore) EndMachine(context.Context, repo.MachineLease) (repo.MachineEnd, error) {
+func (f *fakeMachineStore) sawCtx(ctx context.Context, name string) {
+	if f.writeErrs == nil {
+		f.writeErrs = map[string]error{}
+	}
+	f.writeErrs[name] = ctx.Err()
+}
+func (f *fakeMachineStore) LoseCheckingMachine(ctx context.Context, _ repo.MachineLease) (bool, error) {
+	f.log.add("lost")
+	f.sawCtx(ctx, "lost")
+	return true, nil
+}
+func (f *fakeMachineStore) EndMachine(ctx context.Context, _ repo.MachineLease) (repo.MachineEnd, error) {
 	f.log.add("end")
+	f.sawCtx(ctx, "end")
 	return f.end, nil
+}
+func (f *fakeMachineStore) DetachExam(ctx context.Context, _ repo.MachineLease) (bool, error) {
+	f.log.add("detached")
+	f.sawCtx(ctx, "detached")
+	return f.detach, f.detachErr
 }
 func (f *fakeMachineStore) ItemBundle(context.Context, pgtype.UUID, string) (repo.MachineBundle, error) {
 	if f.sha != "" {
@@ -76,6 +98,8 @@ type fakeMachineRunner struct {
 	log      *machineLog
 	exit     int
 	destroy  error
+	detach   error
+	slow     time.Duration // how long Detach and Destroy take
 	keysSent [][]string
 	kinds    []string
 }
@@ -107,12 +131,25 @@ func (f *fakeMachineRunner) Terminal(context.Context, string, int, int) (*websoc
 	return nil, runnerapi.ErrUnavailable
 }
 func (f *fakeMachineRunner) Destroy(context.Context, string) error {
+	time.Sleep(f.slow)
 	f.log.add("destroy")
 	return f.destroy
+}
+func (f *fakeMachineRunner) Detach(context.Context, string) (runnerapi.Disk, error) {
+	time.Sleep(f.slow)
+	f.log.add("detach")
+	return runnerapi.Disk{}, f.detach
 }
 func (f *fakeMachineRunner) Disconnect(context.Context, string) error {
 	f.log.add("disconnect")
 	return nil
+}
+func (f *fakeMachineRunner) DeleteDisk(context.Context, string) error { return nil }
+func (f *fakeMachineRunner) CheckDisk(context.Context, string, []byte) ([]byte, error) {
+	return nil, runnerapi.ErrUnavailable
+}
+func (f *fakeMachineRunner) ListDisks(context.Context) ([]runnerapi.Disk, error) {
+	return nil, nil
 }
 
 type fakeMachineBundles struct {
@@ -301,5 +338,70 @@ func TestMachineWorkerLeasesOneRowPerStep(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("leased %d at once: %v", n, st.leaseNs)
 		}
+	}
+}
+
+// The evidence step (R71): the runner detaches, then one write records it; a gone machine and a failure write nothing.
+func TestMachineWorkerCheckingDetachesThenRecords(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		want    []string
+		moved   int
+		wantErr bool
+	}{
+		{"detached", nil, []string{"detach", "detached"}, 1, false},
+		{"gone ends lost", runnerapi.ErrNotFound, []string{"detach", "destroy", "lost"}, 1, false},
+		{"runner down", runnerapi.ErrUnavailable, []string{"detach"}, 0, true},
+	} {
+		w, st, rn, log, _ := newExamWorker(t, examLease("checking", ""))
+		st.detach, rn.detach = true, tc.err
+		n, err := w.Tick(context.Background())
+		if err != nil || n != tc.moved {
+			t.Fatalf("%s: %d %v", tc.name, n, err)
+		}
+		if !reflect.DeepEqual(log.calls, tc.want) {
+			t.Fatalf("%s: calls %q, want %q", tc.name, log.calls, tc.want)
+		}
+	}
+}
+
+func TestMachineWorkerCheckingWriteFailureKeepsTheLease(t *testing.T) {
+	w, st, _, log, _ := newExamWorker(t, examLease("checking", ""))
+	st.detachErr = errors.New("db down")
+	if n, err := w.Tick(context.Background()); err != nil || n != 0 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if !reflect.DeepEqual(log.calls, []string{"detach", "detached"}) {
+		t.Fatalf("calls %q", log.calls)
+	}
+}
+
+// A runner call may take most of its bound; the write that records it gets a bound of its own (the step's, made
+// before the call, would be spent). Detach and Destroy take longer than machineWriteTimeout here, in fake time.
+func TestMachineWorkerWritesAfterASlowRunnerCall(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lease repo.MachineLease
+		det   error
+		write string
+	}{
+		{"detach", examLease("checking", ""), nil, "detached"},
+		{"stop", examLease("stopping", ""), nil, "end"},
+		{"gone destroy", examLease("checking", ""), runnerapi.ErrNotFound, "lost"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w, st, rn, _, _ := newExamWorker(t, tc.lease)
+				st.detach, rn.detach, rn.slow = true, tc.det, 2*machineWriteTimeout
+				st.end = repo.MachineEnd{Ended: true, State: "destroyed"}
+				if n, err := w.Tick(context.Background()); err != nil || n != 1 {
+					t.Fatalf("tick %d %v", n, err)
+				}
+				if err, ok := st.writeErrs[tc.write]; !ok || err != nil {
+					t.Fatalf("write %q saw ctx error %v (called %v)", tc.write, err, ok)
+				}
+			})
+		})
 	}
 }

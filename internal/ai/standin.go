@@ -48,6 +48,9 @@ func (Standin) Review(_ context.Context, req Request) (RawReply, error) {
 	}
 	b, err := json.Marshal(out)
 	usage.Text = string(b)
+	if limit := req.OutputCap(); EstimateTokens(usage.Text) > limit {
+		usage.Text, usage.TokensOut = usage.Text[:limit*3], limit
+	}
 	return usage, err
 }
 

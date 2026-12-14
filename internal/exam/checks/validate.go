@@ -6,7 +6,9 @@ import (
 	"strings"
 )
 
-func (f *File) validate(is *issues, machineItems []string) {
+// validate checks f against the exam's machine items; a request (machineItems nil, request true)
+// carries no labels, is checked for item codes only, and may hold no checks when it has watch paths (R81).
+func (f *File) validate(is *issues, machineItems []string, request bool) {
 	if n := len(f.Watch); n > MaxWatch {
 		is.add("", "watch", "needs at most %d paths, got %d", MaxWatch, n)
 	}
@@ -20,9 +22,16 @@ func (f *File) validate(is *issues, machineItems []string) {
 			is.add("", field, "%q appears twice", p)
 		}
 		seenWatch[p] = true
+		for _, q := range f.Watch {
+			if strings.HasPrefix(p, q+"/") {
+				is.add("", field, "%q is inside watch path %q (watch paths must not nest)", p, q)
+			}
+		}
 	}
-	if n := len(f.Checks); n < 1 || n > MaxChecks {
-		is.add("", "checks", "needs 1 to %d checks, got %d", MaxChecks, len(f.Checks))
+	switch n := len(f.Checks); {
+	case n == 0 && request && len(f.Watch) > 0:
+	case n < 1 || n > MaxChecks:
+		is.add("", "checks", "needs 1 to %d checks, got %d", MaxChecks, n)
 	}
 	machine := map[string]bool{}
 	for _, c := range machineItems {
@@ -40,10 +49,17 @@ func (f *File) validate(is *issues, machineItems []string) {
 			is.add(id, "id", "appears twice")
 		}
 		ids[id] = true
-		if !machine[c.Item] {
+		switch {
+		case request && !itemRE.MatchString(c.Item):
+			is.add(id, "item", "%q is not an item code", c.Item)
+		case !request && !machine[c.Item]:
 			is.add(id, "item", "%q is not a machine item of exam.yaml", c.Item)
 		}
 		covered[c.Item] = true
+		if request {
+			c.validate(is, id)
+			continue
+		}
 		if l := strings.TrimSpace(c.Label); l == "" || c.Label != l || len([]rune(c.Label)) > maxLabel || hasControl(c.Label) {
 			is.add(id, "label", "needs 1 to %d characters on one line", maxLabel)
 		}
@@ -210,6 +226,9 @@ func (v *User) validate(is *issues, id, f string) {
 		}
 	}
 	checkNames(is, id, f+"groups", v.Groups)
+	if v.Exists != nil && !*v.Exists && (v.Shell != "" || v.Home != "" || v.Groups != nil || v.Locked != nil) {
+		is.add(id, f+"exists", "false takes no other field")
+	}
 }
 
 func (v *Group) validate(is *issues, id, f string) {
@@ -217,6 +236,9 @@ func (v *Group) validate(is *issues, id, f string) {
 		is.add(id, f+"name", "%q is not a group name", v.Name)
 	}
 	checkNames(is, id, f+"members", v.Members)
+	if v.Exists != nil && !*v.Exists && v.Members != nil {
+		is.add(id, f+"exists", "false takes no other field")
+	}
 }
 
 func (v *Unit) validate(is *issues, id, f string) {
@@ -240,6 +262,8 @@ func hasControl(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
-func entryName(n string) bool {
-	return n != "" && n != "." && n != ".." && len(n) <= 255 && !strings.Contains(n, "/") && !hasControl(n)
+func entryName(n string) bool { return entryShape(n) && !hasControl(n) }
+
+func entryShape(n string) bool {
+	return n != "" && n != "." && n != ".." && len(n) <= 255 && !strings.Contains(n, "/")
 }

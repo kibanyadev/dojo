@@ -3,8 +3,11 @@ package score
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/kibanyadev/dojo/internal/ai"
 )
 
 func fixture() Attempt {
@@ -53,6 +56,8 @@ func TestStandinScoresEachItem(t *testing.T) {
 	var doc struct {
 		Criteria []struct {
 			ID       string `json:"id"`
+			Text     string `json:"text"`
+			Required bool   `json:"required"`
 			Met      bool   `json:"met"`
 			Evidence string `json:"evidence"`
 		} `json:"criteria"`
@@ -61,7 +66,8 @@ func TestStandinScoresEachItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(doc.Criteria) != 2 || doc.Criteria[0].ID != "cause" || !doc.Criteria[0].Met || doc.Criteria[0].Evidence != "The CAUSE was the queue." ||
-		doc.Criteria[1].Met || doc.Criteria[1].Evidence != "" {
+		doc.Criteria[1].Met || doc.Criteria[1].Evidence != "" ||
+		doc.Criteria[0].Text != "Names the cause" || !doc.Criteria[0].Required || doc.Criteria[1].Text != "Polite" || doc.Criteria[1].Required {
 		t.Fatalf("criteria: %s", m["reply"].RubricResult)
 	}
 	if m["reply"].InternalOutput != "standin: cause" {
@@ -125,7 +131,7 @@ func TestStandinFailures(t *testing.T) {
 
 func TestStandinAnswerOverTheTokenCapFailsTheItem(t *testing.T) {
 	a := fixture()
-	a.Answers["reply"] = strings.Repeat("cause ", 5000)
+	a.Answers["reply"] = strings.Repeat("cause ", 8000)
 	rs, err := (Standin{}).Score(context.Background(), a)
 	if err != nil {
 		t.Fatalf("a deterministic cap must not fail the score: %v", err)
@@ -140,5 +146,43 @@ func TestStandinHonorsCancel(t *testing.T) {
 	cancel()
 	if _, err := (Standin{}).Score(ctx, fixture()); err == nil {
 		t.Fatal("a canceled context must fail")
+	}
+}
+
+// A 12-criterion rubric met on long lines is a legal reply and must fit the exam output cap.
+func TestStandinLargestRubricFitsTheOutputCap(t *testing.T) {
+	a := fixture()
+	var crit []Criterion
+	var lines []string
+	for i := 0; i < 12; i++ {
+		id := fmt.Sprintf("criterion-%02d", i)
+		crit = append(crit, Criterion{ID: id, Text: "Covers " + id, Required: true})
+		lines = append(lines, id+" "+strings.Repeat("word ", 58))
+	}
+	a.Rubrics["reply"] = crit
+	a.Answers["reply"] = strings.Join(lines, "\n")
+	rs, err := (Standin{}).Score(context.Background(), a)
+	if err != nil {
+		t.Fatalf("a legal reply must not fail the score: %v", err)
+	}
+	if r := byCode(t, rs)["reply"]; !r.Passed {
+		t.Fatalf("reply: %+v", r)
+	}
+}
+
+func TestRubricItemRecordsTheCallAndCopiesTheCriteria(t *testing.T) {
+	var got []string
+	rec := func(u ai.Usage, outcome string) { got = append(got, outcome+"|"+u.Model) }
+	it := Item{Code: "reply", Kind: "rubric", Title: "Reply"}
+	r, err := RubricItem(context.Background(), ai.Standin{}, it, fixture().Rubrics["reply"], "the cause", "x: ", rec)
+	if err != nil || !r.Passed || r.InternalOutput != "x: cause" || len(got) != 1 || !strings.HasPrefix(got[0], "ok|") {
+		t.Fatalf("%+v %v %v", r, err, got)
+	}
+	got = nil
+	if r, err = RubricItem(context.Background(), ai.Standin{}, it, fixture().Rubrics["reply"], "  ", "x: ", rec); err != nil || r.Passed || len(got) != 0 {
+		t.Fatalf("an empty answer makes no call: %+v %v %v", r, err, got)
+	}
+	if !strings.Contains(string(r.RubricResult), `"text":"Names the cause","required":true,"met":false`) {
+		t.Fatalf("criteria of an unanswered item: %s", r.RubricResult)
 	}
 }

@@ -168,9 +168,13 @@ func TestQuotaTimerStopsRunningLab(t *testing.T) {
 		"tie":   seedTimerRow(t, ids["tie"], cols, "'running', gen_random_uuid(), 'inst-q-e', "+past+", "+past),
 	}
 	asOwner(t, "INSERT INTO hosted_sessions (org_id, learner_id, machine_id, started_at) SELECT org_id, learner_id, id, now() - interval '5 minutes' FROM machines WHERE id = '"+row["due"]+"'")
-	ends, err := store.RunMachineTimers(context.Background(), 50)
-	if err != nil || len(ends) != 2 {
-		t.Fatalf("moved %v: %v", ends, err)
+	// The compose API's tick can hold a seeded row locked for a moment, so a pass may move fewer; retry until both moved.
+	var ends []repo.TimerEnding
+	for _, p := range timersUntil(t, store, 50, 2) {
+		ends = append(ends, p...)
+	}
+	if len(ends) != 2 {
+		t.Fatalf("moved %v, want 2", ends)
 	}
 	want := map[string]string{"due": "stopping/quota", "later": "running/", "ready": "ready/", "none": "running/", "tie": "stopping/expired"}
 	for name, w := range want {

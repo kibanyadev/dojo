@@ -54,6 +54,7 @@ type FlagRow struct {
 
 // FlagStore is the A3 data. Set writes the value and its audit row in one transaction.
 type FlagStore interface {
+	SpendReader
 	// List returns every row, registry keys first in registry order, with the last audited change.
 	List(ctx context.Context) ([]FlagRow, error)
 	// Get returns one row, or ErrNotFound.
@@ -62,6 +63,23 @@ type FlagStore interface {
 	// flags.ErrNotEditable, errFlagReason, *FlagStaleError, ErrFlagUnchanged and the flags
 	// bounds and cap errors.
 	Set(ctx context.Context, op Operator, key string, val flags.Value, expected, reason string) error
+	// Teardown counts the kept-evidence rows an operator should look at (R82).
+	Teardown(ctx context.Context) (TeardownCounts, error)
+}
+
+// TeardownCounts is A3's view of teardown_jobs: open rows with five or more tries, and open rows detached more than
+// 21 days ago that are not due (an attempt waiting in review or appeal).
+type TeardownCounts struct{ Stuck, Waiting int }
+
+// Teardown implements FlagStore. The not-due test is the due rule of the teardown worker's lease without its timing.
+func (s PGFlags) Teardown(ctx context.Context) (TeardownCounts, error) {
+	var c TeardownCounts
+	err := s.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE tj.tries >= 5),
+		count(*) FILTER (WHERE tj.detached_at < now() - interval '21 days' AND NOT (tj.attempt_id IS NULL OR ea.state IN ('voided', 'lost')
+			OR (ea.state = 'published' AND ea.published_at + interval '7 days 1 hour' <= now()
+				AND NOT EXISTS (SELECT 1 FROM exam_appeals ap WHERE ap.attempt_id = ea.id AND ap.state = 'open'))))
+		FROM teardown_jobs tj LEFT JOIN exam_attempts ea ON ea.id = tj.attempt_id WHERE tj.done_at IS NULL`).Scan(&c.Stuck, &c.Waiting)
+	return c, err
 }
 
 // PGFlags is the FlagStore over a pgx pool connected as dojo_admin.
@@ -245,14 +263,17 @@ type flagListRow struct {
 	Editable                 bool
 }
 
-var flagsPage = template.Must(template.New("flags").Parse(layoutTemplates + `{{template "head" .}}
+var flagsPage = template.Must(template.New("flags").Parse(layoutTemplates + spendTemplate + `{{template "head" .}}
 <h1>System switches</h1>
-{{if .Notice}}<p class="note" role="status">{{.Notice}}</p>{{end}}
+{{if .Notice}}<p class="note" role="status">{{.Notice}}</p>{{end}}{{template "spend" .}}
 <p class="hint">Every change needs a reason and is logged. Keys not listed as editable arrive with their milestone.</p>
 <table class="card"><thead><tr><th scope="col">Switch</th><th scope="col">Value</th><th scope="col">What it does</th><th scope="col">Last change</th><th scope="col">Action</th></tr></thead><tbody>
 {{range .Rows}}<tr><th scope="row"><code>{{.Key}}</code></th><td><code>{{.Value}}</code></td><td>{{.Effect}}</td><td>{{.Last}}</td>
 <td>{{if .Editable}}<a class="btn" href="/flags/{{.Key}}">Change</a>{{else}}Not editable here{{end}}</td></tr>
 {{end}}</tbody></table>
+<section class="card" aria-labelledby="evidence"><h2 id="evidence">Kept evidence</h2>
+<p>{{.Teardown.Stuck}} disks with 5 or more failed deletions.</p>
+<p>{{.Teardown.Waiting}} disks kept for more than 21 days that are not due (an attempt waiting in review or appeal).</p></section>
 {{template "foot" .}}`))
 
 var flagFormPage = template.Must(template.New("flag").Parse(layoutTemplates + `{{template "head" .}}
@@ -303,7 +324,13 @@ func (u *flagsUI) list(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, lr)
 	}
-	data := map[string]any{"Title": flagsTitle, "CSRF": csrfFrom(r.Context()), "Rows": out}
+	counts, err := u.Flags.Teardown(ctx)
+	if err != nil {
+		slog.Error("teardown counts failed", "route", r.Pattern, "error", oneLine(err))
+		http.Error(w, "lookup failed", http.StatusInternalServerError)
+		return
+	}
+	data := map[string]any{"Title": flagsTitle, "CSRF": csrfFrom(r.Context()), "Rows": out, "Teardown": counts, "Spend": spendFor(ctx, r, u.Flags)}
 	q := r.URL.Query()
 	if v, err := flags.Parse(q.Get("changed"), q.Get("to")); err == nil {
 		data["Notice"] = fmt.Sprintf("Changed %s to %s.", q.Get("changed"), v.JSON())

@@ -19,7 +19,7 @@ jobs:
     if: github.repository == 'kibanyadev/dojo'
     name: API Integration
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     permissions:
       contents: read
 

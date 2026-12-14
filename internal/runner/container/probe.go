@@ -3,6 +3,7 @@ package container
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,7 +31,7 @@ func (b *Backend) Probe(ctx context.Context) (err error) {
 			err = e
 		}
 	}()
-	id, err := b.provision(ctx, name, b.labels("probe", "probe"), writableCgroup, nil)
+	id, err := b.provision(ctx, name, b.labels(strings.TrimPrefix(name, "dojo-m-"), "probe"), writableCgroup, nil)
 	if err != nil {
 		return fmt.Errorf("container: cgroup probe: %w", err)
 	}

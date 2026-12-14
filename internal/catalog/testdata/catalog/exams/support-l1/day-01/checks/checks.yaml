@@ -1,4 +1,4 @@
-watch: [/etc/exam-fixture/printer.conf]
+watch: [/etc/exam-fixture/printer.conf, /etc/exam-fixture/notes.conf, /etc/exam-fixture/spool.d]
 checks:
   - id: queue-ready
     item: fixes
@@ -10,3 +10,8 @@ checks:
     label: "printer.conf kept its owner and mode"
     path: /etc/exam-fixture/printer.conf
     is: {type: file, owner: root, group: root, mode: "0644"}
+  - id: spool-kept
+    item: fixes
+    label: "The spool directory kept its queue file"
+    path: /etc/exam-fixture/spool.d
+    dir: {has: [queue]}

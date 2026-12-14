@@ -40,6 +40,18 @@ var m6aAnswers = map[string]string{
 	"handoff": "The state: the printer is fixed, the disk is still open.\nWatch the disk tonight.",
 }
 
+// m6aWaitDefend waits for the scoring worker to write the defend questions from the attempt's disk (R81): well inside the
+// sweeper's 2-minute fallback, so the fallback did not write them.
+func m6aWaitDefend(t *testing.T, attempt string) {
+	t.Helper()
+	eventually(t, 100*time.Second, "defend questions from the diff", func() bool {
+		return m6aAttempt(t, attempt, "(defend_opened_at IS NOT NULL)::text") == "true"
+	})
+	if got := m6aAttempt(t, attempt, "(defend_opened_at - submitted_at < interval '110 seconds')||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)"); got != "true|3" {
+		t.Fatalf("defend of %s: %s", attempt, got)
+	}
+}
+
 func m6aSQL(s string) string { return strings.ReplaceAll(s, "'", "''") }
 
 // m6aSeedFixtureExam replaces the hand-made exam rows of examUsers with the fixture catalog's Support L1 exam: its parts,
@@ -212,8 +224,17 @@ func m6aMailBody(t *testing.T, addr, subjectPart string) (subject, text string) 
 // track record show it. Bob tests out, never submits: the sweeper submits at the deadline, he skips defend and gets a
 // Not yet with one retry date and E3. Time moves by owner updates; the waits are bounded polls on the workers.
 func TestE2EM6aTheWorkDay(t *testing.T) {
-	// Registered first so it runs last, after every other cleanup: nothing of this test may outlive it.
+	// Registered first so it runs last, after every other cleanup: nothing of this test may outlive it. The detached
+	// disks of the submitted attempts are the one thing that does (R72, R82): the teardown worker deletes them 7 days
+	// after publish, so the test removes them itself through the runner, and anything else still there is a leak.
+	var evidence []string // runner ids whose detached disk the stage below proved is owed
 	t.Cleanup(func() {
+		for _, id := range evidence {
+			if err := (curlRunner{t: t}).DeleteDisk(context.Background(), id); err != nil {
+				t.Errorf("delete the detached disk of %s: %v", id, err)
+			}
+			asOwner(t, "DELETE FROM teardown_jobs WHERE kind = 'disk' AND resource_id = '"+id+"'")
+		}
 		for _, c := range scopeObjects(t, "container") {
 			t.Errorf("container left behind: %s", c)
 			_ = exec.Command("docker", "rm", "-f", c).Run()
@@ -391,7 +412,7 @@ func TestE2EM6aTheWorkDay(t *testing.T) {
 	stage("the sweeper submits bob at the deadline", func(t *testing.T) {
 		asOwner(t, "UPDATE exam_attempts SET deadline = now() - interval '1 second' WHERE id = '"+bobAt+"'")
 		m6aWaitState(t, 60*time.Second, bobAt, "submitted")
-		if got := m6aAttempt(t, bobAt, "submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)"); got != "deadline|3" {
+		if got := m6aAttempt(t, bobAt, "submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)"); got != "deadline|0" {
 			t.Fatalf("bob submitted: %s", got)
 		}
 		waitDestroyed(t, bobMachine, "submitted", bobRunner)
@@ -405,7 +426,7 @@ func TestE2EM6aTheWorkDay(t *testing.T) {
 		if got := out.String()[seen:]; !strings.Contains(got, "Parts with an answer: ") || !strings.Contains(got, "Submitted. Checking your work.") {
 			t.Fatalf("submit output:\n%s", got)
 		}
-		if got := m6aAttempt(t, adaAt, "state||'|'||submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)"); got != "submitted|learner|3" {
+		if got := m6aAttempt(t, adaAt, "state||'|'||submit_reason||'|'||(SELECT count(*) FROM exam_defense WHERE attempt_id = a.id)"); got != "submitted|learner|0" {
 			t.Fatalf("ada submitted: %s", got)
 		}
 		seen = len(out.String())
@@ -417,6 +438,8 @@ func TestE2EM6aTheWorkDay(t *testing.T) {
 	})
 
 	stage("defend is answered by ada and skipped by bob", func(t *testing.T) {
+		m6aWaitDefend(t, adaAt)
+		m6aWaitDefend(t, bobAt)
 		if code, body := defendCode(ada, "1", "The queue was stuck, a new driver would not have cleared it."); code != 200 {
 			t.Fatalf("defend 1: %d %s", code, body)
 		}
@@ -532,11 +555,41 @@ func TestE2EM6aTheWorkDay(t *testing.T) {
 		}
 	})
 
-	stage("nothing is left behind", func(t *testing.T) {
+	stage("nothing is left behind but the detached disks", func(t *testing.T) {
 		if got := dbq(t, "SELECT count(*) FROM machines WHERE state NOT IN ('destroyed')"); got != "0" {
 			t.Fatalf("live machines: %s", dbq(t, "SELECT string_agg(id||':'||state, ',') FROM machines"))
 		}
 		eventually(t, 30*time.Second, "the containers gone", func() bool { return len(scopeObjects(t, "container")) == 0 })
+		// R72, R82: each submitted attempt keeps one detached disk as evidence, owned by an open teardown row.
+		rows := strings.Fields(dbq(t, "SELECT resource_id||'/'||(detached_at IS NOT NULL) FROM teardown_jobs WHERE kind = 'disk' AND done_at IS NULL AND attempt_id IN ('"+adaAt+"', '"+bobAt+"') ORDER BY resource_id"))
+		owned := map[string]bool{}
+		for _, r := range rows {
+			id, detached, _ := strings.Cut(r, "/")
+			if detached != "true" {
+				t.Errorf("teardown row of %s is not detached: %s", id, r)
+			}
+			owned[id], evidence = true, append(evidence, id)
+		}
+		if len(owned) != 2 || !owned[adaRunner] || !owned[bobRunner] {
+			t.Fatalf("open teardown rows %v, want the disks of %s and %s", rows, adaRunner, bobRunner)
+		}
+		if nets := scopeObjects(t, "network"); len(nets) != 0 {
+			t.Errorf("networks left behind: %v", nets)
+		}
+		markers := map[string]bool{}
+		for _, v := range scopeObjects(t, "volume") {
+			id, ok := machineIDOfObject(v)
+			if !ok || !owned[id] {
+				t.Errorf("volume left behind that is no detached disk of this test: %s", v)
+				continue
+			}
+			markers[id] = markers[id] || v == "dojo-m-"+id+"-disk"
+		}
+		for id := range owned {
+			if !markers[id] {
+				t.Errorf("the detached disk of %s has no marker volume", id)
+			}
+		}
 	})
 }
 

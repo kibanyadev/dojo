@@ -21,23 +21,29 @@ import (
 
 // fakeEngine is an in-memory Docker: it keeps the objects it was asked to make and logs every call.
 type fakeEngine struct {
-	mu        sync.Mutex
-	calls     []string
-	nets      []docker.Network
-	vols      map[string]bool
-	volLabels map[string]map[string]string
-	stopErr   error
-	ctrs      map[string]*docker.ContainerInfo
-	specs     []docker.MachineSpec
-	archives  map[string][]byte
-	failNet   []error // returned by successive NetworkCreate calls before one succeeds
-	failStart error
-	exitCode  int // exit code a started container with a Cmd reports
-	removeErr map[string]error
-	onStart   func()        // runs when a container starts, before it is marked running
-	delay     time.Duration // slept in NetworkCreate, so concurrent Creates overlap
-	updates   []updateCall
-	updateErr map[string]error
+	mu              sync.Mutex
+	calls           []string
+	nets            []docker.Network
+	vols            map[string]bool
+	volLabels       map[string]map[string]string
+	stopErr         error
+	ctrs            map[string]*docker.ContainerInfo
+	specs           []docker.MachineSpec
+	checkers        []docker.CheckerSpec
+	probes          map[string]bool // containers created with a Cmd: they run it and exit
+	archives        map[string][]byte
+	failNet         []error // returned by successive NetworkCreate calls before one succeeds
+	failStart       error
+	exitCode        int // exit code a started container with a Cmd reports
+	removeErr       map[string]error
+	onStart         func()        // runs when a container starts, before it is marked running
+	onVolRm         func(string)  // runs at the start of VolumeRemove, outside the fake's lock
+	delay           time.Duration // slept in NetworkCreate, so concurrent Creates overlap
+	updates         []updateCall
+	updateErr       map[string]error
+	volAt           map[string]string // a volume's CreatedAt when it is not the default
+	inspectErrs     []error           // returned by successive ContainerInspect calls before one succeeds
+	stallDisconnect bool              // NetworkDisconnect blocks until its context ends
 }
 
 type updateCall struct {
@@ -53,7 +59,7 @@ func (f *fakeEngine) ContainerUpdate(_ context.Context, id string, u docker.Upda
 }
 
 func newFake() *fakeEngine {
-	return &fakeEngine{vols: map[string]bool{}, volLabels: map[string]map[string]string{}, ctrs: map[string]*docker.ContainerInfo{}, archives: map[string][]byte{}, removeErr: map[string]error{}}
+	return &fakeEngine{vols: map[string]bool{}, volLabels: map[string]map[string]string{}, ctrs: map[string]*docker.ContainerInfo{}, archives: map[string][]byte{}, probes: map[string]bool{}, removeErr: map[string]error{}}
 }
 
 func (f *fakeEngine) log(s string, a ...any) { f.calls = append(f.calls, fmt.Sprintf(s, a...)) }
@@ -89,6 +95,10 @@ func (f *fakeEngine) NetworkConnect(_ context.Context, n, c string) error {
 }
 
 func (f *fakeEngine) NetworkDisconnect(ctx context.Context, n, c string) error {
+	if f.stallDisconnect {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -130,7 +140,7 @@ func (f *fakeEngine) VolumeInspect(_ context.Context, n string) (docker.Volume, 
 	if !f.vols[n] {
 		return docker.Volume{}, &docker.APIError{Status: http.StatusNotFound}
 	}
-	return docker.Volume{Name: n, Labels: f.volLabels[n], CreatedAt: "2026-12-11T09:00:00Z"}, nil
+	return docker.Volume{Name: n, Labels: f.volLabels[n], CreatedAt: f.volCreated(n)}, nil
 }
 
 func (f *fakeEngine) VolumeList(_ context.Context, labels ...string) ([]docker.Volume, error) {
@@ -145,10 +155,17 @@ func (f *fakeEngine) VolumeList(_ context.Context, labels ...string) ([]docker.V
 			match = match && l[k] == v
 		}
 		if match {
-			out = append(out, docker.Volume{Name: n, Labels: l, CreatedAt: "2026-12-11T09:00:00Z"})
+			out = append(out, docker.Volume{Name: n, Labels: l, CreatedAt: f.volCreated(n)})
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeEngine) volCreated(n string) string {
+	if at, ok := f.volAt[n]; ok {
+		return at
+	}
+	return "2026-12-11T09:00:00Z"
 }
 
 func (f *fakeEngine) ContainerStop(_ context.Context, id string) error {
@@ -170,6 +187,9 @@ func (f *fakeEngine) VolumeRemove(ctx context.Context, n string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if f.onVolRm != nil {
+		f.onVolRm(n)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log("vol remove %s", n)
@@ -189,6 +209,18 @@ func (f *fakeEngine) ContainerCreate(_ context.Context, m docker.MachineSpec) (s
 	ci := &docker.ContainerInfo{ID: "cid-" + m.Name, Created: "2026-12-01T10:00:00.123456789Z"}
 	ci.Config.Labels = m.Labels
 	f.ctrs[m.Name] = ci
+	f.probes[m.Name] = m.Cmd != nil
+	return ci.ID, nil
+}
+
+func (f *fakeEngine) CheckerCreate(_ context.Context, s docker.CheckerSpec) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log("checker create %s", s.Name)
+	f.checkers = append(f.checkers, s)
+	ci := &docker.ContainerInfo{ID: "cid-" + s.Name, Created: "2026-12-01T10:00:00.123456789Z"}
+	ci.Config.Labels = s.Labels
+	f.ctrs[s.Name] = ci
 	return ci.ID, nil
 }
 
@@ -215,7 +247,7 @@ func (f *fakeEngine) ContainerStart(_ context.Context, id string) error {
 		if c.ID != id {
 			continue
 		}
-		if f.specs[len(f.specs)-1].Cmd != nil { // a probe runs its command and exits
+		if f.probes[name] { // a probe runs its command and exits
 			c.State.Status, c.State.ExitCode = "exited", f.exitCode
 			continue
 		}
@@ -229,6 +261,11 @@ func (f *fakeEngine) ContainerInspect(_ context.Context, id string) (docker.Cont
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log("ctr inspect %s", id)
+	if len(f.inspectErrs) > 0 {
+		e := f.inspectErrs[0]
+		f.inspectErrs = f.inspectErrs[1:]
+		return docker.ContainerInfo{}, e
+	}
 	if c, ok := f.ctrs[id]; ok {
 		return *c, nil
 	}
@@ -243,6 +280,9 @@ func (f *fakeEngine) ContainerRemove(ctx context.Context, id string) error {
 	defer f.mu.Unlock()
 	f.log("ctr remove %s", id)
 	if _, ok := f.ctrs[id]; ok {
+		if err := f.removeErr["ctr"]; err != nil {
+			return err
+		}
 		delete(f.ctrs, id)
 		return nil
 	}
@@ -254,8 +294,18 @@ func (f *fakeEngine) ContainerList(_ context.Context, labels ...string) ([]docke
 	defer f.mu.Unlock()
 	f.log("ctr list %s", strings.Join(labels, ","))
 	var out []docker.ListedContainer
+next:
 	for name, c := range f.ctrs {
-		l := docker.ListedContainer{ID: c.ID, Names: []string{"/" + name}, Created: 1796119200, State: "running", Labels: c.Config.Labels}
+		for _, want := range labels {
+			if k, v, _ := strings.Cut(want, "="); c.Config.Labels[k] != v {
+				continue next
+			}
+		}
+		created := int64(1796119200)
+		if at, err := time.Parse(time.RFC3339Nano, c.Created); err == nil {
+			created = at.Unix()
+		}
+		l := docker.ListedContainer{ID: c.ID, Names: []string{"/" + name}, Created: created, State: "running", Labels: c.Config.Labels}
 		l.NetworkSettings.Networks = c.NetworkSettings.Networks
 		out = append(out, l)
 	}
@@ -301,6 +351,12 @@ type fakeCtl struct {
 	calls  []execCall
 	writes []writeCall
 	steps  []func(execCall) (control.Result, error)
+	// checks records Check calls; check answers them (default: a one-line answer).
+	checks   []execCall
+	check    func(execCall) (control.CheckResult, error)
+	pings    []string
+	pingErrs []error // returned by successive Pings, then pingErr
+	pingErr  error
 }
 
 func (c *fakeCtl) Exec(_ context.Context, addr, id string, script []byte, timeout time.Duration) (control.Result, error) {
@@ -313,6 +369,29 @@ func (c *fakeCtl) Exec(_ context.Context, addr, id string, script []byte, timeou
 		i = len(c.steps) - 1
 	}
 	return c.steps[i](call)
+}
+
+func (c *fakeCtl) Check(_ context.Context, addr, id string, req []byte, timeout time.Duration) (control.CheckResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	call := execCall{addr, id, string(req), timeout}
+	c.checks = append(c.checks, call)
+	if c.check == nil {
+		return control.CheckResult{Answer: []byte(`{"version":1}`)}, nil
+	}
+	return c.check(call)
+}
+
+func (c *fakeCtl) Ping(_ context.Context, addr, id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pings = append(c.pings, addr+" "+id)
+	if len(c.pingErrs) > 0 {
+		e := c.pingErrs[0]
+		c.pingErrs = c.pingErrs[1:]
+		return e
+	}
+	return c.pingErr
 }
 
 type writeCall struct{ addr, id, path, data string }
@@ -352,8 +431,8 @@ func testKeys(t *testing.T) (ssh.Signer, []byte) {
 func newTestBackend(t *testing.T, e *fakeEngine, c *fakeCtl) *Backend {
 	t.Helper()
 	key, seed := testKeys(t)
-	b, err := New(e, c, Config{Scope: "dojo-it", Image: "dojo-lab:local", Self: "runnerself", ControlKey: key, HostSeed: seed,
-		Poll: time.Millisecond, SSHWait: 200 * time.Millisecond, SystemdWait: time.Second})
+	b, err := New(e, c, Config{Scope: "dojo-it", Image: "dojo-lab:local", CheckerImage: "dojo-checker:local", Self: "runnerself", ControlKey: key, HostSeed: seed,
+		Poll: time.Millisecond, SSHWait: 200 * time.Millisecond, SystemdWait: time.Second, CheckerWait: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

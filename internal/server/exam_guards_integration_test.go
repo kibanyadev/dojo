@@ -308,7 +308,9 @@ func TestExamAttemptGuardLost(t *testing.T) {
 		{"running past the deadline", egRun, "'running', now() - interval '2 hours', now() - interval '1 second', " + snap,
 			[][3]string{{"failed", "lost", "0 seconds"}}, "submitted, not lost"},
 		{"preparing", egPrep, egPrepV, [][3]string{{"failed", "lost", "0 seconds"}}, "cannot move from preparing to lost"},
-		{"submitted", egSub, egSubV, [][3]string{{"failed", "lost", "0 seconds"}}, "cannot move from submitted to lost"},
+		{"submitted, lost machine", egSub, egSubV, [][3]string{{"failed", "lost", "0 seconds"}}, ""},
+		{"grade_pending", "state, started_at, deadline, submitted_at, defend_closed_at, "+snapCols,
+			"'grade_pending', now(), now() + interval '1 hour', now(), now(), " + snap, [][3]string{{"failed", "lost", "0 seconds"}}, "cannot move from grade_pending to lost"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -897,10 +899,13 @@ func TestExamGuardRaces(t *testing.T) {
 		egReset(t, l)
 		id := egAttempt(t, l, egRun, egRunV)
 		egMachine(t, l, id, "failed", "lost", "0 seconds")
+		// With the disk detached a submitted attempt cannot be lost (R78); before the submit the move was refused as well.
+		asOwner(t, "INSERT INTO teardown_jobs (kind, resource_id, attempt_id, detached_at) VALUES ('disk', 'ck-it-race', '"+id+"', now())")
+		t.Cleanup(func() { asOwner(t, "DELETE FROM teardown_jobs WHERE resource_id = 'ck-it-race'") })
 		out, err, waited := egRace(t, "dojo_api", apiPW,
 			"UPDATE exam_attempts SET state = 'submitted', submitted_at = now(), submit_reason = 'learner' WHERE id = '"+id+"'",
 			"dojo_api", apiPW, "UPDATE exam_attempts SET state = 'lost', lost_at = now(), access = 'closed' WHERE id = '"+id+"'")
-		egExpect(t, out, err, "cannot move from submitted to lost")
+		egExpect(t, out, err, "the disk of the attempt is detached")
 		if waited < 1500*time.Millisecond {
 			t.Fatalf("the lost move did not wait for the submit: %v", waited)
 		}

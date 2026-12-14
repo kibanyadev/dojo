@@ -25,13 +25,17 @@ SELECT mark_email_sent(sqlc.arg('id')::uuid)::boolean AS marked;
 -- What E2 and E3 say: the published attempt of this learner, its role, the snapshot's pass count and items.
 -- name: GetExamMailAttempt :one
 SELECT a.state, coalesce(a.result, '')::text AS result, coalesce(a.items_passed, 0)::int AS items_passed,
-       a.retry_after, coalesce(l.time_zone, '')::text AS time_zone, r.title AS role_title,
+       a.retry_after, a.published_at, coalesce(l.time_zone, '')::text AS time_zone, r.title AS role_title, r.slug AS role_slug,
        coalesce((a.def_snapshot->>'pass_items')::int, 0)::int AS pass_items,
        coalesce(a.def_snapshot->'items', '[]'::jsonb)::text AS items
 FROM exam_attempts a
 JOIN learners l ON l.id = a.learner_id
 JOIN roles r ON r.id = a.role_id
 WHERE a.id = @attempt_id AND a.learner_id = @learner_id;
+
+-- The attempt's appeal for the corrected E2: its state and the note the operator wrote.
+-- name: GetExamAppealMail :one
+SELECT state, coalesce(resolution_note, '')::text AS resolution_note FROM exam_appeals WHERE attempt_id = $1;
 
 -- name: ListExamMailResults :many
 SELECT item_code, coalesce(override_passed, passed)::boolean AS passed, learner_summary

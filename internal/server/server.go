@@ -102,6 +102,7 @@ func New(ready Readiness, auth Auth, limits *RateLimits, signin *SignIn, cli *CL
 		mux.HandleFunc("POST "+examsPath+"/current/submit", requireSession(auth.Exams.submit))
 		mux.HandleFunc("PUT "+examsPath+"/current/defend/{n}", requireSession(auth.Exams.saveDefend))
 		mux.HandleFunc("POST "+examsPath+"/current/defend/close", requireSession(auth.Exams.closeDefend))
+		mux.HandleFunc("POST "+examsPath+"/attempts/{id}/appeal", requireSession(auth.Exams.appeal))
 		auth.Exams.termLimit = limits.Terminal
 		mux.HandleFunc("GET "+examTerminalPath, auth.Exams.terminal)
 	}

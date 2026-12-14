@@ -40,6 +40,26 @@ type AttemptRow struct {
 	Submitted     *time.Time
 	RetryAfter    *time.Time
 	ScoringTries  int
+	Published     *time.Time
+	// EvidenceKept is true while the attempt's teardown_jobs row is open: its disk still exists.
+	EvidenceKept bool
+}
+
+// evidenceGrace is R82's window (7 days) plus its hour of grace.
+const evidenceGrace = 7*24*time.Hour + time.Hour
+
+// EvidenceLine is A2's note on the kept disk (R82): the time it goes for a published result, or why it stays.
+func (a AttemptRow) EvidenceLine() string {
+	switch {
+	case !a.EvidenceKept:
+		return ""
+	case a.State == "voided" || a.State == "lost":
+		return "Evidence is being deleted."
+	case a.State == "published" && a.Published != nil:
+		t := a.Published.Add(evidenceGrace)
+		return "Evidence kept until " + moment(&t) + "."
+	}
+	return "Evidence kept until the result and its appeal window end."
 }
 
 // CanVoid is true for any state but voided and lost (R65, R68).
@@ -87,11 +107,12 @@ func (a AttemptRow) SubmittedAt() string { return moment(a.Submitted) }
 func (a AttemptRow) RetryDate() string   { return moment(a.RetryAfter) }
 
 const attemptColumns = `ea.id::text, l.username, r.title, coalesce(ea.variant_id, ''), ea.state, coalesce(ea.result, ''),
-	ea.started_at, ea.submitted_at, ea.retry_after, ea.score_tries`
+	ea.started_at, ea.submitted_at, ea.retry_after, ea.score_tries, ea.published_at,
+	EXISTS (SELECT 1 FROM teardown_jobs tj WHERE tj.attempt_id = ea.id AND tj.done_at IS NULL)`
 
 func scanAttempt(row pgx.Row) (AttemptRow, error) {
 	var a AttemptRow
-	err := row.Scan(&a.ID, &a.Username, &a.Role, &a.Variant, &a.State, &a.Result, &a.Started, &a.Submitted, &a.RetryAfter, &a.ScoringTries)
+	err := row.Scan(&a.ID, &a.Username, &a.Role, &a.Variant, &a.State, &a.Result, &a.Started, &a.Submitted, &a.RetryAfter, &a.ScoringTries, &a.Published, &a.EvidenceKept)
 	return a, err
 }
 

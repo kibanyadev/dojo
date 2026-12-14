@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ExamFrame } from '../../components/ExamFrame';
-import { closeDefend, EXAM_CURRENT_KEY, EXAM_KEY, EXAM_MESSAGES, saveDefend, type ExamAttempt } from '../../lib/exam';
+import { closeDefend, defendOpen, EXAM_CURRENT_KEY, EXAM_KEY, EXAM_MESSAGES, saveDefend, type ExamAttempt } from '../../lib/exam';
 import { defendLeft, hhmm, minutesSeconds } from '../../lib/examClock';
 import { ME_KEY } from '../../lib/me';
 import { useAnswers, type Seed } from '../../lib/useAnswers';
@@ -16,7 +16,7 @@ const save = (code: string, body: string, keepalive: boolean) => saveDefend(Numb
 /** L6 defend (technical-design 3.13, R59): three feedback-only questions for 30 minutes after submit. */
 export function Defend({ role, parts, attempt, receivedAt }: { role: string; parts: string[]; attempt: ExamAttempt; receivedAt: number }) {
   const client = useQueryClient();
-  const defend = attempt.defend!;
+  const defend = defendOpen(attempt)!;
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
@@ -141,5 +141,25 @@ function Question({ n, of, question, answers, readOnly }: { n: number; of: numbe
         {status}
       </span>
     </div>
+  );
+}
+
+/** L6 defend while the questions are still being written from the diff (3.14, R81): the 30 minutes start when they appear. */
+export function DefendPreparing({ role, parts, attempt }: { role: string; parts: string[]; attempt: ExamAttempt }) {
+  return (
+    <ExamFrame role={role} parts={parts} states={parts.map(() => 'done' as const)} clock="submitted" note={'step 2 of 2\ndefend your changes'} leave={false}>
+      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
+        <div className="flex flex-col gap-2">
+          <span className="font-mono text-[13px] text-muted">{attempt.role_title} exam · step 2 of 2</span>
+          <Headline text="Defend the why." />
+        </div>
+        <div className={card}>
+          <p role="status" className="m-0 text-base font-extrabold">
+            Preparing your questions.
+          </p>
+          <p className="m-0 text-sm leading-[1.55] text-fg2">We are reading what you changed to write them. Your 30 minutes to answer start when they appear. You do not need to do anything.</p>
+        </div>
+      </div>
+    </ExamFrame>
   );
 }

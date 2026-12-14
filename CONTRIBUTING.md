@@ -55,13 +55,37 @@ table PR adds its grant rows (allowed and refused) to `grantCases` in `internal/
   so raising it takes slots from hosted labs; `exam_warm_pool_size` (default 0, 0 to 20, at most `max_exam_machines`)
   keeps spare exam machines running so an exam starts fast, and each costs money while it waits;
   `pass_review_required` (default `true`) holds a passing attempt in `grade_pending` until an operator publishes it.
-  Not-yet results publish either way. The operator queue that publishes a held pass arrives with M6b, so on the dev
-  stack run `make flag KEY=pass_review_required VALUE=false` to see a pass published. `min_cli_version` (default
+  Not-yet results publish either way. The operator review queue (A1, below) publishes a held pass, so the dev stack needs
+  no `make flag KEY=pass_review_required VALUE=false` to see one; keep the flag on until the prompt-injection eval set
+  exists (design R83). `exam_spend_alarm_h` (default 1,000, 0 to 100,000, 0 turns it off) is the month's exam machine
+  hours above which A1 and A3 show an alarm; the API also logs `exam_spend_alarm` once per task per UTC day, and it never
+  stops an exam. `min_cli_version` (default
   `"0.0.0"`) is the version `dojo exam check` must meet; it is not on A3 and `make flag` takes only booleans
   and integers, so set it in SQL. `make flag` bypasses the A3 limits, so keep the slot and pool order yourself.
-- The API scores submitted exams with the scorer named by `DOJO_EXAM_SCORER`. The only value is `standin` (also the
-  default, and what compose sets): a deterministic scorer that the API accepts only when `DOJO_ENV=local`. Any other
-  value stops the API at start with an error; the real checker arrives with M6b.
+- The API scores submitted exams with the scorer named by `DOJO_EXAM_SCORER`. `checker` is the default: machine items
+  go through the runner's check on the attempt's evidence disk and rubric items through the review adapter. `standin`
+  (what compose sets, and `compose.it.yaml` pins) is a deterministic scorer that the API accepts only when
+  `DOJO_ENV=local`. Any other value stops the API at start with an error. To score with the checker on the dev stack, set
+  `DOJO_EXAM_SCORER=checker` in `.env`; the integration run still pins `standin`, and the M6b end-to-end test runs the
+  checker scorer in process. While `ai_reviews_enabled` is off the checker scorer waits (it counts no try); the stand-in
+  does not read the flag.
+- The checker (design 3.14) is the one-use `dojo-checker:local` image from `images/checker/Dockerfile`. The
+  `checker-image` compose service only builds it and the runner starts one per check; `docker compose build checker-image`
+  builds it alone. Three make targets need Docker and no compose stack: `make test-dojo-check` runs the `dojo-check` and
+  `internal/exam/checks` tests in a Debian Go image (CI: Go tests), `make test-checker-image` builds the image and runs
+  its forced-command test (CI: `Go: Checker image`), and `make test-exam-variant` runs the content harness
+  (`dojo-runner exam-test -variant DIR [-write-baseline]`, local only) on one exam variant against the real checker.
+  `EXAM_VARIANT=<dir>` picks the variant (default: the fixture `support-l1/day-01`) and `EXAM_ARGS=-write-baseline`
+  rewrites its `checks/baseline.json` after every scenario passes.
+- Exams are reviewed in A1, "Review" in the operator service's navigation (`/review` on `127.0.0.1:8090`; sign in as
+  in `make admin-bootstrap`). It lists attempts waiting in `grade_pending` and open appeals, oldest first. An attempt page
+  shows the answers, rubric criteria and machine checks; an operator can override an item with a note, publish a pass, or
+  resolve an appeal as upheld or overturned with a note the learner reads. An overturn voids a later attempt and sends the
+  corrected E2 mail. Each action is audited, and a stale page is refused with "This attempt changed since you opened it."
+- Submitting an exam now detaches the machine's disk and keeps it as evidence until the appeal window (7 days) ends,
+  and the teardown worker deletes it. A dev database from before M6b's migrations (00045 to 00049) and PRs 10, 12 and 13
+  holds attempts the new code does not expect, and `make down` keeps volumes, so run `docker compose down -v` once
+  after pulling them.
 - The operator service (`cmd/dojo-admin`, code in `internal/admin/`, ADR 0002) is the `admin` compose service,
   published only on `127.0.0.1:8090` and never behind Caddy. It answers only requests whose `Host` is
   `127.0.0.1:8090` (421 otherwise); set `ADMIN_PORT` to move the host port. `make dev` and

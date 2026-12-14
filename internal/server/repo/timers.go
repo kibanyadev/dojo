@@ -39,10 +39,11 @@ const (
 )
 
 // timerStopSQL moves overdue rows that hold or may hold an instance to stopping with their reason; lease_until is freed so the
-// worker destroys them on its next tick. $1 reason, $2 detail (empty is null), $3 batch.
+// worker destroys them on its next tick. $1 reason, $2 detail (empty is null), $3 batch, $4 the learners locked first:
+// leaving ready or running fires close_hosted_session, which queues E4 and takes the learner (#426).
 func timerStopSQL(where string) string {
 	return `WITH due AS (
-    SELECT id FROM machines WHERE kind = 'lab' AND learner_id IS NOT NULL AND ` + where + `
+    SELECT id FROM machines WHERE kind = 'lab' AND learner_id = ANY($4::uuid[]) AND ` + where + `
     ORDER BY created_at, id LIMIT $3 FOR UPDATE SKIP LOCKED)
 UPDATE machines m SET state = 'stopping', end_reason = $1::text, failure_detail = nullif($2::text, ''),
     lease_until = NULL, updated_at = now()
@@ -116,19 +117,42 @@ func (s *Store) RunMachineTimers(ctx context.Context, limit int) ([]TimerEnding,
 	return out, errors.Join(errs...)
 }
 
-// stopExamRows is a stopping timer for exam machines. The rows' attempts are locked first, in id order, and only
-// rows whose attempt was locked are moved: the lock order of every exam transaction is attempt, then machine. An
-// attempt that was preparing goes back to preflight in the same transaction (R50); another state (a running
-// attempt whose machine expired) is left for the sweeper (R68).
+// stopExamRows is a stopping timer for exam machines. The learners of the due rows are locked first (KEY SHARE, in id
+// order), then their attempts in id order, and only rows whose attempt was locked are moved: the lock order of every
+// exam transaction is learner, attempt, machine (#422). An attempt that was preparing goes back to preflight in the
+// same transaction (R50); another state (a running attempt whose machine expired) is left for the sweeper (R68).
 func (s *Store) stopExamRows(ctx context.Context, t machineTimer, limit int) ([]TimerEnding, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	due := `SELECT attempt_id FROM machines WHERE kind = 'exam' AND learner_id IS NOT NULL AND attempt_id IS NOT NULL AND ` + t.stopWhere + `
-    ORDER BY created_at, id LIMIT $1`
-	rows, err := tx.Query(ctx, `SELECT id, state FROM exam_attempts WHERE id IN (`+due+`) ORDER BY id FOR UPDATE`, limit)
+	due, err := tx.Query(ctx, `SELECT learner_id, attempt_id FROM machines WHERE kind = 'exam' AND learner_id IS NOT NULL AND attempt_id IS NOT NULL AND `+t.stopWhere+`
+    ORDER BY created_at, id LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("find due: %w", err)
+	}
+	var dueLearners, dueAttempts []pgtype.UUID
+	for due.Next() {
+		var l, a pgtype.UUID
+		if err := due.Scan(&l, &a); err != nil {
+			due.Close()
+			return nil, fmt.Errorf("find due: %w", err)
+		}
+		dueLearners, dueAttempts = append(dueLearners, l), append(dueAttempts, a)
+	}
+	due.Close()
+	if err := due.Err(); err != nil {
+		return nil, fmt.Errorf("find due: %w", err)
+	}
+	if len(dueAttempts) == 0 {
+		return nil, nil
+	}
+	learners, err := lockLearnersShared(ctx, tx, dueLearners)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT id, state FROM exam_attempts WHERE id = ANY($1::uuid[]) AND learner_id = ANY($2::uuid[]) ORDER BY id FOR UPDATE`, dueAttempts, learners)
 	if err != nil {
 		return nil, fmt.Errorf("lock attempts: %w", err)
 	}
@@ -197,13 +221,42 @@ RETURNING id, learner_id, attempt_id`, t.reason, t.detail, ids)
 	return out, nil
 }
 
+// lockDueLabLearners locks, KEY SHARE in id order, the learners of the lab rows a stopping timer is about to move
+// (lock order: learner, attempt, machine; #426) and returns the ones that still exist.
+func lockDueLabLearners(ctx context.Context, tx pgx.Tx, where string, limit int) ([]pgtype.UUID, error) {
+	rows, err := tx.Query(ctx, `SELECT DISTINCT learner_id FROM (SELECT learner_id FROM machines
+WHERE kind = 'lab' AND learner_id IS NOT NULL AND `+where+` ORDER BY created_at, id LIMIT $1) due`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("find due learners: %w", err)
+	}
+	owners, err := pgx.CollectRows(rows, pgx.RowTo[pgtype.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("find due learners: %w", err)
+	}
+	if len(owners) == 0 {
+		return nil, nil
+	}
+	return lockLearnersShared(ctx, tx, owners)
+}
+
 func (s *Store) runTimer(ctx context.Context, t machineTimer, limit int) ([]TimerEnding, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, t.sql, t.args(limit)...)
+	args := t.args(limit)
+	if t.stopWhere != "" {
+		learners, err := lockDueLabLearners(ctx, tx, t.stopWhere, limit)
+		if err != nil {
+			return nil, err
+		}
+		if len(learners) == 0 {
+			return nil, nil
+		}
+		args = append(args, learners)
+	}
+	rows, err := tx.Query(ctx, t.sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("update: %w", err)
 	}

@@ -125,7 +125,7 @@ func (w *MachineWorker) fail(ctx context.Context, l repo.MachineLease, err error
 	case errors.As(err, &rf) && l.State == "creating":
 		return w.endFailed(wctx, l, "start_failed", runnerCode(rf.err))
 	case errors.As(err, &rf) && l.State == "preparing":
-		return w.restart(ctx, wctx, l, runnerCode(rf.err))
+		return w.restart(ctx, l, runnerCode(rf.err))
 	}
 	return false
 }
@@ -143,12 +143,20 @@ func (w *MachineWorker) endFailed(wctx context.Context, l repo.MachineLease, rea
 // restart is the restart sequence of R3: destroy the old instance and wait for its 204, then one guarded update
 // with a fresh runner_id. With no tries left the row ends start_failed instead (its destroy follows in stopping).
 // A failed destroy marks the row with the code and keeps the lease, so the next lease starts again here.
-func (w *MachineWorker) restart(ctx, wctx context.Context, l repo.MachineLease, code string) bool {
+func (w *MachineWorker) restart(ctx context.Context, l repo.MachineLease, code string) bool {
 	if l.Tries+1 >= repo.MaxMachineTries {
+		wctx, cancel := writeContext(ctx)
+		defer cancel()
 		return w.endFailed(wctx, l, "start_failed", code)
 	}
+	var destroyErr error
 	if l.RunnerID.Valid {
-		if err := w.Runner.Destroy(ctx, uuidText(l.RunnerID)); err != nil {
+		destroyErr = w.Runner.Destroy(ctx, uuidText(l.RunnerID))
+	}
+	wctx, cancel := writeContext(ctx) // after the destroy, which may take its whole bound
+	defer cancel()
+	if l.RunnerID.Valid {
+		if err := destroyErr; err != nil {
 			slog.Error("restart destroy failed", "machine", uuidText(l.ID), "error", err)
 			if _, err := w.Store.MarkMachineFailure(wctx, l, code); err != nil {
 				slog.Error("restart mark was not written", "machine", uuidText(l.ID), "error", err)

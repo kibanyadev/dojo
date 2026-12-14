@@ -29,7 +29,11 @@ type Runner interface {
 	Setup(ctx context.Context, id string, script []byte) (runnerapi.ExecResult, error)
 	SetKeys(ctx context.Context, id string, keys []string) error
 	Destroy(ctx context.Context, id string) error
+	Detach(ctx context.Context, id string) (runnerapi.Disk, error)
 	Disconnect(ctx context.Context, id string) error
+	CheckDisk(ctx context.Context, id string, spec []byte) ([]byte, error)
+	DeleteDisk(ctx context.Context, id string) error
+	ListDisks(ctx context.Context) ([]runnerapi.Disk, error)
 	Sessions(ctx context.Context) ([]runnerapi.Session, error)
 	Terminal(ctx context.Context, id string, cols, rows int) (*websocket.Conn, error)
 }

@@ -57,6 +57,43 @@ func WithAudit(ctx context.Context, db Beginner, op Operator, e AuditEntry, fn f
 	if err := fn(tx); err != nil {
 		return err
 	}
+	if err := insertAudit(ctx, tx, op, e, before, after); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+// WithAuditRows is WithAudit for an action whose audit rows are known only after the call: fn returns
+// them and each is validated and written in the same transaction, so a refused entry rolls fn back.
+func WithAuditRows(ctx context.Context, db Beginner, op Operator, fn func(tx pgx.Tx) ([]AuditEntry, error)) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	entries, err := fn(tx)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		before, after, err := e.validate(op)
+		if err != nil {
+			return err
+		}
+		if err := insertAudit(ctx, tx, op, e, before, after); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+func insertAudit(ctx context.Context, tx pgx.Tx, op Operator, e AuditEntry, before, after []byte) error {
 	var reason *string
 	if e.Reason != "" {
 		reason = &e.Reason
@@ -66,9 +103,6 @@ func WithAudit(ctx context.Context, db Beginner, op Operator, e AuditEntry, fn f
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8)`,
 		op.ID, op.Login, e.Action, e.TargetType, e.TargetID, reason, before, after); err != nil {
 		return fmt.Errorf("audit insert: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
 }
