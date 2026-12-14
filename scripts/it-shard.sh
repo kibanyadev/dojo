@@ -9,6 +9,8 @@
 # Tests are balanced greedily, slowest first, by scripts/it-timings.txt ("<pkg> <test> <seconds>", pkg without
 # ./ or trailing /); a test missing from it counts DEFAULT_SECONDS, so a new test lands in a shard without any edit.
 set -euo pipefail
+# One locale everywhere: a comma decimal (es_ES) changes the timing sums and so the partition.
+export LC_ALL=C
 
 DEFAULT_SECONDS=0.5
 here=$(cd "$(dirname "$0")" && pwd)
