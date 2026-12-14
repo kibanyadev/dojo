@@ -191,14 +191,15 @@ func TestDraftBetweenBudgetIntegration(t *testing.T) {
 func TestWrittenWorkErasureIntegration(t *testing.T) {
 	writingFixture(t)
 	asOwner(t, "INSERT INTO written_work (org_id, learner_id, item_id, draft) SELECT org_id, id, 'foundations/w', 'mine' FROM learners WHERE github_id = 1001")
-	asOwner(t, "INSERT INTO ai_reviews (org_id, learner_id, item_id, submit_count, model, tokens_in, tokens_out, outcome) "+
-		"SELECT org_id, id, 'foundations/w', 1, 'standin', 10, 50, 'ok' FROM learners WHERE github_id = 1001")
+	review := strings.Fields(asOwner(t, "INSERT INTO ai_reviews (org_id, learner_id, item_id, submit_count, model, tokens_in, tokens_out, outcome) "+
+		"SELECT org_id, id, 'foundations/w', 1, 'standin', 10, 50, 'ok' FROM learners WHERE github_id = 1001 RETURNING id"))[0]
 	t.Cleanup(func() { asOwner(t, "DELETE FROM ai_reviews WHERE model = 'standin'") })
 	id := asOwner(t, "SELECT id FROM learners WHERE github_id = 1001")
 	if got := asOwner(t, "SELECT delete_learner('"+id+"')"); got != "t" {
 		t.Fatalf("delete: %q", got)
 	}
-	if got := asOwner(t, "SELECT (SELECT count(*) FROM written_work) || '|' || (SELECT count(*) FROM ai_reviews WHERE model = 'standin' AND learner_id IS NULL)"); got != "0|1" {
+	// Only this test's review row: earlier tests in the same run can leave anonymized standin rows behind.
+	if got := asOwner(t, "SELECT (SELECT count(*) FROM written_work) || '|' || (SELECT count(*) FROM ai_reviews WHERE id = '"+review+"' AND learner_id IS NULL AND tokens_in = 10 AND tokens_out = 50)"); got != "0|1" {
 		t.Fatalf("after delete: %q", got)
 	}
 }

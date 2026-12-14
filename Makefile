@@ -1,4 +1,4 @@
-.PHONY: build verify lint test test-dojo-check test-checker-image test-exam-variant test-integration e2e vuln tools sqlc sqlc-check dev down prune flag admin-bootstrap catalog-load
+.PHONY: build verify lint test test-dojo-check test-checker-image test-exam-variant test-integration test-it-shards e2e vuln tools sqlc sqlc-check dev down prune flag admin-bootstrap catalog-load
 
 # Pinned tool versions, installed into the repo (never a shared bin) so the local gate and CI
 # run exactly the same ones. They are built for this machine; GOOS only changes what they check.
@@ -13,8 +13,31 @@ SQLC := $(TOOLS)/sqlc-$(SQLC_VERSION)
 # The integration stack runs under its own compose project, apart from any other. Each run picks a free host
 # port for the SSH gateway (DOJO_GATEWAY_PORT, design R43), so parallel IT_PROJECT lanes do not collide.
 IT_PROJECT := dojo-it
-# IT_RUN narrows the integration run to the tests matching this regexp (empty runs all).
-IT_RUN :=
+# IT_RUN narrows the integration run to the tests matching this regexp (empty runs all). It reaches the recipe
+# through the environment, so quotes and $ in it are not re-parsed by the shell.
+IT_RUN ?=
+export IT_RUN
+# IT_SET picks the packages: all, server (internal/server alone) or other (the rest). CI runs internal/server as
+# IT_SHARD=<i>/<n> lanes, each with its own stack and IT_PROJECT, and the rest as one lane. IT_SHARD needs IT_SET=server;
+# scripts/it-shard.sh assigns the tests and `make test-it-shards` proves none is lost or doubled.
+IT_SET := all
+IT_SHARD :=
+IT_SHARDS := 4
+IT_TIMEOUT := 75m
+IT_WORKFLOW := .github/workflows/api-tests.yml
+IT_SERVER_PKGS := ./internal/server/
+IT_OTHER_PKGS := ./internal/github/ ./internal/ghread/ ./internal/admin/ ./internal/storage/ ./internal/catalogload/ ./internal/runnerapi/ ./internal/runner/container/
+IT_PKGS := $(IT_SERVER_PKGS) $(IT_OTHER_PKGS)
+# Packages with integration tests that run outside this target: the checker image has its own target; the
+# Docker client test (internal/runner/docker) is not run by any CI job today.
+IT_ELSEWHERE_PKGS := ./images/checker/ ./internal/runner/docker/
+ifeq ($(IT_SET),server)
+IT_PKGS := $(IT_SERVER_PKGS)
+else ifeq ($(IT_SET),other)
+IT_PKGS := $(IT_OTHER_PKGS)
+else ifneq ($(IT_SET),all)
+$(error IT_SET must be all, server or other, not '$(IT_SET)')
+endif
 # The bare repositories the fake GitHub serves commits from; mounted by compose.it.yaml, pushed to by the tests.
 FAKE_GIT_DIR := $(CURDIR)/.tmp/fake-git-$(IT_PROJECT)
 COMPOSE := DOJO_SCOPE=$(IT_PROJECT) DOJO_FAKE_GITHUB_GIT_DIR=$(FAKE_GIT_DIR) EDGE_PORT= FAKE_GITHUB_PORT= FAKE_PUSH_PORT= ADMIN_PORT= DOJO_S3_PORT= MAILPIT_PORT= docker compose -p $(IT_PROJECT) -f compose.yaml -f compose.it.yaml --env-file .env.example
@@ -110,9 +133,19 @@ test-exam-variant:
 # Needs Docker. Starts the stack from a clean state, tests it, and always tears it down.
 # -p 1: the packages share one database (the operators table is global), so they run one at a time.
 test-integration:
+	@if [ -n "$(IT_SHARD)" ]; then \
+		[ "$(IT_SET)" = server ] || { echo "IT_SHARD needs IT_SET=server"; exit 2; }; \
+		[ -z "$$IT_RUN" ] || { echo "IT_SHARD and IT_RUN are exclusive"; exit 2; }; \
+		[ "$(word 2,$(subst /, ,$(IT_SHARD)))" = "$(IT_SHARDS)" ] || { echo "IT_SHARD=$(IT_SHARD) must be <i>/$(IT_SHARDS) (IT_SHARDS)"; exit 2; }; \
+		i="$(word 1,$(subst /, ,$(IT_SHARD)))"; \
+		case "$$i" in ''|*[!0-9]*) echo "IT_SHARD index '$$i' is not a number"; exit 2;; esac; \
+		[ "$$i" -ge 1 ] && [ "$$i" -le $(IT_SHARDS) ] || { echo "IT_SHARD index $$i is outside 1..$(IT_SHARDS)"; exit 2; }; \
+	fi
 	@$(COMPOSE) down -v --remove-orphans; $(call REAP,$(IT_PROJECT))
 	@set -e; trap '$(COMPOSE) down -v --remove-orphans; $(call REAP,$(IT_PROJECT)); rm -rf $(FAKE_GIT_DIR)' EXIT; \
 	rm -rf $(FAKE_GIT_DIR); mkdir -p $(FAKE_GIT_DIR); chmod 755 $(FAKE_GIT_DIR); \
+	run="$$IT_RUN"; \
+	if [ -n "$(IT_SHARD)" ]; then run=$$(scripts/it-shard.sh regex $(IT_SERVER_PKGS) $(subst /, ,$(IT_SHARD))); fi; \
 	$(COMPOSE) --profile jobs build catalog-load; \
 	export DOJO_GATEWAY_PORT=$$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'); \
 	$(COMPOSE) up -d --build --wait; \
@@ -125,8 +158,14 @@ test-integration:
 	mail=$$($(COMPOSE) port mailpit 8025 | sed 's/.*://'); \
 	DOJO_S3_PORT=$$s3 DOJO_S3_ACCESS_KEY=$$(sed -n 's/^DOJO_S3_ACCESS_KEY=//p' .env.example) DOJO_S3_SECRET_KEY=$$(sed -n 's/^DOJO_S3_SECRET_KEY=//p' .env.example) \
 	DOJO_ADMIN_URL=http://127.0.0.1:$$admin DOJO_API_URL=http://127.0.0.1:$$port DOJO_EDGE_URL=http://127.0.0.1:$$edge DOJO_FAKE_GITHUB_URL=http://127.0.0.1:$$fake DOJO_FAKE_PUSH_URL=http://127.0.0.1:$$push DOJO_FAKE_GITHUB_GIT_DIR=$(FAKE_GIT_DIR) DOJO_MAILPIT_URL=http://127.0.0.1:$$mail DOJO_COMPOSE_PROJECT=$(IT_PROJECT) \
-		go test -tags integration -count=1 -p 1 -timeout 75m -v -run "$(IT_RUN)" ./internal/server/ ./internal/github/ ./internal/ghread/ ./internal/admin/ ./internal/storage/ ./internal/catalogload/ ./internal/runnerapi/ ./internal/runner/container/ \
+		go test -tags integration -count=1 -p 1 -timeout $(IT_TIMEOUT) -v -run "$$run" $(IT_PKGS) \
 		|| { rc=$$?; $(COMPOSE) logs --no-color --tail=100 api admin fake-github fake-push mailpit s3 s3-init runner runner-certs; exit $$rc; }
+
+# No Docker needed. Fails when the lanes lose or double a test, or a package with integration tests is not listed.
+test-it-shards:
+	scripts/it-shard.sh packages $(IT_SERVER_PKGS) $(IT_OTHER_PKGS) $(IT_ELSEWHERE_PKGS)
+	scripts/it-shard.sh check $(IT_SERVER_PKGS) $(IT_SHARDS)
+	scripts/it-shard.sh workflow $(IT_WORKFLOW) $(IT_SHARDS)
 
 # Starts the stack in the background, then the SPA's Vite dev server (background, its own pid in app/.dev.pid)
 # and the web dev server in the foreground (Astro detaches when there is no terminal). The web dev

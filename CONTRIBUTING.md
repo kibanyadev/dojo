@@ -29,6 +29,16 @@ table PR adds its grant rows (allowed and refused) to `grantCases` in `internal/
 - `make test-integration` starts that stack as the isolated project `dojo-it` from a clean state, runs
   the tests tagged `integration`, and always removes the containers and volumes afterwards. It uses the
   fixed local values in `.env.example`, so a clean checkout needs no `.env`.
+  CI splits that run into lanes, each with its own stack: `internal/server` in four shards
+  (`make test-integration IT_SET=server IT_SHARD=2/4 IT_PROJECT=dojo-it-server2`) and every other package in
+  one (`IT_SET=other`). `scripts/it-shard.sh` lists the package's tests and assigns each to a shard, slowest
+  first, from `scripts/it-timings.txt`; a test missing there counts as 0.5 s, so a new test needs no edit and is
+  never skipped. `make test-it-shards` (no Docker; CI runs it in `API Integration (checks)`) fails if a test is
+  lost or doubled, if the workflow lanes are not exactly shards 1..`IT_SHARDS` plus `other`, or if a package with
+  integration tests is not listed in the Makefile. The `API Integration` check waits for all lanes. When the shard
+  times drift apart, refresh the timings from a full verbose run:
+  `make test-integration 2>&1 | tee it.log; scripts/it-shard.sh timings < it.log > it-timings.new`, then move
+  `it-timings.new` over `scripts/it-timings.txt` once the run passed and the file is not empty.
 - `make prune` runs the nightly job (`db/jobs/nightly.sql`: telemetry and audit retention) once against the dev stack, as the
   migration role; the AWS schedule comes in M0b.
 - `make dev` is the everyday loop: it starts the stack in the background (`docker compose up`, project
