@@ -15,11 +15,11 @@ concurrency:
 permissions: {}
 
 jobs:
-  api-tests:
+  checks:
     if: github.repository == 'kibanyadev/dojo'
-    name: API Integration
+    name: API Integration (checks)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 15
     permissions:
       contents: read
 
@@ -59,5 +59,103 @@ jobs:
       - name: Check generated sqlc code is up to date
         run: make sqlc-check
 
+      - name: Check the integration shards lose and double no test
+        run: make test-it-shards
+
+  shards:
+    if: github.repository == 'kibanyadev/dojo'
+    name: API Integration (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: server 1/4
+            set: server
+            shard: 1/4
+            project: dojo-it-server1
+          - name: server 2/4
+            set: server
+            shard: 2/4
+            project: dojo-it-server2
+          - name: server 3/4
+            set: server
+            shard: 3/4
+            project: dojo-it-server3
+          - name: server 4/4
+            set: server
+            shard: 4/4
+            project: dojo-it-server4
+          - name: other
+            set: other
+            shard: ''
+            project: dojo-it-other
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            proxy.golang.org:443
+            sum.golang.org:443
+            storage.googleapis.com:443
+            registry-1.docker.io:443
+            auth.docker.io:443
+            production.cloudflare.docker.com:443
+            production.cloudfront.docker.com:443
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+            registry.npmjs.org:443
+            dl-cdn.alpinelinux.org:443
+            archive.ubuntu.com:80
+            security.ubuntu.com:80
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
       - name: Run integration tests
-        run: make test-integration
+        env:
+          IT_SET: ${{ matrix.set }}
+          IT_SHARD: ${{ matrix.shard }}
+          IT_PROJECT: ${{ matrix.project }}
+        run: make test-integration IT_SET="$IT_SET" IT_SHARD="$IT_SHARD" IT_PROJECT="$IT_PROJECT" IT_TIMEOUT=35m
+
+  api-tests:
+    if: ${{ always() && github.repository == 'kibanyadev/dojo' }}
+    name: API Integration
+    needs: [checks, shards]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+
+      - name: Require every lane to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "lane results: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || exit 1
+          done
