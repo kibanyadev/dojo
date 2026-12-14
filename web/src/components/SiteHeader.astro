@@ -1,5 +1,6 @@
 ---
 import Logo from './Logo.astro';
+import AppCta from './AppCta.astro';
 
 const nav = [
   { href: '/how-it-works', label: 'How it works' },
@@ -19,13 +20,15 @@ const nav = [
   </nav>
 
   <div class="flex items-center gap-1">
-    <a
+    <AppCta
       href="/app/signin"
-      class="hidden h-10 items-center gap-2 rounded-[10px] bg-fg px-4 text-sm font-semibold text-bg no-underline md:inline-flex"
+      label="Sign in"
+      class="hidden h-10 items-center gap-2 rounded-[10px] px-4 text-sm font-semibold no-underline md:inline-flex"
+      openClass="bg-fg text-bg"
     >
       <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" class="fill-current"><path d="M12 .5a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.3.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.5 11.5 0 0 0 12 .5z"></path></svg>
       Sign in
-    </a>
+    </AppCta>
 
     <details class="group md:hidden">
       <summary
@@ -41,13 +44,15 @@ const nav = [
         {nav.map((n) => (
           <a href={n.href} class="flex min-h-11 items-center rounded-[10px] px-3 text-[15px] font-medium text-fg2 no-underline">{n.label}</a>
         ))}
-        <a
+        <AppCta
           href="/app/signin"
-          class="mt-1 inline-flex h-11 items-center justify-center gap-2 rounded-[10px] bg-fg px-4 text-sm font-semibold text-bg no-underline"
+          label="Sign in"
+          class="mt-1 inline-flex h-11 items-center justify-center gap-2 rounded-[10px] px-4 text-sm font-semibold no-underline"
+          openClass="bg-fg text-bg"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" class="fill-current"><path d="M12 .5a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.3.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.5 11.5 0 0 0 12 .5z"></path></svg>
           Sign in
-        </a>
+        </AppCta>
       </div>
     </details>
   </div>

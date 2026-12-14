@@ -1,0 +1,24 @@
+---
+import { PUBLIC_APP_OPEN } from 'astro:env/client';
+
+interface Props {
+  href: string;
+  label: string;
+  class?: string;
+  openClass?: string;
+}
+
+const { href, label, class: shape = '', openClass = '' } = Astro.props;
+---
+
+{
+  PUBLIC_APP_OPEN ? (
+    <a href={href} class={`${shape} ${openClass}`}>
+      <slot />
+    </a>
+  ) : (
+    <span class={`${shape} cursor-default border border-line bg-surface2 text-fg2`}>
+      <span class="sr-only">{label}: </span>Coming soon
+    </span>
+  )
+}

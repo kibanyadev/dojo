@@ -1,5 +1,6 @@
 ---
 import Public from '../layouts/Public.astro';
+import AppCta from '../components/AppCta.astro';
 
 type State = 'open' | 'later' | 'soon';
 interface Node {
@@ -188,7 +189,7 @@ const tick = 'inline-flex size-5 flex-none items-center justify-center rounded-f
       <p class="m-0 text-sm leading-[1.55] text-fg2">Paths branch where the jobs split. Switch any time: a role you passed counts on every path that goes through it. Data comes later, when someone who does the job daily builds it with us.</p>
       <div class="flex flex-wrap items-center gap-3">
         <span class="inline-flex h-[26px] items-center rounded-md bg-oksoft px-2.5 text-xs font-bold whitespace-nowrap text-ok">Open now: Systems and DevOps</span>
-        <a href="/app/start" class={`${btn} bg-accent text-accentfg`}>Start this path</a>
+        <AppCta href="/app/start" label="Start this path" class={btn} openClass="bg-accent text-accentfg">Start this path</AppCta>
       </div>
     </section>
 
@@ -262,7 +263,7 @@ const tick = 'inline-flex size-5 flex-none items-center justify-center rounded-f
     </div>
 
     <div class="flex flex-wrap items-center gap-3 md:justify-center">
-      <a href="/app/start" class={`${btn} bg-accent text-accentfg`}>Pick your path</a>
+      <AppCta href="/app/start" label="Pick your path" class={btn} openClass="bg-accent text-accentfg">Pick your path</AppCta>
       <a href="/how-it-works" class={`${btn} border border-line bg-surface text-fg`}>See a work day</a>
     </div>
   </main>
