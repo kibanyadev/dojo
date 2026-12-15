@@ -2,15 +2,17 @@ package admin
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"html/template"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,14 +27,12 @@ const (
 	startPath    = "/auth/github/start"
 	callbackPath = "/auth/github/callback"
 
-	// oauthCookie is the pre-session cookie that keys the server-side OAuth state. It must be Lax:
+	// oauthCookie is the pre-session cookie that carries the signed OAuth state. It must be Lax:
 	// GitHub's redirect back is a cross-site navigation.
 	oauthCookie = "dojo_admin_oauth"
 	oauthPath   = "/auth/github"
 	stateTTL    = 5 * time.Minute
-	// maxPending bounds the in-memory state table; past it a start is refused, never evicting a live flow.
-	// A local client sending no Sec-Fetch-Site can fill it and block sign-in for up to the 5-minute TTL;
-	// accepted, since only the loopback port-forward reaches the service.
+	// maxPending bounds the consumed-flow set; a start keeps no server state, so a flood cannot block sign-in.
 	maxPending = 1000
 )
 
@@ -71,7 +71,10 @@ var defaultBackoff = []time.Duration{200 * time.Millisecond, 600 * time.Millisec
 // signIn runs the operator OAuth flow (design 3.7).
 type signIn struct {
 	Deps
-	pending pending
+	keyOnce  sync.Once
+	key      []byte
+	mu       sync.Mutex
+	consumed map[string]time.Time
 }
 
 func (s *signIn) now() time.Time {
@@ -119,20 +122,15 @@ func (s *signIn) start(w http.ResponseWriter, r *http.Request) {
 		toSignin(w, r, "state_check")
 		return
 	}
-	key, err1 := randToken()
 	state, err2 := randToken()
 	verifier, challenge, err3 := github.NewPKCE()
+	value, err1 := s.seal(pendingState{state: state, verifier: verifier, expires: s.now().Add(stateTTL)})
 	if err1 != nil || err2 != nil || err3 != nil {
 		slog.Error("operator sign-in start: no randomness")
 		toSignin(w, r, "server_error")
 		return
 	}
-	if !s.pending.put(hashHex(key), pendingState{state: state, verifier: verifier, expires: s.now().Add(stateTTL)}, s.now()) {
-		slog.Warn("operator sign-in start: too many pending flows")
-		toSignin(w, r, "server_error")
-		return
-	}
-	http.SetCookie(w, s.oauthCookieFor(key, int(stateTTL.Seconds())))
+	http.SetCookie(w, s.oauthCookieFor(value, int(stateTTL.Seconds())))
 	http.Redirect(w, r, s.GitHub.AuthorizeURL(state, challenge, redirectURI), http.StatusSeeOther)
 }
 
@@ -148,7 +146,7 @@ func (s *signIn) callback(w http.ResponseWriter, r *http.Request) {
 	var st pendingState
 	ok := false
 	if c, err := r.Cookie(oauthCookie); err == nil {
-		st, ok = s.pending.take(hashHex(c.Value), s.now()) // one use: gone whatever follows
+		st, ok = s.open(c.Value) // one use: gone whatever follows
 	}
 	http.SetCookie(w, s.oauthCookieFor("", -1))
 	if !ok || subtle.ConstantTimeCompare([]byte(st.state), []byte(q.Get("state"))) != 1 {
@@ -251,41 +249,94 @@ type pendingState struct {
 	expires         time.Time
 }
 
-// pending is the server-side OAuth state, in memory: the service runs as one task (desired count
-// 1), and a restart only costs the operator a second click.
-type pending struct {
-	mu sync.Mutex
-	m  map[string]pendingState
+// seal signs the flow into the cookie value: the service keeps nothing per start, so an unauthenticated
+// flood of starts cannot fill a table and block the operator. The key lives in memory; a restart only
+// costs the operator a second click.
+func (s *signIn) seal(st pendingState) (string, error) {
+	if err := s.loadKey(); err != nil {
+		return "", err
+	}
+	payload := st.state + "." + st.verifier + "." + strconv.FormatInt(st.expires.Unix(), 10)
+	enc := base64.RawURLEncoding.EncodeToString([]byte(payload))
+	return enc + "." + s.mac(enc), nil
 }
 
-// put stores st under key and reports false when the table is full of live flows.
-func (p *pending) put(key string, st pendingState, now time.Time) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.m == nil {
-		p.m = map[string]pendingState{}
+func (s *signIn) loadKey() error {
+	var err error
+	s.keyOnce.Do(func() {
+		k := make([]byte, 32)
+		if _, err = rand.Read(k); err == nil {
+			s.key = k
+		}
+	})
+	if err == nil && s.key == nil {
+		err = errors.New("no signing key")
 	}
-	if len(p.m) >= maxPending {
-		for k, v := range p.m {
-			if !v.expires.After(now) {
-				delete(p.m, k)
+	return err
+}
+
+func (s *signIn) mac(enc string) string {
+	m := hmac.New(sha256.New, s.key)
+	m.Write([]byte(enc))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+// open verifies and decodes a cookie value and burns it; false when forged, expired or already used.
+func (s *signIn) open(value string) (pendingState, bool) {
+	if s.loadKey() != nil {
+		return pendingState{}, false
+	}
+	enc, sig, ok := strings.Cut(value, ".")
+	if !ok || subtle.ConstantTimeCompare([]byte(sig), []byte(s.mac(enc))) != 1 {
+		return pendingState{}, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(enc)
+	parts := strings.Split(string(raw), ".")
+	if err != nil || len(parts) != 3 {
+		return pendingState{}, false
+	}
+	unix, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		return pendingState{}, false
+	}
+	now := s.now()
+	st := pendingState{state: parts[0], verifier: parts[1], expires: time.Unix(unix, 0)}
+	return st, st.expires.After(now) && s.consume(sig, st.expires, now)
+}
+
+// consume records a flow as used and reports false when it already was. The set only holds flows a
+// callback presented, and is capped: past the cap the oldest entries go, which can reopen a replay
+// of an old cookie but never refuses a sign-in.
+func (s *signIn) consume(id string, expires, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.consumed == nil {
+		s.consumed = map[string]time.Time{}
+	}
+	if _, used := s.consumed[id]; used {
+		return false
+	}
+	if len(s.consumed) >= maxPending {
+		var oldest string
+		for k, v := range s.consumed {
+			if !v.After(now) {
+				delete(s.consumed, k)
+			} else if oldest == "" || v.Before(s.consumed[oldest]) {
+				oldest = k
 			}
 		}
-		if len(p.m) >= maxPending {
-			return false
+		if len(s.consumed) >= maxPending {
+			delete(s.consumed, oldest)
 		}
 	}
-	p.m[key] = st
+	s.consumed[id] = expires
 	return true
 }
 
-// take removes and returns the state under key, and reports false when it is absent or expired.
-func (p *pending) take(key string, now time.Time) (pendingState, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	st, ok := p.m[key]
-	delete(p.m, key)
-	return st, ok && st.expires.After(now)
+func (s *signIn) consumedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.consumed)
 }
 
 func randToken() (string, error) {
@@ -300,5 +351,3 @@ func hashToken(token string) []byte {
 	h := sha256.Sum256([]byte(token))
 	return h[:]
 }
-
-func hashHex(token string) string { return hex.EncodeToString(hashToken(token)) }

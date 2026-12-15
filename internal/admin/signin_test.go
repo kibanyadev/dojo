@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -414,17 +415,41 @@ func TestCallbackStateChecks(t *testing.T) {
 	})
 }
 
-func TestPendingTableIsBounded(t *testing.T) {
+func TestStartFloodCannotBlockSignIn(t *testing.T) {
 	e := newEnv(t)
-	for range maxPending {
-		e.start()
+	c, state := e.start()
+	for range 3 * maxPending {
+		rec := e.do(http.MethodPost, startPath)
+		if rec.Header().Get("Location") == "/signin?error=server_error" {
+			t.Fatal("a start was refused")
+		}
 	}
-	rec := e.do(http.MethodPost, startPath)
-	if rec.Header().Get("Location") != "/signin?error=server_error" {
-		t.Fatalf("a full table accepted a start: %q", rec.Header().Get("Location"))
+	wantRedirect(t, e.callback(c, state, ""), "/")
+}
+
+func TestCookieTamperIsRefused(t *testing.T) {
+	e := newEnv(t)
+	c, state := e.start()
+	bad := *c
+	last := "A"
+	if strings.HasSuffix(c.Value, "A") {
+		last = "B"
 	}
-	e.advance(stateTTL + time.Second)
-	e.start() // expired flows make room
+	bad.Value = c.Value[:len(c.Value)-1] + last
+	wantRedirect(t, e.callback(&bad, state, ""), "/signin?error=state_check")
+	other := newEnv(t) // another process key
+	wantRedirect(t, other.callback(c, state, ""), "/signin?error=state_check")
+}
+
+func TestConsumedSetIsBounded(t *testing.T) {
+	var s signIn
+	now := time.Now()
+	for i := range 3 * maxPending {
+		s.consume(strconv.Itoa(i), now.Add(stateTTL), now)
+	}
+	if n := s.consumedCount(); n > maxPending {
+		t.Fatalf("consumed set grew to %d", n)
+	}
 }
 
 func signedIn(t *testing.T, e *env) *http.Cookie {
