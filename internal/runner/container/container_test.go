@@ -7,6 +7,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -671,6 +674,96 @@ func TestCleanupSurvivesACancelledCall(t *testing.T) {
 	}
 }
 
+func TestLimitsBound(t *testing.T) {
+	tests := []struct {
+		name    string
+		exit    int
+		want    bool
+		wantErr string
+	}{
+		{"write refused (nsdelegate)", limitsBoundExit, true, ""},
+		{"write accepted", limitsWritableExit, false, ""},
+		{"pids.max missing", limitsMissingExit, false, "no readable"},
+		{"old unknown-failure code", 21, false, "exited 21"},
+		{"shell not found", 127, false, "exited 127"},
+		{"killed", 137, false, "exited 137"},
+		{"old not-bound code", 1, false, "exited 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newFake()
+			e.exitCode = tt.exit
+			b := newTestBackend(t, e, okCtl())
+			got, err := b.LimitsBound(context.Background())
+			if got != tt.want || (tt.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("LimitsBound = %v, %v, want %v, %q", got, err, tt.want, tt.wantErr)
+			}
+			if len(e.nets) != 0 || len(e.vols) != 0 || len(e.ctrs) != 0 {
+				t.Fatalf("the check left objects: %v %v %v", e.nets, e.vols, e.ctrs)
+			}
+			if c := e.specs[0].Cmd; len(c) != 3 || c[2] != limitsScript {
+				t.Fatalf("cmd = %v", c)
+			}
+		})
+	}
+}
+
+// TestLimitsScript runs the real script against a directory standing in for /sys/fs/cgroup.
+func TestLimitsScript(t *testing.T) {
+	run := func(t *testing.T, dir string) int {
+		t.Helper()
+		err := exec.Command("sh", "-c", limitsScript, "sh", dir).Run()
+		if err == nil {
+			return 0
+		}
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			t.Fatal(err)
+		}
+		return ee.ExitCode()
+	}
+	t.Run("file missing", func(t *testing.T) {
+		if got := run(t, t.TempDir()); got != limitsMissingExit {
+			t.Fatalf("exit = %d, want %d", got, limitsMissingExit)
+		}
+	})
+	t.Run("non-numeric control", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "pids.max"), []byte("max\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := run(t, dir); got != limitsMissingExit {
+			t.Fatalf("exit = %d, want %d", got, limitsMissingExit)
+		}
+	})
+	t.Run("write permitted restores the value", func(t *testing.T) {
+		dir := t.TempDir()
+		f := filepath.Join(dir, "pids.max")
+		if err := os.WriteFile(f, []byte("512\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := run(t, dir); got != limitsWritableExit {
+			t.Fatalf("exit = %d, want %d", got, limitsWritableExit)
+		}
+		if b, _ := os.ReadFile(f); strings.TrimSpace(string(b)) != "512" {
+			t.Fatalf("pids.max = %q, want 512 restored", b)
+		}
+	})
+	t.Run("write refused", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores file modes")
+		}
+		dir := t.TempDir()
+		f := filepath.Join(dir, "pids.max")
+		if err := os.WriteFile(f, []byte("512\n"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		if got := run(t, dir); got != limitsBoundExit {
+			t.Fatalf("exit = %d, want %d", got, limitsBoundExit)
+		}
+	})
+}
+
 func TestProbeCleanupSurvivesACancelledCall(t *testing.T) {
 	e := newFake()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -854,7 +947,7 @@ func TestReapplyLimits(t *testing.T) {
 	if err := b.ReapplyLimits(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	want := docker.Update{Memory: 1 << 30, PidsLimit: 512}
+	want := docker.Update{Memory: 1 << 30, PidsLimit: 512, NanoCPUs: 1e9}
 	if len(e.updates) != 1 || e.updates[0].id != "cid-dojo-m-"+id.String() || e.updates[0].u != want {
 		t.Fatalf("updates = %+v", e.updates)
 	}

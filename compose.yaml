@@ -366,6 +366,9 @@ services:
       DOJO_ENV: local
       # The label machine objects carry, so `make down` and the test run reap only this project's.
       DOJO_SCOPE: ${DOJO_SCOPE:-dojo}
+      # true makes the runner refuse to start when the host lets root inside a machine lift its own limits (R18).
+      # Unset locally (Docker Desktop has no nsdelegate); set it on any host that serves real learners.
+      DOJO_RUNNER_REQUIRE_BOUND_LIMITS: ${DOJO_RUNNER_REQUIRE_BOUND_LIMITS:-false}
     volumes:
       - runner-secrets:/run/dojo-runner:ro
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
