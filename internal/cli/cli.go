@@ -431,7 +431,7 @@ func (a *App) localHint() error {
 		fmt.Fprintln(a.Out, "No more hints. Read the man pages and try a different angle.")
 		return nil
 	}
-	fmt.Fprintf(a.Out, "Hint %d/%d: %s\n", st.HintsShown+1, len(k.Hints), k.Hints[st.HintsShown])
+	fmt.Fprintf(a.Out, "Hint %d/%d: %s\n", st.HintsShown+1, len(k.Hints), safeText(k.Hints[st.HintsShown]))
 	st.HintsShown++
 	return a.save(st)
 }
@@ -563,7 +563,7 @@ func (a *App) check(ctx context.Context, backend lab.Backend, quick bool, repo s
 	if err := a.save(st); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Out, "\nTicket passed: %s.\n", k.Title)
+	fmt.Fprintf(a.Out, "\nTicket passed: %s.\n", printable(k.Title))
 	a.passCommit(ctx, st, k, eventID, out)
 	return nil
 }
@@ -634,9 +634,9 @@ func (a *App) doctor(ctx context.Context) error {
 	results = append(results, a.mcpCheck())
 	marks := map[doctor.Status]string{doctor.OK: "✓", doctor.Warn: "!", doctor.Fail: "✗", doctor.Unknown: "?"}
 	for _, r := range results {
-		fmt.Fprintf(a.Out, "  %s %s\n", marks[r.Status], r.Text)
+		fmt.Fprintf(a.Out, "  %s %s\n", marks[r.Status], printable(r.Text))
 		if r.Fix != "" && r.Status != doctor.OK {
-			fmt.Fprintf(a.Out, "      -> %s\n", strings.ReplaceAll(r.Fix, "\n", "\n         "))
+			fmt.Fprintf(a.Out, "      -> %s\n", strings.ReplaceAll(safeText(r.Fix), "\n", "\n         "))
 		}
 	}
 	printSkipped(a, skipped)
@@ -650,7 +650,7 @@ func (a *App) doctor(ctx context.Context) error {
 }
 
 func (a *App) printBrief(k *catalog.Ticket) {
-	fmt.Fprintf(a.Out, "%s: %s\n\n%s\n\n", k.ID, k.Title, strings.TrimSpace(k.Brief))
+	fmt.Fprintf(a.Out, "%s: %s\n\n%s\n\n", printable(k.ID), printable(k.Title), strings.TrimSpace(safeText(k.Brief)))
 }
 
 func (a *App) printResults(out []byte) {

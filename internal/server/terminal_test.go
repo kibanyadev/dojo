@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/kibanyadev/dojo/internal/runnerapi"
@@ -215,11 +217,62 @@ type termRig struct {
 	dial   *fakeDialer
 	active atomic.Int32
 	runner chan *websocket.Conn // the runner's end of the stream
+	sess   *toggleSessions
+	path   string
+}
+
+const otherToken = "c" // a second cookie value (repeated tokenLen times) for another session of the same learner
+
+// toggleSessions is a session store whose sessions can be ended or suspended while a stream is open. Each token
+// is its own session, found by its hash; dbErr makes every lookup fail with a database error.
+type toggleSessions struct {
+	*fakeSessions
+	mu    sync.Mutex
+	state map[string]sessState // by token hash
+	dbErr error
+}
+
+type sessState struct{ gone, suspended bool }
+
+func (s *toggleSessions) GetActiveSession(_ context.Context, h []byte) (repo.GetActiveSessionRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dbErr != nil {
+		return repo.GetActiveSessionRow{}, s.dbErr
+	}
+	st := s.state[string(h)]
+	if st.gone || (string(h) != string(HashToken(goodToken)) && string(h) != string(HashToken(strings.Repeat(otherToken, tokenLen)))) {
+		return repo.GetActiveSessionRow{}, pgx.ErrNoRows
+	}
+	return *activeRow(time.Now(), st.suspended), nil
+}
+
+// set ends or suspends the stream's own session (goodToken).
+func (s *toggleSessions) set(gone, suspended bool) { s.setToken(goodToken, gone, suspended) }
+
+func (s *toggleSessions) setToken(token string, gone, suspended bool) {
+	s.mu.Lock()
+	s.state[string(HashToken(token))] = sessState{gone, suspended}
+	s.mu.Unlock()
+}
+
+func (s *toggleSessions) failWith(err error) {
+	s.mu.Lock()
+	s.dbErr = err
+	s.mu.Unlock()
 }
 
 func newTermRig(t *testing.T, script func(c *websocket.Conn)) *termRig {
 	t.Helper()
-	g := &termRig{rd: &lockedLabReader{}, runner: make(chan *websocket.Conn, 1)}
+	return newTermRigWith(t, script, terminalPath, func(g *termRig) Auth {
+		return Auth{Store: g.sess, Labs: &Labs{Reader: g.rd, Terminals: g.dial, Origin: termOrigin}}
+	})
+}
+
+// newTermRigWith builds the rig around the Auth mount returns (the lab or the exam terminal), served at path.
+func newTermRigWith(t *testing.T, script func(c *websocket.Conn), path string, mount func(g *termRig) Auth) *termRig {
+	t.Helper()
+	g := &termRig{rd: &lockedLabReader{}, runner: make(chan *websocket.Conn, 1), path: path}
 	g.rd.set(labRow("ready", ""))
 	rs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
@@ -236,7 +289,8 @@ func newTermRig(t *testing.T, script func(c *websocket.Conn)) *termRig {
 	}))
 	t.Cleanup(rs.Close)
 	g.dial = &fakeDialer{url: "ws" + strings.TrimPrefix(rs.URL, "http")}
-	h := termHandler(g.rd, g.dial, testLimits(5), nil)
+	g.sess = &toggleSessions{fakeSessions: &fakeSessions{learner: repo.Learner{Username: "ada"}}, state: map[string]sessState{}}
+	h := New(fakeReady{}, mount(g), testLimits(5), nil, nil)
 	g.api = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.active.Add(1)
 		defer g.active.Add(-1)
@@ -251,7 +305,7 @@ func (g *termRig) open(t *testing.T) *websocket.Conn {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	hdr := http.Header{"Origin": {termOrigin}, "Cookie": {SessionCookie + "=" + goodToken}}
-	c, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(g.api.URL, "http")+terminalPath+"?cols=100&rows=30",
+	c, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(g.api.URL, "http")+g.path+"?cols=100&rows=30",
 		&websocket.DialOptions{HTTPHeader: hdr})
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
@@ -526,5 +580,122 @@ func TestTerminalClosesWhenTheRowEndsUnderASilentStream(t *testing.T) {
 			}
 			g.settled(t)
 		})
+	}
+}
+
+func TestTerminalClosesWhenTheSessionEnds(t *testing.T) {
+	old := termWatchEvery
+	termWatchEvery = 20 * time.Millisecond
+	t.Cleanup(func() { termWatchEvery = old })
+	cases := []struct {
+		name            string
+		gone, suspended bool
+	}{
+		{"signed out or revoked", true, false},
+		{"suspended", false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newTermRig(t, nil)
+			c := g.open(t)
+			<-g.runner
+			time.Sleep(60 * time.Millisecond)
+			if g.active.Load() != 1 {
+				t.Fatal("a live session's stream was closed")
+			}
+			g.sess.set(tc.gone, tc.suspended)
+			var frame string
+			for {
+				mt, s, err := read(t, c)
+				if err != nil {
+					if websocket.CloseStatus(err) != 4000 {
+						t.Fatalf("closed with %v, want 4000", err)
+					}
+					break
+				}
+				if mt == websocket.MessageText {
+					frame = s
+				}
+			}
+			if want := `{"type":"closed","reason":"signed_out"}`; frame != want {
+				t.Errorf("frame %q, want %q", frame, want)
+			}
+			g.settled(t)
+		})
+	}
+}
+
+func TestTerminalStaysOpenWhenTheSessionRecheckFails(t *testing.T) {
+	old := termWatchEvery
+	termWatchEvery = 20 * time.Millisecond
+	t.Cleanup(func() { termWatchEvery = old })
+	g := newTermRig(t, nil)
+	c := g.open(t)
+	<-g.runner
+	g.sess.failWith(errors.New("db down"))
+	time.Sleep(150 * time.Millisecond) // several watch ticks, all failing
+	if g.active.Load() != 1 {
+		t.Fatal("a database error on the re-check closed the stream")
+	}
+	g.sess.failWith(nil)
+	g.sess.set(true, false)
+	if _, _, err := drain(t, c); websocket.CloseStatus(err) != 4000 {
+		t.Fatalf("after the database recovered, closed with %v, want 4000", err)
+	}
+	g.settled(t)
+}
+
+func TestTerminalIgnoresARevokedSessionThatIsNotItsOwn(t *testing.T) {
+	old := termWatchEvery
+	termWatchEvery = 20 * time.Millisecond
+	t.Cleanup(func() { termWatchEvery = old })
+	g := newTermRig(t, nil)
+	c := g.open(t)
+	<-g.runner
+	g.sess.setToken(strings.Repeat(otherToken, tokenLen), true, false)
+	time.Sleep(150 * time.Millisecond)
+	if g.active.Load() != 1 {
+		t.Fatal("revoking another session closed this stream")
+	}
+	g.sess.set(true, false)
+	if frame, _, err := drain(t, c); websocket.CloseStatus(err) != 4000 || frame != `{"type":"closed","reason":"signed_out"}` {
+		t.Fatalf("own session revoked: frame %q, err %v", frame, err)
+	}
+	g.settled(t)
+}
+
+func TestExamTerminalClosesWhenTheSessionEnds(t *testing.T) {
+	old := termWatchEvery
+	termWatchEvery = 20 * time.Millisecond
+	t.Cleanup(func() { termWatchEvery = old })
+	st := &fakeExams{term: repo.ExamTerminalTarget{RunnerID: "r1"}}
+	g := newTermRigWith(t, nil, examTerminalPath, func(g *termRig) Auth {
+		return Auth{Store: g.sess, Exams: &Exams{Store: st, Terminals: g.dial, Origin: termOrigin}}
+	})
+	c := g.open(t)
+	<-g.runner
+	time.Sleep(60 * time.Millisecond)
+	if g.active.Load() != 1 {
+		t.Fatal("a live session's exam stream was closed")
+	}
+	g.sess.set(true, false)
+	if frame, _, err := drain(t, c); websocket.CloseStatus(err) != 4000 || frame != `{"type":"closed","reason":"signed_out"}` {
+		t.Fatalf("frame %q, err %v", frame, err)
+	}
+	g.settled(t)
+}
+
+// drain reads until the stream closes and returns the last text frame and the close error.
+func drain(t *testing.T, c *websocket.Conn) (frame string, mt websocket.MessageType, err error) {
+	t.Helper()
+	for {
+		var s string
+		mt, s, err = read(t, c)
+		if err != nil {
+			return frame, mt, err
+		}
+		if mt == websocket.MessageText {
+			frame = s
+		}
 	}
 }

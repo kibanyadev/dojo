@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"regexp"
 	"strconv"
@@ -13,7 +15,9 @@ import (
 
 const (
 	usernameTries = 5
-	usernameMax   = 30
+	// usernameRandomTries follow the deterministic names, each with a suffix nobody can predict.
+	usernameRandomTries = 5
+	usernameMax         = 30
 )
 
 var usernameRE = regexp.MustCompile(`^[a-z0-9-]{3,30}$`)
@@ -63,7 +67,17 @@ func usernameSuffix(githubID int64, try int) string {
 	return s
 }
 
-// createWithUsername is deterministic: the lowercased login when it fits and is not reserved, else
+// randomUsernameSuffix is 12 random hex characters, so an attacker cannot claim the name in advance.
+func randomUsernameSuffix() string {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+// createWithUsername tries the deterministic names first, then random ones (a pre-claimed sequence cannot block sign-up).
+// The deterministic part: the lowercased login when it fits and is not reserved, else
 // "<base>-<id36>", and when a name is taken (a unique violation, the only error retried) the same
 // with "-2", "-3"... after the id. The same input always gives the same sequence of names.
 func createWithUsername(login string, githubID int64, insert func(name string) (repo.Learner, error)) (repo.Learner, error) {
@@ -75,6 +89,14 @@ func createWithUsername(login string, githubID int64, insert func(name string) (
 			name = fallbackUsername(login, usernameSuffix(githubID, try))
 		}
 		l, err := insert(name)
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "23505" {
+			continue
+		}
+		return l, err
+	}
+	for try := 0; try < usernameRandomTries; try++ {
+		l, err := insert(fallbackUsername(login, randomUsernameSuffix()))
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && pg.Code == "23505" {
 			continue

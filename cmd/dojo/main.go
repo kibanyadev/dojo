@@ -41,7 +41,7 @@ func main() {
 	case errors.Is(err, cli.ErrCheckFailed), errors.Is(err, cli.ErrNotReady):
 		os.Exit(1) // already explained on stdout
 	default:
-		fmt.Fprintln(os.Stderr, "dojo:", err)
+		fmt.Fprintln(os.Stderr, "dojo:", cli.SafeError(err))
 		os.Exit(1)
 	}
 }

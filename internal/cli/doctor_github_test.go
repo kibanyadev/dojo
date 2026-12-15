@@ -21,6 +21,7 @@ type ghAPI struct {
 	mu     sync.Mutex
 	events []string
 	me     int
+	meBody string // overrides the /v1/me answer when set
 }
 
 // newGHAPI serves /v1/me (status me) and records /v1/events bodies.
@@ -32,7 +33,11 @@ func newGHAPI(t *testing.T, me int) *ghAPI {
 		case "/v1/me":
 			w.WriteHeader(a.me)
 			if a.me == 200 {
-				_, _ = w.Write([]byte(`{"id":"x","username":"ada","github_login":"ada","github_id":1001}`))
+				body := `{"id":"x","username":"ada","github_login":"ada","github_id":1001}`
+				if a.meBody != "" {
+					body = a.meBody
+				}
+				_, _ = w.Write([]byte(body))
 			}
 		case "/v1/events":
 			b, _ := io.ReadAll(r.Body)
