@@ -4166,6 +4166,12 @@ learner's time zone (UTC when unset), written in English.
   dojo exam check." None: "No exam is open. Run dojo exam check first."
 - **`dojo exam submit`**: lists parts with an answer and parts not started, asks "Submit now? You cannot
   change anything after. [y/N]", then `POST .../submit`. `--yes` skips the prompt.
+- **Terminal safety:** every string the API sends and the CLI prints (reason codes, role and part titles,
+  states, ids, the account name from `/v1/me`, ticket bundle text such as titles, briefs, hints and doctor
+  lines, the final error line) loses control and invisible format characters first (`printable` in
+  `internal/cli/textsafe.go`; `safeText` keeps newlines in briefs, hints and errors), so a hostile or compromised
+  API cannot send escape sequences to the learner's terminal. `dojo mcp` is exempt: it writes JSON-RPC, where
+  the encoder escapes control characters, and its reader is an AI client, not a terminal.
 - **`dojo status`** adds an exam line: state, time left, "paused, resumes by 10:57", or "machine lost, does
   not count".
 - **`dojo mcp`** refuses to start while `exam_open` is true: "dojo mcp is off while your exam is open."
