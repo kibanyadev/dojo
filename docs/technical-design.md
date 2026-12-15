@@ -886,7 +886,7 @@ pass, a plan, the pass gate. It gets its own binary, database role and network p
   `127.0.0.1:8090`, not behind Caddy.
 - **Sign-in.** A GitHub OAuth App of its own (callback on `http://127.0.0.1:8090`; OAuth Apps
   accept a loopback callback), so the public app's credentials can never mint an admin session.
-  The OAuth `state` is kept server-side, keyed by a short-lived pre-session cookie. The GitHub id
+  The OAuth `state` and PKCE verifier travel in a short-lived pre-session cookie signed with an in-memory HMAC key (HttpOnly, Lax, 5 minutes); a start keeps no server state, so unauthenticated starts cannot fill a table and block operator sign-in. A callback burns its cookie in a capped in-memory set; a restart only costs the operator a second click. The GitHub id
   must be in `operators` (not revoked) and the account must have 2FA. The admin app asks for
   `read:user`, which makes `GET /user` return the private profile with the boolean
   `two_factor_authentication` (GitHub REST docs, checked 2026-11-21). Sign-in goes on only when the
@@ -2403,7 +2403,11 @@ and no Vite plugin.
   `/v1/stream` and every write go straight to the network. There is no offline write queue on the web:
   the CLI queues its own events (2.10). A `401` from any route deletes the data cache, and sign-out and
   account deletion post `{"type": "clear"}` to the worker first, so no learner data stays on a shared
-  device.
+  device. Web sign-out also deletes this browser's push row and unsubscribes the browser
+  first (best effort), so a shared device stops getting the learner's pushes. The whole cleanup is capped at
+  3 s (the row delete is aborted at the cap), and the logout request always follows. Residual gap: a session
+  that expires or is revoked without an explicit sign-out keeps its push row, so the server still sends that
+  learner's notifications to the browser; tracked in a follow-up issue.
 - **W1 install sheet:** on a phone-width screen not already standalone, once the learner has a first
   pass; "Not now" is remembered 30 days (local storage). Android and desktop Chrome use
   `beforeinstallprompt`; iPhone gets the Share, Add to Home Screen line.
@@ -3265,7 +3269,7 @@ outlives its machine or holds an R42 slot (R24, R27, R29).
 - Server to client: binary frames are output; one text frame `{"type": "closed", "reason": "<reason>"}`
   comes before any close the machine caused.
 - Close codes: `1000` the shell exited; `4000` the machine ended, reason `stopped`, `idle`, `quota`,
-  `expired`, `suspended`, `lost` or `ended`; `4001` protocol error; `4002` the runner stream broke
+  `expired`, `suspended`, `lost`, `ended` or `signed_out` (the cookie session was revoked, expired or suspended); `4001` protocol error; `4002` the runner stream broke
   (reason `runner`). Read limit 64 KiB; a ping every 30 s (inside the ALB's 60 s idle timeout), closed
   after 75 s without a pong.
 - The runner closes `1000` when the shell exits with a status and `4002` (reason `runner`) when the
@@ -3294,7 +3298,9 @@ outlives its machine or holds an R42 slot (R24, R27, R29).
   `canceled` (the learner's stop) is `stopped`, `stopped`, `idle`, `quota`, `expired`, `suspended` and `lost`
   pass through, anything else is `ended`. A stream that breaks while the row is still live closes `4002`. The API also reads the row every 3 seconds
   while a stream is open and closes `4000` with the reason once the lab is stopping or gone (or another lab has
-  replaced it), because a destroyed machine leaves the runner's SSH connection silent rather than closed.
+  replaced it), because a destroyed machine leaves the runner's SSH connection silent rather than closed. The same tick re-reads the cookie session
+  (as the SSE heartbeat does) and closes `4000` with `signed_out` once it is revoked, expired or suspended, so sign-out
+  cuts an open shell; a database error keeps the stream open. The exam terminal does the same.
 - **`POST /v1/labs`** reads the quota after the item and before the admission transaction, in the start's own
   transaction and after the answer for a repeat of the active start, which is not a start (200, even with the hours
   gone). The month sum and the flag parse are `queue_hours_mail`'s: an integer of 1 to 4 digits, else 0.

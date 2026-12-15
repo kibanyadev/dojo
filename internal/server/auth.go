@@ -116,6 +116,7 @@ type principal struct {
 	cliToken  pgtype.UUID
 	bearer    bool
 	suspended bool
+	live      func(context.Context) bool // cookie principal: re-checks the session for a long-lived connection
 }
 
 type ctxKey struct{}
@@ -176,7 +177,24 @@ func (a Auth) lookup(r *http.Request) (principal, bool) {
 			slog.Warn("touch session failed", "error", err)
 		}
 	}
-	return principal{learner: row.LearnerID, session: row.ID, suspended: row.SuspendedAt.Valid}, true
+	hash := HashToken(c.Value)
+	live := func(ctx context.Context) bool { return sessionActive(ctx, a.Store, hash) }
+	return principal{learner: row.LearnerID, session: row.ID, suspended: row.SuspendedAt.Valid, live: live}, true
+}
+
+// sessionActive re-reads a cookie session: gone or suspended is false, a database error keeps it true.
+func sessionActive(ctx context.Context, store SessionStore, hash []byte) bool {
+	ctx, cancel := context.WithTimeout(ctx, termEndedLookup)
+	defer cancel()
+	row, err := store.GetActiveSession(ctx, hash)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false
+	case err != nil:
+		slog.Warn("session re-check failed", "error", err)
+		return true
+	}
+	return !row.SuspendedAt.Valid
 }
 
 // lookupBearer resolves "Authorization: Bearer <cli token>". It returns the HTTP status to refuse
