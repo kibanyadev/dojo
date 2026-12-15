@@ -2403,7 +2403,11 @@ and no Vite plugin.
   `/v1/stream` and every write go straight to the network. There is no offline write queue on the web:
   the CLI queues its own events (2.10). A `401` from any route deletes the data cache, and sign-out and
   account deletion post `{"type": "clear"}` to the worker first, so no learner data stays on a shared
-  device.
+  device. Web sign-out also deletes this browser's push row and unsubscribes the browser
+  first (best effort), so a shared device stops getting the learner's pushes. The whole cleanup is capped at
+  3 s (the row delete is aborted at the cap), and the logout request always follows. Residual gap: a session
+  that expires or is revoked without an explicit sign-out keeps its push row, so the server still sends that
+  learner's notifications to the browser; tracked in a follow-up issue.
 - **W1 install sheet:** on a phone-width screen not already standalone, once the learner has a first
   pass; "Not now" is remembered 30 days (local storage). Android and desktop Chrome use
   `beforeinstallprompt`; iPhone gets the Share, Add to Home Screen line.
