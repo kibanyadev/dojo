@@ -154,7 +154,7 @@ func (a *App) startAnswer(ctx context.Context, r *apiReply, id string) (*hostedL
 		a.outOfHours(ctx, r)
 		return nil, ErrNotReady
 	case r.code == "lab_open":
-		held := jsonField(r.body, "item_id")
+		held := printable(jsonField(r.body, "item_id"))
 		if held == "" {
 			held = "another ticket"
 		}
@@ -182,7 +182,7 @@ func codeSuffix(r *apiReply) string {
 	if r.code == "" {
 		return ""
 	}
-	return " (" + r.code + ")"
+	return " (" + printable(r.code) + ")"
 }
 
 // followHosted polls the lab every 3 s and prints each change once.
@@ -355,7 +355,7 @@ func (a *App) stopHosted(ctx context.Context) (handled bool, err error) {
 func (a *App) hostedStatus(ctx context.Context, st *state.State) {
 	r, err := a.hostedAPI(ctx, http.MethodGet, "/v1/labs/current", nil)
 	if err != nil || r.status != http.StatusOK {
-		fmt.Fprintf(a.Out, "Hosted lab: unknown (%s)\n", st.HostedLab.ItemID)
+		fmt.Fprintf(a.Out, "Hosted lab: unknown (%s)\n", printable(st.HostedLab.ItemID))
 		return
 	}
 	lab, err := decodeLab(r)
@@ -364,7 +364,7 @@ func (a *App) hostedStatus(ctx context.Context, st *state.State) {
 		_ = a.dropHosted()
 		return
 	}
-	line := fmt.Sprintf("Hosted lab: %s (%s)", lab.State, st.HostedLab.ItemID)
+	line := fmt.Sprintf("Hosted lab: %s (%s)", printable(lab.State), printable(st.HostedLab.ItemID))
 	if lab.State == "queued" && lab.QueuePosition != nil {
 		line += fmt.Sprintf(", number %d in line", *lab.QueuePosition)
 	}

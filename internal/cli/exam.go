@@ -317,13 +317,13 @@ func (a *App) printReasons(title string, rs []examReason) {
 				s = "1 " + title + " ticket left to pass."
 			}
 		case "open_attempt":
-			s = "You already have an exam open for " + r.Role + ". Run dojo exam."
+			s = "You already have an exam open for " + printable(r.Role) + ". Run dojo exam."
 		case "retry_wait":
 			s = "You can take it again from " + r.RetryAfter.Local().Format("2 January") + "."
 		case "supporter_only":
 			s = "This exam needs Supporter."
 		default:
-			s = "Not allowed: " + r.Code + "."
+			s = "Not allowed: " + printable(r.Code) + "."
 		}
 		fmt.Fprintln(a.Out, s)
 	}
@@ -348,7 +348,7 @@ func examLine(id, status, version string) string {
 		if status == "warn" {
 			return "This dojo is older than the exam needs. Update it."
 		}
-		return pick(strings.TrimSpace("dojo "+version+" is up to date."), "dojo version: not checked.")
+		return pick(strings.TrimSpace("dojo "+printable(version)+" is up to date."), "dojo version: not checked.")
 	case "ssh":
 		return pick("ssh works.", "ssh to the exam machine is checked when you connect. The terminal on the exam page needs no ssh.")
 	case "local_lab":
@@ -357,7 +357,7 @@ func examLine(id, status, version string) string {
 		}
 		return pick("No local lab is running.", "Local lab: not checked.")
 	}
-	return id + ": " + status
+	return printable(id) + ": " + printable(status)
 }
 
 // examHours is the time to keep free, with the learner's extra time included.
@@ -440,7 +440,7 @@ func (a *App) examSubmit(ctx context.Context, yes bool) error {
 	case at.State == "paused":
 		msg = "Your exam is paused. Resume it on the exam page before you submit."
 	case at.State != "running":
-		msg = "Nothing to submit: your exam is " + strings.ReplaceAll(at.State, "_", " ") + "."
+		msg = "Nothing to submit: your exam is " + printable(strings.ReplaceAll(at.State, "_", " ")) + "."
 	}
 	if msg != "" {
 		fmt.Fprintln(a.Out, msg)
@@ -458,9 +458,9 @@ func (a *App) examSubmit(ctx context.Context, yes bool) error {
 		switch {
 		case boxes == 0:
 		case filled:
-			done = append(done, p.Title)
+			done = append(done, printable(p.Title))
 		default:
-			open = append(open, p.Title)
+			open = append(open, printable(p.Title))
 		}
 	}
 	if len(done) > 0 {
@@ -527,7 +527,7 @@ func (a *App) removeExamEntry() {
 }
 
 func examStatusLine(at *examView) string {
-	head := "Exam: " + at.RoleTitle + ", "
+	head := "Exam: " + printable(at.RoleTitle) + ", "
 	switch at.State {
 	case "preflight":
 		return head + "not started."
@@ -548,7 +548,7 @@ func examStatusLine(at *examView) string {
 	case "grade_pending":
 		return head + "submitted. Checking your pass."
 	case "published", "appealed":
-		line := head + "result: " + strings.ReplaceAll(at.Result.Result, "_", " ") + ". See the details on the exam page."
+		line := head + "result: " + printable(strings.ReplaceAll(at.Result.Result, "_", " ")) + ". See the details on the exam page."
 		if at.State == "appealed" || (at.Appeal != nil && at.Appeal.State == "open") {
 			line += " Appeal open."
 		}
@@ -558,7 +558,7 @@ func examStatusLine(at *examView) string {
 	case "lost":
 		return head + "machine lost, does not count."
 	}
-	return head + at.State + "."
+	return head + printable(at.State) + "."
 }
 
 // mcpExamGuard refuses dojo mcp while an exam is open. Without a login, an API address or an answer
