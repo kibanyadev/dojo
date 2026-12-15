@@ -399,7 +399,7 @@ func TestUsernameRetriesOnUniqueViolation(t *testing.T) {
 		}
 	}
 	r = newRig(t)
-	r.st.conflicts = usernameTries
+	r.st.conflicts = usernameTries + usernameRandomTries
 	c, state = r.begin(t, startPath, bothTicks)
 	if rec := r.callback(c, "code=c&state="+state); rec.Header().Get("Location") != "/app/signin?error=server_error" || r.st.sessions != 0 {
 		t.Fatalf("got %q", rec.Header().Get("Location"))
@@ -758,17 +758,46 @@ func TestCreateWithUsernameIsDeterministicAndAlwaysFits(t *testing.T) {
 	}
 }
 
-func TestCreateWithUsernameExhaustionFailsAndOtherErrorsStop(t *testing.T) {
-	always := map[string]bool{}
-	for _, l := range []string{"ada"} {
-		always[l] = true
-		for try := 1; try < usernameTries; try++ {
-			always[fallbackUsername(l, usernameSuffix(7, try))] = true
-		}
+func TestCreateWithUsernameExhaustionFails(t *testing.T) {
+	calls := 0
+	_, err := createWithUsername("ada", 7, func(string) (repo.Learner, error) {
+		calls++
+		return repo.Learner{}, &pgconn.PgError{Code: "23505"}
+	})
+	if err == nil || calls != usernameTries+usernameRandomTries {
+		t.Fatalf("%d calls, %v", calls, err)
 	}
-	if got, err := offeredNames(t, "ada", 7, always); err == nil || len(got) != usernameTries {
+}
+
+// An attacker who claimed every deterministic name cannot block sign-up: a random name follows.
+func TestCreateWithUsernameFallsBackToUnpredictableName(t *testing.T) {
+	taken := map[string]bool{"ada": true}
+	for try := 1; try < usernameTries; try++ {
+		taken[fallbackUsername("ada", usernameSuffix(7, try))] = true
+	}
+	got, err := offeredNames(t, "ada", 7, taken)
+	if err != nil || len(got) != usernameTries+1 {
 		t.Fatalf("offered %q, %v", got, err)
 	}
+	last := got[len(got)-1]
+	if taken[last] || !strings.HasPrefix(last, "ada-") {
+		t.Fatalf("random name %q", last)
+	}
+	again, _ := offeredNames(t, "ada", 7, taken)
+	if again[len(again)-1] == last {
+		t.Fatalf("random name repeated: %q", last)
+	}
+}
+
+func TestCreateWithUsernameRandomNamesAlwaysFit(t *testing.T) {
+	for _, login := range []string{"a", "_.", strings.Repeat("z", 39)} {
+		if n := fallbackUsername(login, randomUsernameSuffix()); !usernameRE.MatchString(n) {
+			t.Fatalf("%q", n)
+		}
+	}
+}
+
+func TestCreateWithUsernameOtherErrorsStop(t *testing.T) {
 	boom := errors.New("boom")
 	calls := 0
 	if _, err := createWithUsername("ada", 7, func(string) (repo.Learner, error) { calls++; return repo.Learner{}, boom }); !errors.Is(err, boom) || calls != 1 {

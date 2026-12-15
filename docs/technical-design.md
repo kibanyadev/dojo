@@ -703,8 +703,12 @@ Maintenance (X3): the site shows it, local labs keep working, `dojo check` saves
   `<base>-<id36>`, where `<id36>` is the GitHub id in base 36 and `<base>` is the login stripped of
   other characters, cut so the whole name stays within 30 characters, with edge hyphens trimmed
   (`learner` when nothing is left). A taken name (the unique index decides) is retried as
-  `<base>-<id36>-2`, `-3`, and so on, up to 5 tries in all. The result depends only on the login, the
-  id and which names are taken, and the `<id36>` part is unique per account. The learner can rename in
+  `<base>-<id36>-2`, `-3`, and so on, up to 5 deterministic tries in all. Those names are public
+  knowledge and a learner can claim any of them through `PATCH /v1/me`, so when all 5 are taken up to
+  5 more tries use `<base>-<12 random hex characters>` (crypto/rand), which nobody can claim in
+  advance; sign-up then cannot be blocked for a chosen GitHub user (issue #475). The deterministic
+  names depend only on the login, the id and which names are taken, and the `<id36>` part is unique
+  per account. The learner can rename in
   S1. Only shown to the learner and used in the app; it carries no
   public URL, so a change needs no redirect.
 - **Profile update (S1):** `PATCH /v1/me`, for an active learner by cookie (with the CSRF header and a
