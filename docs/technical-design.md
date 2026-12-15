@@ -886,7 +886,7 @@ pass, a plan, the pass gate. It gets its own binary, database role and network p
   `127.0.0.1:8090`, not behind Caddy.
 - **Sign-in.** A GitHub OAuth App of its own (callback on `http://127.0.0.1:8090`; OAuth Apps
   accept a loopback callback), so the public app's credentials can never mint an admin session.
-  The OAuth `state` is kept server-side, keyed by a short-lived pre-session cookie. The GitHub id
+  The OAuth `state` and PKCE verifier travel in a short-lived pre-session cookie signed with an in-memory HMAC key (HttpOnly, Lax, 5 minutes); a start keeps no server state, so unauthenticated starts cannot fill a table and block operator sign-in. A callback burns its cookie in a capped in-memory set; a restart only costs the operator a second click. The GitHub id
   must be in `operators` (not revoked) and the account must have 2FA. The admin app asks for
   `read:user`, which makes `GET /user` return the private profile with the boolean
   `two_factor_authentication` (GitHub REST docs, checked 2026-11-21). Sign-in goes on only when the
