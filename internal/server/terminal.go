@@ -161,7 +161,16 @@ func serveTerminal(w http.ResponseWriter, r *http.Request, cfg termConfig, find 
 	}
 	defer func() { _ = c.CloseNow() }()
 	c.SetReadLimit(termReadLimit)
-	relay(r.Context(), c, up, target.ended)
+	ended := target.ended
+	if p.live != nil {
+		ended = func(ctx context.Context) string {
+			if !p.live(context.WithoutCancel(ctx)) {
+				return "signed_out"
+			}
+			return target.ended(ctx)
+		}
+	}
+	relay(r.Context(), c, up, ended)
 }
 
 // sameSite accepts what a browser sends for a same-origin handshake, or nothing at all.
