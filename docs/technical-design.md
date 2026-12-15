@@ -907,7 +907,7 @@ pass, a plan, the pass gate. It gets its own binary, database role and network p
   (which only the cookie holds) over a fixed label: nothing is stored, it dies with the session, and it is
   sent as the `csrf_token` form field or the `X-CSRF-Token` header. A request whose `Sec-Fetch-Site` is
   not same-origin or whose `Origin` is not the service's own is refused first; both answer `403` with an
-  empty body, and the session is left alone. `admin.WithAudit` runs an action and its audit row in one
+  empty body, and the session is left alone. The three reads that write an audit row from a `GET` (learner search, learner view, review attempt) refuse a request whose `Sec-Fetch-Site` is `cross-site` or `same-site` with the same `403`, so another page cannot plant an audit row with a reason of its choice by navigating the operator's browser; a typed or bookmarked address (`none`) and in-app links (`same-origin`) work, and so does a request with no `Sec-Fetch-Site` at all (an old or non-browser client), which the `SameSite=Lax` cookie already limits to top-level navigation. `admin.WithAudit` runs an action and its audit row in one
   transaction (rolled back on an error or a panic; the action must write only through the given
   transaction) and refuses, before writing, an entry that breaks the audit shape: before and after are
   flat maps of nil, bool, number or string values (no map, slice or struct) whose keys are 1 to 64
