@@ -28,7 +28,7 @@ func newClock() *fakeClock { return &fakeClock{t: time.Date(2026, 12, 3, 10, 0, 
 
 func TestLimitsDefaults(t *testing.T) {
 	got := Limits{}.withDefaults()
-	if want := (Limits{Authenticated: 256, Unauthenticated: 64, PerIPPerMinute: 30, PerMachine: 4}); got != want {
+	if want := (Limits{Authenticated: 256, Unauthenticated: 64, PerIPPerMinute: 30, PerIPUnauthenticated: 4, PerMachine: 4}); got != want {
 		t.Fatalf("defaults = %+v, want %+v", got, want)
 	}
 	if got := (Limits{Authenticated: 5}).withDefaults(); got.Authenticated != 5 || got.Unauthenticated != 64 {
@@ -268,4 +268,81 @@ func TestPerIPRateLimit(t *testing.T) {
 	clk.advance(time.Minute)
 	c := h.connect(t)
 	_ = c.Close()
+}
+
+func TestIPConns(t *testing.T) {
+	c := newIPConns(2)
+	if !c.acquire("1.1.1.1") {
+		t.Fatal("the first connection per IP must be allowed")
+	}
+	if !c.acquire("1.1.1.1") {
+		t.Fatal("the second connection per IP must be allowed under a cap of 2")
+	}
+	if c.acquire("1.1.1.1") {
+		t.Fatal("the third connection per IP must be refused under a cap of 2")
+	}
+	if !c.acquire("2.2.2.2") {
+		t.Fatal("another IP has its own cap")
+	}
+	c.release("1.1.1.1")
+	if !c.acquire("1.1.1.1") {
+		t.Fatal("a released slot must be reusable")
+	}
+	c.release("1.1.1.1")
+	c.release("1.1.1.1")
+	c.release("2.2.2.2")
+	c.mu.Lock()
+	n := len(c.m)
+	c.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("map holds %d entries after every release", n)
+	}
+}
+
+func TestPerIPUnauthenticatedCap(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		manyIPs(c)
+		c.Limits.Unauthenticated = 10
+		c.Limits.PerIPUnauthenticated = 2
+		c.HandshakeTimeout = 30 * time.Second
+	})
+	a := holdHandshake(t, h.addr)
+	holdHandshake(t, h.addr)
+	if !refused(t, h.addr) {
+		t.Fatal("a third handshake from one IP got bytes")
+	}
+	if n := h.ctl.readCount(); n != 0 {
+		t.Fatalf("machine lookups = %d, want 0 for refused connections", n)
+	}
+	_ = a.Close()
+	eventually(t, "per-IP slot freed by a closed handshake", func() bool {
+		c, err := h.dial(testID, h.learner)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err == nil
+	})
+}
+
+func TestPerIPCapDoesNotLeakGlobalSlot(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		manyIPs(c)
+		c.Limits.Unauthenticated = 2
+		c.Limits.PerIPUnauthenticated = 1
+		c.HandshakeTimeout = 30 * time.Second
+	})
+	a := holdHandshake(t, h.addr)
+	for i := 0; i < 5; i++ { // each is refused by the per-IP cap and must not take a global slot
+		if !refused(t, h.addr) {
+			t.Fatal("a second handshake from one IP got bytes")
+		}
+	}
+	_ = a.Close()
+	eventually(t, "slot freed", func() bool {
+		c, err := h.dial(testID, h.learner)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err == nil
+	})
 }
