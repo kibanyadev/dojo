@@ -27,6 +27,7 @@ func TestLoadConfig(t *testing.T) {
 		{"env unset", map[string]string{"DOJO_SCOPE": "dojo"}, config{}, "DOJO_ENV=local"},
 		{"unknown backend", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_BACKEND": "ec2"}, config{}, "unknown backend"},
 		{"scope missing", map[string]string{"DOJO_ENV": "local"}, config{}, "DOJO_SCOPE"},
+		{"strict mode typo", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_REQUIRE_BOUND_LIMITS": "TRUE"}, config{}, "not true or false"},
 		{"bad port", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "x"}, config{}, "DOJO_RUNNER_HEALTH_PORT"},
 		{"port out of range", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "70000"}, config{}, "DOJO_RUNNER_HEALTH_PORT"},
 		{"bad api port", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_PORT": "0"}, config{}, "DOJO_RUNNER_PORT"},
@@ -35,6 +36,8 @@ func TestLoadConfig(t *testing.T) {
 			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:8444", Port: "9443", Socket: "/s.sock", SecretsDir: "/x", LabImage: "dojo-lab:local", GatewayPort: "2222"}, ""},
 		{"gateway port override", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_GATEWAY_PORT": "2200"},
 			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:8444", Port: "8443", Socket: "/var/run/docker.sock", SecretsDir: "/run/dojo-runner", LabImage: "dojo-lab:local", GatewayPort: "2200"}, ""},
+		{"require bound limits", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_REQUIRE_BOUND_LIMITS": "true"},
+			config{Env: "local", Backend: "container", Scope: "dojo", Health: "127.0.0.1:8444", Port: "8443", Socket: "/var/run/docker.sock", SecretsDir: "/run/dojo-runner", LabImage: "dojo-lab:local", GatewayPort: "2222", RequireBound: true}, ""},
 		{"bad gateway port", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_GATEWAY_PORT": "0"}, config{}, "DOJO_GATEWAY_PORT"},
 		{"signed port", map[string]string{"DOJO_ENV": "local", "DOJO_SCOPE": "dojo", "DOJO_RUNNER_HEALTH_PORT": "+8444"}, config{}, "DOJO_RUNNER_HEALTH_PORT"},
 	}
@@ -138,5 +141,20 @@ func TestRoutesAreOnlyOnTheAPIHandler(t *testing.T) {
 	newAPIHandler(cfg, exp, nil, nil, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/v1/health", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("API handler health = %d", rec.Code)
+	}
+}
+
+func TestRequireBound(t *testing.T) {
+	tests := []struct {
+		env, v string
+		want   bool
+	}{
+		{"local", "", false}, {"local", "true", true}, {"local", "false", false},
+		{"pre", "", true}, {"pro", "", true}, {"", "", true}, {"pro", "false", false}, {"pro", "true", true},
+	}
+	for _, tt := range tests {
+		if got := requireBound(tt.env, tt.v); got != tt.want {
+			t.Errorf("requireBound(%q, %q) = %v, want %v", tt.env, tt.v, got, tt.want)
+		}
 	}
 }

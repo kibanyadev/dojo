@@ -27,8 +27,9 @@ import (
 
 // A machine's limits (3.11); the reaper re-applies them every 10 s (R18).
 const (
-	machineMemory = 1 << 30
-	machinePids   = 512
+	machineMemory   = 1 << 30
+	machinePids     = 512
+	machineNanoCPUs = 1_000_000_000
 )
 
 const (
@@ -231,7 +232,7 @@ func (b *Backend) provision(ctx context.Context, name string, labels map[string]
 		vols = append(vols, docker.VolumeMount{Name: vol, Path: p})
 	}
 	id, err := b.eng.ContainerCreate(ctx, docker.MachineSpec{Name: name, Image: b.cfg.Image, Network: name, Volumes: vols,
-		Memory: machineMemory, PidsLimit: machinePids, NanoCPUs: 1_000_000_000, Labels: labels, Cmd: cmd})
+		Memory: machineMemory, PidsLimit: machinePids, NanoCPUs: machineNanoCPUs, Labels: labels, Cmd: cmd})
 	if err != nil {
 		return "", err
 	}
@@ -293,7 +294,7 @@ func (b *Backend) WriteFile(ctx context.Context, inst backend.Instance, path str
 	return b.ctl.WriteFile(ctx, net.JoinHostPort(inst.PrivateIP, "22"), inst.MachineID.String(), path, data, mode)
 }
 
-// ReapplyLimits sets the memory and pids limits back on every machine of this scope (R18): systemd with
+// ReapplyLimits sets the memory, pids and CPU limits back on every machine of this scope (R18): systemd with
 // writable cgroups lets root inside lift them. A machine that vanished meanwhile is skipped.
 func (b *Backend) ReapplyLimits(ctx context.Context) error {
 	l, err := b.List(ctx)
@@ -302,7 +303,7 @@ func (b *Backend) ReapplyLimits(ctx context.Context) error {
 	}
 	var errs []error
 	for _, m := range l {
-		err := b.eng.ContainerUpdate(ctx, m.InstanceID, docker.Update{Memory: machineMemory, PidsLimit: machinePids})
+		err := b.eng.ContainerUpdate(ctx, m.InstanceID, docker.Update{Memory: machineMemory, PidsLimit: machinePids, NanoCPUs: machineNanoCPUs})
 		if err != nil && !errors.Is(err, docker.ErrNotFound) {
 			errs = append(errs, fmt.Errorf("machine %s: %w", m.MachineID, err))
 		}

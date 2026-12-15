@@ -39,6 +39,7 @@ type config struct {
 	Socket, SecretsDir string
 	LabImage           string // DOJO_LAB_IMAGE, the machine image
 	GatewayPort        string // DOJO_GATEWAY_PORT, the SSH gateway (R25)
+	RequireBound       bool   // DOJO_RUNNER_REQUIRE_BOUND_LIMITS: refuse to start unless the host refuses limit lifts (default on outside local)
 	GatewayHostKey     string // the derived gateway host key (R28), set by serve
 }
 
@@ -114,7 +115,25 @@ func loadConfig(getenv func(string) string) (config, error) {
 	cfg.Socket = orDefault(getenv("DOJO_DOCKER_SOCKET"), "/var/run/docker.sock")
 	cfg.SecretsDir = orDefault(getenv("DOJO_RUNNER_SECRETS_DIR"), "/run/dojo-runner")
 	cfg.LabImage = orDefault(getenv("DOJO_LAB_IMAGE"), "dojo-lab:local")
+	switch v := getenv("DOJO_RUNNER_REQUIRE_BOUND_LIMITS"); v {
+	case "", "true", "false":
+		cfg.RequireBound = requireBound(cfg.Env, v)
+	default:
+		return config{}, fmt.Errorf("DOJO_RUNNER_REQUIRE_BOUND_LIMITS %q is not true or false", v)
+	}
 	return cfg, nil
+}
+
+// requireBound is the strict mode of the limits check: DOJO_RUNNER_REQUIRE_BOUND_LIMITS decides when set
+// ("true" or "false"), otherwise it is on everywhere except DOJO_ENV=local.
+func requireBound(env, v string) bool {
+	switch v {
+	case "true":
+		return true
+	case "false":
+		return false
+	}
+	return env != "local"
 }
 
 func orDefault(v, def string) string {
@@ -164,6 +183,18 @@ func serve(cfg config) error {
 	// A daemon that ignores writable-cgroups would boot machines without systemd: refuse to start (R18).
 	if err := be.Probe(ctx); err != nil {
 		return err
+	}
+	bound, err := be.LimitsBound(ctx)
+	if err != nil {
+		if cfg.RequireBound {
+			return fmt.Errorf("the machine limits could not be verified and DOJO_RUNNER_REQUIRE_BOUND_LIMITS is on: %w", err)
+		}
+		slog.Warn("machine limits not verified: the host may let root inside lift them", "reason", err)
+	} else if !bound {
+		if cfg.RequireBound {
+			return errors.New("the host lets root inside a machine lift its own limits (cgroup2 without nsdelegate) and DOJO_RUNNER_REQUIRE_BOUND_LIMITS is true")
+		}
+		slog.Warn("machine limits are not bound: root inside can lift them between re-applies (cgroup2 without nsdelegate)")
 	}
 	shells, err := newShells(cfg)
 	if err != nil {
