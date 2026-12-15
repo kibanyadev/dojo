@@ -44,15 +44,15 @@ func New(ready Readiness, d Deps) http.Handler {
 		if d.Review != nil {
 			u := &reviewUI{Review: d.Review}
 			mux.HandleFunc("GET /review", s.authenticated(u.queue))
-			mux.HandleFunc("GET /review/attempts/{id}", s.authenticated(u.attempt))
+			mux.HandleFunc("GET /review/attempts/{id}", s.authenticated(auditedRead(u.attempt)))
 			mux.HandleFunc("POST /review/attempts/{id}/items/{code}", s.authenticated(u.override))
 			mux.HandleFunc("POST /review/attempts/{id}/publish", s.authenticated(u.publish))
 			mux.HandleFunc("POST /review/appeals/{id}", s.authenticated(u.resolve))
 		}
 		if d.Learners != nil {
 			l := &lookup{Learners: d.Learners}
-			mux.HandleFunc("GET /learners", s.authenticated(l.search))
-			mux.HandleFunc("GET /learners/{id}", s.authenticated(l.view))
+			mux.HandleFunc("GET /learners", s.authenticated(auditedRead(l.search)))
+			mux.HandleFunc("GET /learners/{id}", s.authenticated(auditedRead(l.view)))
 			mux.HandleFunc("GET /learners/{id}/suspend", s.authenticated(l.confirm(true)))
 			mux.HandleFunc("POST /learners/{id}/suspend", s.authenticated(l.act(true)))
 			mux.HandleFunc("GET /learners/{id}/unsuspend", s.authenticated(l.confirm(false)))

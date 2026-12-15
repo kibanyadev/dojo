@@ -143,3 +143,45 @@ func TestRevocationLocksOutTheNextRequest(t *testing.T) {
 		wantRedirect(t, e.do(http.MethodGet, "/", s), "/signin")
 	})
 }
+
+func (e *env) getWith(target, site string, c *http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	req.Host = Host
+	if site != "" {
+		req.Header.Set("Sec-Fetch-Site", site)
+	}
+	req.AddCookie(c)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAuditedReadsRefuseCrossSiteNavigation(t *testing.T) {
+	e := newEnv(t)
+	s := signedIn(t, e)
+	paths := []string{
+		"/learners?field=username&q=abc&reason=planted",
+		"/learners/" + someID + "?reason=planted",
+		"/review/attempts/" + someID,
+	}
+	for _, p := range paths {
+		for _, site := range []string{"cross-site", "same-site"} {
+			if rec := e.getWith(p, site, s); rec.Code != http.StatusForbidden || rec.Body.Len() != 0 {
+				t.Errorf("%s from %s: got %d %q", p, site, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	if len(e.learners.searches)+len(e.learners.views)+len(e.review.views) != 0 {
+		t.Fatal("a cross-site navigation reached an audited store call")
+	}
+	for _, p := range paths {
+		for _, site := range []string{"", "same-origin", "none"} {
+			if rec := e.getWith(p, site, s); rec.Code == http.StatusForbidden {
+				t.Errorf("%s from %q refused", p, site)
+			}
+		}
+	}
+	if len(e.learners.searches) != 3 || len(e.learners.views) != 3 || len(e.review.views) != 3 {
+		t.Fatalf("legitimate reads did not audit: %d %d %d", len(e.learners.searches), len(e.learners.views), len(e.review.views))
+	}
+}

@@ -89,3 +89,18 @@ func sameOrigin(r *http.Request) bool {
 		return false
 	}
 }
+
+// auditedRead refuses a GET that writes an audit row when the browser says another site or another
+// port caused it. A header the browser did not send passes: the session cookie is Lax, so the
+// request is only reachable by a top-level navigation, which every current browser labels.
+func auditedRead(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Sec-Fetch-Site") {
+		case "cross-site", "same-site":
+			slog.Warn("operator read refused: cross-site navigation", "route", r.Pattern)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		next(w, r)
+	}
+}

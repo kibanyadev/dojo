@@ -18,7 +18,8 @@ import (
 	"github.com/kibanyadev/dojo/internal/server/repo"
 )
 
-// Migration 00048 (design 3.14, R84, R85, R86): override_item, admin_publish_attempt and resolve_appeal.
+// Migration 00048 (design 3.14, R84, R85, R86): override_item, admin_publish_attempt and resolve_appeal; 00050 gives
+// admin_publish_attempt its operator.
 
 var erOps = 0
 
@@ -204,9 +205,10 @@ func TestOverrideItemParameters(t *testing.T) {
 
 func TestAdminPublishAttemptPass(t *testing.T) {
 	l := guardsFixture(t)
+	op := erOperator(t, false)
 	id := erPending(t, l, true, true, false)
 	// The flag stays on (seeded true): the operator's publish is the way a pass goes out.
-	if got := erOK(t, "admin_publish_attempt('"+id+"', '"+erExp(t, id)+"'::jsonb)"); got != "passed" {
+	if got := erOK(t, "admin_publish_attempt('"+id+"', '"+op+"', '"+erExp(t, id)+"'::jsonb)"); got != "passed" {
 		t.Fatalf("publish: %q", got)
 	}
 	if got := asOwner(t, "SELECT state||'/'||result||'/'||items_passed||'/'||grade_status||'/'||(retry_after IS NULL)||'/'||(published_at IS NOT NULL) FROM exam_attempts WHERE id = '"+id+"'"); got != "published/passed/2/published/true/true" {
@@ -222,16 +224,16 @@ func TestAdminPublishAttemptPass(t *testing.T) {
 		t.Fatalf("inbox: %q", got)
 	}
 	// A repeat with the form it was sent with is stale now.
-	erWant(t, "repeat", erFail(t, "admin_publish_attempt('"+id+"', '"+strings.Replace(erExp(t, id), `"published"`, `"grade_pending"`, 1)+"'::jsonb)"), "40001", "changed")
+	erWant(t, "repeat", erFail(t, "admin_publish_attempt('"+id+"', '"+op+"', '"+strings.Replace(erExp(t, id), `"published"`, `"grade_pending"`, 1)+"'::jsonb)"), "40001", "changed")
 	// With the published form it is not eligible.
-	if got := erOK(t, "admin_publish_attempt('"+id+"', '"+erExp(t, id)+"'::jsonb)"); got != "<null>" {
+	if got := erOK(t, "admin_publish_attempt('"+id+"', '"+op+"', '"+erExp(t, id)+"'::jsonb)"); got != "<null>" {
 		t.Fatalf("published again: %q", got)
 	}
 
 	// The flag off changes nothing for the operator's publish.
 	asOwner(t, "UPDATE system_flags SET value = 'false'::jsonb WHERE key = 'pass_review_required'")
 	id = erPending(t, l, true, true, true)
-	if got := erOK(t, "admin_publish_attempt('"+id+"', '"+erExp(t, id)+"'::jsonb)"); got != "passed" {
+	if got := erOK(t, "admin_publish_attempt('"+id+"', '"+op+"', '"+erExp(t, id)+"'::jsonb)"); got != "passed" {
 		t.Fatalf("publish with the flag off: %q", got)
 	}
 }
@@ -244,7 +246,7 @@ func TestAdminPublishAttemptNotYet(t *testing.T) {
 	if got := erOK(t, erOverride(id, "reply", "false", "'The reply misses the cause'", op, erExp(t, id))); got != "true" {
 		t.Fatalf("override: %q", got)
 	}
-	if got := erOK(t, "admin_publish_attempt('"+id+"', '"+erExp(t, id)+"'::jsonb)"); got != "not_yet" {
+	if got := erOK(t, "admin_publish_attempt('"+id+"', '"+op+"', '"+erExp(t, id)+"'::jsonb)"); got != "not_yet" {
 		t.Fatalf("publish: %q", got)
 	}
 	if got := asOwner(t, "SELECT state||'/'||result||'/'||items_passed||'/'||(retry_after = published_at + interval '7 days') FROM exam_attempts WHERE id = '"+id+"'"); got != "published/not_yet/1/true" {
@@ -259,27 +261,45 @@ func TestAdminPublishAttemptNotYet(t *testing.T) {
 	egNotYetBody(t, l, id, "UTC")
 }
 
+// Issue #476: a revoked, unknown or null operator is refused and nothing is written.
+func TestAdminPublishAttemptRefusesRevokedOperator(t *testing.T) {
+	l := guardsFixture(t)
+	id := erPending(t, l, true, true, false)
+	exp := erExp(t, id)
+	revoked := erOperator(t, true)
+	for name, op := range map[string]string{"revoked": "'" + revoked + "'", "unknown": "gen_random_uuid()", "null": "NULL"} {
+		erWant(t, name, erFail(t, "admin_publish_attempt('"+id+"', "+op+", '"+exp+"'::jsonb)"), "22023", "unknown or revoked operator")
+	}
+	if got := egState(t, id); got != "grade_pending" {
+		t.Fatalf("state after refusals: %q", got)
+	}
+	if got := asOwner(t, "SELECT count(*) FROM role_passes WHERE attempt_id = '"+id+"'"); got != "0" {
+		t.Fatalf("role pass: %q", got)
+	}
+}
+
 func TestAdminPublishAttemptRefusals(t *testing.T) {
 	l := guardsFixture(t)
-	if got := erOK(t, `admin_publish_attempt('00000000-0000-0000-0000-000000000000', '{"state": "grade_pending", "items": {}}'::jsonb)`); got != "<null>" {
+	op := erOperator(t, false)
+	if got := erOK(t, "admin_publish_attempt('00000000-0000-0000-0000-000000000000', '"+op+"', "+`'{"state": "grade_pending", "items": {}}'::jsonb)`); got != "<null>" {
 		t.Fatalf("unknown attempt: %q", got)
 	}
 	// Submitted, with a form that matches it: not eligible.
 	id := egScored(t, l, true, true, false)
-	if got := erOK(t, "admin_publish_attempt('"+id+"', '"+erExp(t, id)+"'::jsonb)"); got != "<null>" {
+	if got := erOK(t, "admin_publish_attempt('"+id+"', '"+op+"', '"+erExp(t, id)+"'::jsonb)"); got != "<null>" {
 		t.Fatalf("submitted: %q", got)
 	}
 	// Stale state.
 	id = erPending(t, l, true, true, false)
 	stale := strings.Replace(erExp(t, id), `"grade_pending"`, `"submitted"`, 1)
-	erWant(t, "stale", erFail(t, "admin_publish_attempt('"+id+"', '"+stale+"'::jsonb)"), "40001", "changed")
-	erWant(t, "null form", erFail(t, "admin_publish_attempt('"+id+"', NULL)"), "22023", "the form the operator saw")
+	erWant(t, "stale", erFail(t, "admin_publish_attempt('"+id+"', '"+op+"', '"+stale+"'::jsonb)"), "40001", "changed")
+	erWant(t, "null form", erFail(t, "admin_publish_attempt('"+id+"', '"+op+"', NULL)"), "22023", "the form the operator saw")
 	// A missing item row and a defend that is not closed are refused as publish_attempt refuses them.
 	asOwner(t, "DELETE FROM exam_item_results WHERE attempt_id = '"+id+"' AND item_code = 'brief'")
-	erWant(t, "missing row", erFail(t, "admin_publish_attempt('"+id+"', '"+erExp(t, id)+"'::jsonb)"), "23514", "does not have a result for every item")
+	erWant(t, "missing row", erFail(t, "admin_publish_attempt('"+id+"', '"+op+"', '"+erExp(t, id)+"'::jsonb)"), "23514", "does not have a result for every item")
 	id = erPending(t, l, true, true, false)
 	asOwner(t, "UPDATE exam_attempts SET defend_closed_at = NULL WHERE id = '"+id+"'")
-	erWant(t, "defend open", erFail(t, "admin_publish_attempt('"+id+"', '"+erExp(t, id)+"'::jsonb)"), "23514", "defend is not closed")
+	erWant(t, "defend open", erFail(t, "admin_publish_attempt('"+id+"', '"+op+"', '"+erExp(t, id)+"'::jsonb)"), "23514", "defend is not closed")
 	if got := egState(t, id); got != "grade_pending" {
 		t.Fatalf("state after refusals: %q", got)
 	}
@@ -490,7 +510,7 @@ func TestExamReviewFunctionsPrivileges(t *testing.T) {
 	guardsFixture(t)
 	fns := []string{
 		"override_item(uuid, text, boolean, text, uuid, jsonb)",
-		"admin_publish_attempt(uuid, jsonb)",
+		"admin_publish_attempt(uuid, uuid, jsonb)",
 		"resolve_appeal(uuid, text, text, uuid, jsonb)",
 	}
 	for _, f := range fns {
@@ -501,6 +521,9 @@ func TestExamReviewFunctionsPrivileges(t *testing.T) {
 			"AND p.proconfig = ARRAY['search_path=pg_catalog, public, pg_temp'] AND pg_get_userbyid(p.proowner) = 'dojo'"); got != "1" {
 			t.Fatalf("%s definer with a pinned search_path: %q", f, got)
 		}
+	}
+	if got := asOwner(t, "SELECT (to_regprocedure('admin_publish_attempt(uuid,jsonb)') IS NULL)::text"); got != "true" {
+		t.Fatalf("the two-argument admin_publish_attempt must be gone: %q", got)
 	}
 	// The two helpers run inside the definers only.
 	for _, f := range []string{"exam_review_form(uuid)", "exam_review_form_valid(jsonb)"} {
@@ -516,7 +539,7 @@ func TestExamReviewFunctionsPrivileges(t *testing.T) {
 		"SELECT exam_review_form(gen_random_uuid())",
 		"SELECT exam_review_form_valid('{}')",
 		"SELECT override_item(gen_random_uuid(), 'reply', true, 'n', gen_random_uuid(), '{}')",
-		"SELECT admin_publish_attempt(gen_random_uuid(), '{}')",
+		"SELECT admin_publish_attempt(gen_random_uuid(), gen_random_uuid(), '{}')",
 		"SELECT resolve_appeal(gen_random_uuid(), 'upheld', 'n', gen_random_uuid(), '{}')",
 	} {
 		out, err := egOwner(t, "SET ROLE it_public_only; "+sql)
@@ -573,9 +596,10 @@ func TestOverrideItemLocksLearnerBeforeAttempt(t *testing.T) {
 
 func TestAdminPublishAttemptLocksLearnerBeforeAttempt(t *testing.T) {
 	l := guardsFixture(t)
+	op := erOperator(t, false)
 	id := erPending(t, l, true, true, false)
 	exp := erExp(t, id)
-	delErr, workErr := erAdminRace(t, l, "SELECT admin_publish_attempt($1, $2::jsonb)", id, exp)
+	delErr, workErr := erAdminRace(t, l, "SELECT admin_publish_attempt($1, $2, $3::jsonb)", id, op, exp)
 	erNoDeadlock(t, delErr, workErr, l)
 	if got := asOwner(t, "SELECT count(*) FROM role_passes WHERE attempt_id = '"+id+"'"); got != "0" {
 		t.Errorf("a pass outlived its learner: %s", got)
@@ -629,7 +653,7 @@ func erWaitBlocked(ctx context.Context, t *testing.T, probe *pgx.Conn, app strin
 func TestOperatorRevokeRacesTheReviewFunctions(t *testing.T) {
 	l := guardsFixture(t)
 	pw := envExample(t, "DOJO_ADMIN_DB_PASSWORD")
-	for _, name := range []string{"override_item", "resolve_appeal"} {
+	for _, name := range []string{"override_item", "admin_publish_attempt", "resolve_appeal"} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -639,6 +663,9 @@ func TestOperatorRevokeRacesTheReviewFunctions(t *testing.T) {
 			if name == "override_item" {
 				id := erPending(t, l, true, false, false)
 				sql, args = "SELECT override_item($1, 'reply', true, 'n', $2, $3::jsonb)", []any{id, op, erExp(t, id)}
+			} else if name == "admin_publish_attempt" {
+				id := erPending(t, l, true, true, false)
+				sql, args = "SELECT admin_publish_attempt($1, $2, $3::jsonb)", []any{id, op, erExp(t, id)}
 			} else {
 				id, appeal := erAppealed(t, l, true, false, false)
 				sql, args = "SELECT resolve_appeal($1, 'upheld', 'n', $2, $3::jsonb)", []any{appeal, op, erExp(t, id)}

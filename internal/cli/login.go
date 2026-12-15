@@ -109,16 +109,6 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// printable drops control and format characters from text GitHub sends us before it reaches the terminal.
-func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			return -1
-		}
-		return r
-	}, s)
-}
-
 type loginFlags struct {
 	api, github, client string
 	force, local        bool
@@ -216,7 +206,7 @@ func (a *App) whoAmI(ctx context.Context, api, token string) (string, *apiReply,
 	if me.Username == "" {
 		me.Username = me.GithubLogin
 	}
-	return me.Username, r, nil
+	return printable(me.Username), r, nil
 }
 
 func (a *App) login(ctx context.Context, f *loginFlags) error {
