@@ -76,6 +76,7 @@ type Server struct {
 	unauth slots
 	auth   slots
 	rate   *ipRate
+	perIP  *ipConns
 }
 
 // New builds a Server.
@@ -106,7 +107,7 @@ func New(cfg Config) (*Server, error) {
 	sc := &ssh.ServerConfig{MaxAuthTries: 3} // no password or keyboard-interactive callback: public key only
 	sc.AddHostKey(signer)
 	return &Server{cfg: cfg, ssh: sc, unauth: newSlots(cfg.Limits.Unauthenticated), auth: newSlots(cfg.Limits.Authenticated),
-		rate: newIPRate(cfg.Limits.PerIPPerMinute, cfg.Now)}, nil
+		rate: newIPRate(cfg.Limits.PerIPPerMinute, cfg.Now), perIP: newIPConns(cfg.Limits.PerIPUnauthenticated)}, nil
 }
 
 // Serve accepts until ctx ends or the listener fails, then closes every connection and waits for them.
@@ -164,12 +165,17 @@ func (s *Server) handle(ctx context.Context, nc net.Conn) {
 		log.Info("gateway connection", "outcome", "rate_limited")
 		return
 	}
+	if !s.perIP.acquire(ip) {
+		log.Info("gateway connection", "outcome", "too_many_unauthenticated_from_ip")
+		return
+	}
 	if !s.unauth.tryAcquire() {
+		s.perIP.release(ip)
 		log.Info("gateway connection", "outcome", "too_many_unauthenticated")
 		return
 	}
 	var once sync.Once
-	release := func() { once.Do(s.unauth.release) }
+	release := func() { once.Do(func() { s.unauth.release(); s.perIP.release(ip) }) }
 	defer release()
 
 	a := &authState{ctx: ctx, s: s}

@@ -136,7 +136,7 @@ func (s PGReview) Publish(ctx context.Context, op Operator, attemptID, expected 
 	}
 	return WithAuditRows(ctx, s.Pool, op, func(tx pgx.Tx) ([]AuditEntry, error) {
 		var result *string
-		if err := tx.QueryRow(ctx, `SELECT admin_publish_attempt($1::uuid, $2::jsonb)`, attemptID, expected).Scan(&result); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT admin_publish_attempt($1::uuid, $2::uuid, $3::jsonb)`, attemptID, op.ID, expected).Scan(&result); err != nil {
 			return nil, actionErr(err)
 		}
 		if result == nil {

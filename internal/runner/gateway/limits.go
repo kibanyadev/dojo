@@ -7,17 +7,18 @@ import (
 
 // Limits are the connection caps of R42; a zero field takes its default.
 type Limits struct {
-	Authenticated   int // open authenticated connections in all
-	Unauthenticated int // connections still in the handshake, in all
-	PerIPPerMinute  int // new connections from one client IP in a minute
-	PerMachine      int // open connections on one machine, shared with the terminal
+	Authenticated        int // open authenticated connections in all
+	Unauthenticated      int // connections still in the handshake, in all
+	PerIPPerMinute       int // new connections from one client IP in a minute
+	PerIPUnauthenticated int // connections from one client IP still in the handshake
+	PerMachine           int // open connections on one machine, shared with the terminal
 }
 
 func (l Limits) withDefaults() Limits {
 	for _, f := range []struct {
 		p *int
 		d int
-	}{{&l.Authenticated, 256}, {&l.Unauthenticated, 64}, {&l.PerIPPerMinute, 30}, {&l.PerMachine, 4}} {
+	}{{&l.Authenticated, 256}, {&l.Unauthenticated, 64}, {&l.PerIPPerMinute, 30}, {&l.PerIPUnauthenticated, 4}, {&l.PerMachine, 4}} {
 		if *f.p <= 0 {
 			*f.p = f.d
 		}
@@ -79,4 +80,33 @@ func (r *ipRate) allow(ip string) bool {
 	}
 	w.n++
 	return w.n <= r.max
+}
+
+// ipConns counts open handshakes per client IP; an entry exists only while it holds a connection.
+type ipConns struct {
+	mu  sync.Mutex
+	max int
+	m   map[string]int
+}
+
+func newIPConns(max int) *ipConns { return &ipConns{max: max, m: map[string]int{}} }
+
+func (c *ipConns) acquire(ip string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m[ip] >= c.max {
+		return false
+	}
+	c.m[ip]++
+	return true
+}
+
+func (c *ipConns) release(ip string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m[ip] <= 1 {
+		delete(c.m, ip)
+		return
+	}
+	c.m[ip]--
 }
