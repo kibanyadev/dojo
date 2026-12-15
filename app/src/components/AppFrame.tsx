@@ -8,14 +8,45 @@ import { useLiveData } from '../lib/stream';
 import { apiFetch } from '../lib/api';
 import { useOffline } from '../lib/offline';
 import { clearDataCache } from '../lib/pwa';
-import { resubscribeIfStale } from '../lib/push';
-import { SUBSCRIPTIONS_KEY } from '../lib/notifications';
+import { resubscribeIfStale, thisBrowserRowId, unsubscribeThisBrowser } from '../lib/push';
+import { SUBSCRIPTIONS_KEY, deleteSubscription } from '../lib/notifications';
 import { InstallSheet } from './InstallSheet';
 import { NotifyAsk } from './NotifyAsk';
 import type { Me } from '../lib/me';
 
+/** One hard bound on the whole push cleanup, so a stalled request never keeps the learner signed in. */
+export const PUSH_DROP_MS = 3000;
+
+/** Best effort and before the session ends: the row delete needs it. A failure or the bound never blocks sign-out. */
+async function dropThisBrowserPush(signal: AbortSignal): Promise<void> {
+  try {
+    const id = await thisBrowserRowId();
+    if (id) await deleteSubscription(id, signal);
+  } catch {
+    // The browser unsubscribe below still stops delivery here.
+  }
+  await unsubscribeThisBrowser().catch(() => undefined);
+}
+
+async function dropThisBrowserPushBounded(): Promise<void> {
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      ctrl.abort();
+      resolve();
+    }, PUSH_DROP_MS);
+  });
+  try {
+    await Promise.race([dropThisBrowserPush(ctrl.signal), bound]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** POST /v1/auth/logout. 204, and 401/404 (already signed out, endpoint not live yet) all mean "go to O1". */
 export async function signOut(): Promise<boolean> {
+  await dropThisBrowserPushBounded();
   await clearDataCache();
   // Clear again after the request: a read started before it may have cached learner data meanwhile.
   const res = await apiFetch('/v1/auth/logout', { method: 'POST', body: '{}' }).finally(() => clearDataCache());
